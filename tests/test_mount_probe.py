@@ -109,6 +109,7 @@ def test_ctrl_c_during_stop_still_stops_both_axes(mount, monkeypatch):
     monkeypatch.setattr(mount_probe.Link, "request", request)
     res, _ = run(mount, move=True, rate=7, secs=0.3)
     assert fired
+    assert res.aborted is None                    # interrupt during a stop is retried, not raised
     assert not mount.moving()
     stops = [p for p in mount.received if p.cmd == Cmd.MOVE_POS and p.data == b"\x00"]
     assert {p.dst for p in stops} == {Dev.AZM, Dev.ALT}
