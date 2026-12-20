@@ -44,6 +44,10 @@ What the code cannot tell you. Do not re-describe code here: an agent reads the 
 - AUX alt-az tracking needs rate updates (the INDI driver needed PID tuning); older SE motor boards (MC below 6.12) answer some AUX commands badly. Read the motor-board version first.
 - Alt-az frames rotate: keep subs short; the stacker derotates by solving each frame.
 - Sony bodies need PC Remote set to USB, and on Windows the MTP driver.
+- A7R IV: MENU → Network → PC Remote Function → PC Remote On and PC Remote Cnct Method USB (a body left on Wi-Fi shows up as a "Sony DSC" mass-storage drive, USB PID 0CCA). In remote mode Windows lists a WPD device "ILCE-7RM4" (PID 0CCC, driver "MTP USB Device") with no card storage. The Sony SDK needs an application form on Sony's site (US: a sales contact form); there is no direct download.
+- The NexStar SE base's USB port (Prolific PL2303 serial adapter on Windows) speaks AUX at 115200 baud, no flow control, no echo. 19200 baud with RTS/CTS (the INDI setting for the PC/AUX port) gets no answer. Measured 2026-12-20, owner present.
+- On that SE (both motor boards firmware 5.20), command acks carry one data byte `01` (INDI expects none), GET_VER answers 2 bytes (`05 14` = 5.20) instead of 4, and positions read 0/0 at power-on without the hand control.
+- Fixed rate 7 on AZM = 1.04 deg/s (4 s nudges, readback steady after stop, returned within 0.03 deg).
 
 ## Sources (checked 2026-12-20)
 - INDI Celestron AUX driver: https://stellarmate.com/devices/mounts/celestron/248-celestron-aux.html

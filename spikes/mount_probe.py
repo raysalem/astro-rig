@@ -1,0 +1,264 @@
+"""Phase 0 mount probe: first contact with a Celestron mount over AUX/TCP.
+
+Read-only by default: firmware versions, model, both axis positions.
+With --move it nudges each axis at a fixed rate and back, measuring speed
+and direction. Safety:
+  - every nudge is capped at MAX_SECS; a stop to both axes is sent in a
+    finally block, also on Ctrl+C and on errors (on a fresh connection if
+    the socket died);
+  - while the ALT axis moves, motion aborts if altitude falls more than
+    --alt-drop degrees below where it started.
+Every byte sent and received is logged to captures/ (git-ignored).
+
+Run from the repo root:
+  uv run --offline python -m spikes.mount_probe            (read only)
+  uv run --offline python -m spikes.mount_probe --move     (owner at the scope)
+"""
+from __future__ import annotations
+
+import argparse
+import socket
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from spikes import auxproto as aux
+from spikes.auxproto import Dev, Packet
+
+DEFAULT_HOST = "1.2.3.4"   # SkyPortal WiFi module default (product constant)
+DEFAULT_PORT = 2000
+MAX_SECS = 5.0
+VERSION_DEVICES = (Dev.MB, Dev.HC, Dev.HCP, Dev.AZM, Dev.ALT, Dev.WIFI, Dev.GPS, Dev.BAT)
+
+
+class ProbeAbort(RuntimeError):
+    pass
+
+
+class Link:
+    """One TCP connection to the AUX bus, with a byte log."""
+
+    def __init__(self, host: str, port: int, log, timeout: float = 3.0):
+        self.host, self.port, self.log = host, port, log
+        self.sock = socket.create_connection((host, port), timeout=timeout)
+        self.dec = aux.StreamDecoder()
+        self.echoes = 0
+        self.other = 0
+        self.t0 = time.monotonic()
+        self._note(f"connected {host}:{port}")
+
+    def _note(self, text: str) -> None:
+        self.log.write(f"{time.monotonic() - self.t0:9.3f} {text}\n")
+        self.log.flush()
+
+    def send(self, p: Packet) -> None:
+        raw = p.encode()
+        self._note(f"TX {raw.hex(' ').upper()}  {p}")
+        self.sock.sendall(raw)
+
+    def _recv(self, until: float) -> list[Packet]:
+        left = until - time.monotonic()
+        if left <= 0:
+            return []
+        self.sock.settimeout(left)
+        try:
+            chunk = self.sock.recv(4096)
+        except socket.timeout:
+            return []
+        if not chunk:
+            raise ConnectionError("mount closed the connection")
+        self._note(f"RX {chunk.hex(' ').upper()}")
+        pkts = self.dec.feed(chunk)
+        for p in pkts:
+            self._note(f"   {p}")
+        return pkts
+
+    def request(self, p: Packet, timeout: float = 1.0) -> Packet | None:
+        """Send p and return the matching reply, or None on timeout."""
+        self.send(p)
+        until = time.monotonic() + timeout
+        while time.monotonic() < until:
+            for r in self._recv(until):
+                if r.is_reply_to(p):
+                    return r
+                if r.src == Dev.APP:
+                    self.echoes += 1
+                else:
+                    self.other += 1
+        self._note(f"   no reply to {p} within {timeout}s")
+        return None
+
+    def close(self) -> None:
+        try:
+            self.sock.close()
+        finally:
+            self._note("closed")
+
+
+@dataclass
+class Nudge:
+    axis: str
+    rate: int
+    secs: float
+    start_deg: float
+    end_deg: float
+    moved_deg: float
+    deg_per_s: float
+    stopped: bool
+
+
+@dataclass
+class Result:
+    versions: dict[str, str] = field(default_factory=dict)
+    model: str | None = None
+    position_deg: dict[str, float] = field(default_factory=dict)
+    nudges: list[Nudge] = field(default_factory=list)
+    echoes: int = 0
+    other_packets: int = 0
+    skipped_bytes: int = 0
+    bad_packets: int = 0
+    aborted: str | None = None
+
+
+def read_pos(link: Link, axis: int) -> int:
+    r = link.request(aux.get_position(axis))
+    if r is None:
+        raise ProbeAbort(f"no position reply from {axis.name}")
+    return aux.parse_position(r)
+
+
+def send_stop_all(link: Link) -> None:
+    for p in aux.stop_all():
+        link.request(p, timeout=0.5)
+
+
+def nudge(link: Link, axis: int, rate: int, secs: float, alt_floor_drop: float,
+          poll: float = 0.2) -> Nudge:
+    secs = min(secs, MAX_SECS)
+    start = read_pos(link, axis)
+    alt_start = start if axis == Dev.ALT else None
+    link.request(aux.move(axis, rate), timeout=0.5)
+    t_start = time.monotonic()
+    try:
+        while time.monotonic() - t_start < secs:
+            time.sleep(poll)
+            if alt_start is not None:
+                drop = aux.delta_deg(alt_start, read_pos(link, axis))
+                if drop < -alt_floor_drop:
+                    raise ProbeAbort(f"altitude fell {-drop:.2f} deg (limit {alt_floor_drop})")
+    finally:
+        for p in aux.stop(axis):
+            link.request(p, timeout=0.5)
+    elapsed = time.monotonic() - t_start
+    time.sleep(0.3)
+    a = read_pos(link, axis)
+    time.sleep(0.3)
+    b = read_pos(link, axis)
+    moved = aux.delta_deg(start, b)
+    return Nudge(axis.name, rate, round(elapsed, 2), aux.steps_to_deg(start),
+                 aux.steps_to_deg(b), moved, moved / elapsed if elapsed else 0.0,
+                 stopped=(a == b))
+
+
+def probe(host: str, port: int, log, move: bool = False, rate: int = 7,
+          secs: float = 2.0, alt_drop: float = 3.0) -> Result:
+    if not 1 <= rate <= 9:
+        raise ValueError("rate must be 1..9")
+    res = Result()
+    link = Link(host, port, log)
+    moved = False
+    try:
+        for dev in VERSION_DEVICES:
+            r = link.request(aux.get_version(dev), timeout=0.5)
+            if r is not None:
+                try:
+                    res.versions[dev.name] = aux.parse_version(r)
+                except aux.AuxError:
+                    res.versions[dev.name] = f"raw {r.data.hex()}"
+        r = link.request(aux.get_model(), timeout=0.5)
+        if r is not None:
+            res.model = f"0x{r.value:04X}"
+        for axis in aux.AXES:
+            res.position_deg[axis.name] = aux.steps_to_deg(read_pos(link, axis))
+        if move:
+            moved = True
+            for axis in (Dev.AZM, Dev.ALT):
+                for sign in (1, -1):
+                    res.nudges.append(nudge(link, axis, sign * rate, secs, alt_drop))
+    except (ProbeAbort, KeyboardInterrupt) as e:
+        res.aborted = str(e) or type(e).__name__
+    except OSError as e:
+        res.aborted = f"link error: {e}"
+    finally:
+        if moved:
+            try:
+                send_stop_all(link)
+            except OSError:
+                ok = emergency_stop(host, port, log)
+                res.aborted = ((res.aborted or "link error") + "; stop on a new link "
+                               + ("sent" if ok else "FAILED: switch the mount off"))
+        res.echoes, res.other_packets = link.echoes, link.other
+        res.skipped_bytes, res.bad_packets = link.dec.skipped, link.dec.bad
+        link.close()
+    return res
+
+
+def emergency_stop(host: str, port: int, log, tries: int = 3) -> bool:
+    for _ in range(tries):
+        try:
+            link = Link(host, port, log, timeout=2.0)
+            try:
+                send_stop_all(link)
+                return True
+            finally:
+                link.close()
+        except OSError:
+            time.sleep(0.5)
+    return False
+
+
+def report(res: Result) -> str:
+    lines = ["firmware: " + (", ".join(f"{k} {v}" for k, v in res.versions.items()) or "none")]
+    lines.append(f"model: {res.model}")
+    lines.append("position: " + ", ".join(f"{k} {v:.3f} deg" for k, v in res.position_deg.items()))
+    for n in res.nudges:
+        lines.append(f"nudge {n.axis} rate {n.rate:+d} for {n.secs}s: {n.start_deg:.3f} -> "
+                     f"{n.end_deg:.3f} deg, moved {n.moved_deg:+.3f} deg "
+                     f"({n.deg_per_s:+.3f} deg/s), stopped={n.stopped}")
+    lines.append(f"bus: {res.echoes} echoes of our packets, {res.other_packets} other packets, "
+                 f"{res.skipped_bytes} skipped bytes, {res.bad_packets} bad packets")
+    lines.append("RESULT: " + (f"ABORTED ({res.aborted})" if res.aborted else "OK"))
+    return "\n".join(lines)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="mount_probe", description=__doc__.splitlines()[0])
+    ap.add_argument("--host", default=DEFAULT_HOST)
+    ap.add_argument("--port", type=int, default=DEFAULT_PORT)
+    ap.add_argument("--move", action="store_true", help="nudge each axis and back (owner at the scope)")
+    ap.add_argument("--rate", type=int, default=7, help="fixed rate 1-9 (default 7)")
+    ap.add_argument("--secs", type=float, default=2.0, help=f"seconds per nudge (cap {MAX_SECS})")
+    ap.add_argument("--alt-drop", type=float, default=3.0, help="abort if altitude falls this many deg")
+    ap.add_argument("--captures", default="captures")
+    a = ap.parse_args(argv)
+    out = Path(a.captures)
+    out.mkdir(exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    log_path = out / f"mount-{stamp}.log"
+    with open(log_path, "w", encoding="utf-8") as log:
+        try:
+            res = probe(a.host, a.port, log, a.move, a.rate, a.secs, a.alt_drop)
+        except OSError as e:
+            print(f"cannot reach the mount at {a.host}:{a.port}: {e}")
+            print("Check: laptop on the SkyPortal-xxxx Wi-Fi, mount powered, SkyPortal app closed.")
+            return 2
+        text = report(res)
+        log.write("\n" + text + "\n")
+    print(text)
+    print(f"log: {log_path}")
+    return 1 if res.aborted else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

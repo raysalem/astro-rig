@@ -1,32 +1,46 @@
 # Plan: Phase 0 hardware spikes
 
-Goal: prove the three device links before any app code. Branch: `phase0-spikes`. Planner: Claude on the machine the devices plug into. Started 2026-12-20. Status: draft.
+Goal: prove the three device links before any app code. Branch: `phase0-spikes`. Planner: Claude on the machine the devices plug into. Started 2026-12-20. Status: in progress (subtasks 1 and 2a written, not yet reviewed; 2b partly run).
 
 ## Big picture
 1. Project: astro-rig (see AGENTS.md, docs/DETAILS.md).
 2. Task: first contact with the mount and camera; results decide the adapter design.
-3. Touches: `spikes/`, docs/DETAILS.md (Gotchas), docs/ISSUES.md.
+3. Touches: `spikes/`, `tests/`, `pyproject.toml` (pytest path, version), docs/DETAILS.md (Decisions, Gotchas), docs/ISSUES.md.
 4. Nearby: none.
 5. Risk: mount motion with no stop path; the camera SDK licence (owner must accept it himself).
 
 ## Code read
-Navigation: text search (INDI source is C++). Filled before the plan is final.
-- INDI `celestron_aux` (indi-3rdparty, `indi-celestronaux/`): AUX packet framing, device ids (AZM, ALT motor boards), get-position, goto, rate commands, version query.
+Navigation: text search (INDI source is C++). Source: indi-3rdparty `indi-celestronaux/` at commit b462a55 (2026-12-20), files `auxproto.h`, `auxproto.cpp`, `celestronaux.h`, `celestronaux.cpp`. LGPL-2.1: we take protocol facts only, no code.
+- Packet: `3B len src dst cmd data... cs`. `len` = 3 + data bytes (counts src, dst, cmd, data). `cs` = two's complement of the byte sum from `len` through the last data byte (`AUXCommand::fillBuf`, `checksum`).
+- Device ids (`AUXTargets`): MB 0x01, HC 0x04, HC+ 0x0D, AZM 0x10, ALT 0x11, FOCUS 0x12, APP 0x20 (us), GPS 0xB0, WiFi 0xB5, BAT 0xB6, CHG 0xB7, LIGHT 0xBF.
+- Commands (`AUXCommands`, motor boards): GET_POSITION 0x01 (reply 3 bytes), GOTO_FAST 0x02, SET_POSITION 0x04, GET_MODEL 0x05 (reply 2 bytes), SET_POS/NEG_GUIDERATE 0x06/0x07 (3-byte rate; 2-byte 0xFFFF/FFFE/FFFD = sidereal/solar/lunar), SLEW_DONE 0x13 (reply 0xFF = done), GOTO_SLOW 0x17, MOVE_POS/NEG 0x24/0x25 (1-byte rate 0-9; 0 = stop), GET_VER 0xFE (reply 4 bytes `major.minor.build16`, HC replies 2 bytes).
+- Values are big-endian unsigned, 1-3 bytes (`getData`, `setData`). Positions are 24-bit: 2^24 steps per turn.
+- Stop (`stopAxis`): guide rate 0 (`SET_POS_GUIDERATE 00 00 00`), then `MOVE_POS 00`.
+- TCP (`tcpReadResponse`): the stream carries every bus packet, including echoes of our own commands (source APP) and traffic for other devices; the driver scans for 0x3B, frames by `len`, and keeps a partial packet for the next read. A reply is the packet from the addressed device to APP with the same command. The plan draft assumed request/reply; it is a shared bus.
+- Firmware text: `formatVersionString` prints `%d.%02d.%d` from the 4 bytes (`b0.b1.(b2*256+b3)`).
+- Repo: `spikes/` is not on `sys.path` under pytest; tests need `pythonpath = ["."]` in `pyproject.toml`. `tests/test_version.py` hard-codes `0.1.0`; it must read the number from package metadata so a bump does not break it.
 
 ## Subtasks
 | # | Subtask | Files / symbols | Agent | Depends on | Status | Review |
 |---|---|---|---|---|---|---|
-| 1 | AUX packet encode/decode with unit tests from the INDI source (no hardware) | `spikes/aux.py`, `tests/test_aux.py` | dev agent | none | open | |
-| 2 | Mount probe: connect 1.2.3.4:2000, read motor-board versions, read both axis positions, nudge each axis a few degrees at slow rate for 2 s, stop; log every byte | `spikes/mount_probe.py` | dev agent | 1 | open | |
-| 3 | Hand control on the bus: repeat 2 with the NexStar+ hand control plugged in and out; record what changes | `spikes/mount_probe.py` | dev agent | 2 | open | |
-| 4 | Camera probe: Sony Camera Remote SDK on Windows, list the A7R IV over USB, set JPEG S + 2 s, shoot, download, time each step | `spikes/camera_probe.*` | dev agent | owner downloads SDK | open | |
-| 5 | Solve probe: run ASTAP on the downloaded frame (needs a night frame or a saved sample) | `spikes/solve_probe.py` | dev agent | 4 | open | |
+| 1 | AUX packet encode/decode, stream framer, command builders, reply parsers, unit tests (no hardware) | `spikes/auxproto.py` (not `aux.py`: AUX is a reserved file name on Windows), `tests/test_aux.py` | Claude (laptop) | none | written, tests pass, review pending | |
+| 2a | Mount probe script with safety (move timeout cap, Ctrl+C/stop to both axes in `finally`, altitude-drop abort, read-only mode), byte log to `captures/`; tested against a fake AUX server (no hardware) | `spikes/mount_probe.py`, `tests/test_mount_probe.py`, `tests/fake_aux.py` | Claude (laptop) | 1 | written; full suite not yet run green (venv blocked) | |
+| 2b | Run the probe at the scope: read-only pass, then nudge each axis 2 s at rate 7 and back; owner present | `captures/` (not committed), docs/DETAILS.md Gotchas | Claude + owner | 2a | in progress: AZM done over the base USB port 2026-12-20 (owner confirmed by eye); ALT, WiFi link and probe USB support open | |
+| 3 | Hand control on the bus: repeat 2b with the NexStar+ hand control plugged in; record what changes | `spikes/mount_probe.py` | Claude (laptop) | 2b | open | |
+| 4 | Camera probe: Sony Camera Remote SDK on Windows, list the A7R IV over USB, set JPEG S + 2 s, shoot, download, time each step | `spikes/camera_probe.*` | Claude (laptop) | owner downloads SDK | open | |
+| 5 | Solve probe: run ASTAP on the downloaded frame (needs a night frame or a saved sample) | `spikes/solve_probe.py` | Claude (laptop) | 4 | open | |
 
 ## Decisions
 - Spikes are throwaway scripts; findings go to docs/DETAILS.md Gotchas and the adapter design in the next plan.
+- Subtask 2 split into 2a (code + simulator test, now) and 2b (hardware run, owner present): the owner's time at the scope goes to the run only.
+- First mount run (2b) with the hand control unplugged: the WiFi module alone is the setup the adapter targets; subtask 3 adds the hand control.
+- Probe nudge: rate 7 (about 1 deg/s on NexStar mounts, to be measured) for 2 s, hard cap 5 s per move; each nudge is reversed by the same move the other way. Motion aborts if altitude falls more than 3 deg below its start.
+- Replies are matched by (source = addressed device, destination = APP, command); echoes and other traffic are logged and skipped.
 
 ## Review of the whole change
 - 
 
 ## Open for the next dev
+- 2026-12-20 at the scope: the owner connected the base's USB port, not the WiFi module. AZM moved and returned with a stop to both axes after every move (throwaway PowerShell serial script; Python venvs were being removed on the laptop, likely by the antivirus). Still to do: `spikes/mount_probe.py` serial transport (115200, no echo), the ALT nudge and its direction, AZM direction sense (owner to report), then the WiFi run. Whether the adapter should prefer USB over WiFi is a design change for the owner.
+- After 2b: fill DETAILS Gotchas with the measured rate, the axis directions (does MOVE_POS raise ALT?), firmware versions, echo behaviour.
 - Next plan: Phase 1 core (site+time, home, goto alt/az, shoot, solve, model fit).
