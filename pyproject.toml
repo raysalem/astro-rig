@@ -1,6 +1,6 @@
 [project]
 name = "astro-rig"
-version = "0.3.0"
+version = "0.3.1"
 description = "Drive a GoTo mount and a camera: plate-solve alignment, sky check, GoTo, live stack."
 requires-python = ">=3.12"
 dependencies = []

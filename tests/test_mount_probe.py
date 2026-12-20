@@ -135,7 +135,7 @@ def test_acks_with_data_byte_are_accepted(mount):
 
 
 @pytest.mark.parametrize("mount", [{"echo": False, "ack_data": b"\x01"}], indirect=True)
-def test_serial_path_like_the_se_base_usb_port(mount):
+def test_serial_path_like_the_hand_control_usb_port(mount):
     """Serial transport (pyserial) against a bus without echoes, acking with 01, as measured over USB."""
     res, log = run(mount, serial=True, move=True, rate=7, secs=0.3)
     assert res.aborted is None and len(res.nudges) == 4

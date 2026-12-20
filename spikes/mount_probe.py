@@ -1,7 +1,7 @@
 """Phase 0 mount probe: first contact with a Celestron mount over AUX.
 
 Transports: TCP to the SkyPortal WiFi module (default 1.2.3.4:2000), or a
-serial port (the NexStar SE base USB port: --serial COM5, 115200 baud, no
+serial port (the NexStar+ hand control's mini-USB port: --serial COM5, 115200 baud, no
 flow control, no echo).
 
 Read-only by default: firmware versions, model, both axis positions.
@@ -33,7 +33,7 @@ from spikes.auxproto import Dev, Packet
 
 DEFAULT_HOST = "1.2.3.4"   # SkyPortal WiFi module default (product constant)
 DEFAULT_PORT = 2000
-DEFAULT_BAUD = 115200      # NexStar SE base USB port (measured 2026-12-20)
+DEFAULT_BAUD = 115200      # NexStar+ hand control mini-USB, AUX passthrough (measured 2026-12-20)
 MAX_SECS = 5.0
 VERSION_DEVICES = (Dev.MB, Dev.HC, Dev.HCP, Dev.AZM, Dev.ALT, Dev.WIFI, Dev.GPS, Dev.BAT)
 
@@ -337,7 +337,7 @@ def report(res: Result) -> str:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="mount_probe", description=__doc__.splitlines()[0])
-    ap.add_argument("--serial", help="serial device for the base USB port, e.g. COM5 (else TCP)")
+    ap.add_argument("--serial", help="serial device for the hand control's USB port, e.g. COM5 (else TCP)")
     ap.add_argument("--baud", type=int, default=DEFAULT_BAUD)
     ap.add_argument("--host", default=DEFAULT_HOST, help="WiFi module address (TCP)")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
@@ -364,7 +364,7 @@ def main(argv=None) -> int:
         except OSError as e:
             print(f"cannot reach the mount at {where}: {e}")
             if a.serial:
-                print("Check: USB cable to the mount base, mount powered, CPWI and other mount apps closed.")
+                print("Check: USB cable in the hand control's mini-USB port, mount powered, CPWI and other mount apps closed.")
             else:
                 print("Check: laptop on the SkyPortal-xxxx Wi-Fi, mount powered, SkyPortal app closed.")
             return 2
