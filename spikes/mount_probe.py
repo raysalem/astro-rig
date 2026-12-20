@@ -348,10 +348,10 @@ def main(argv=None) -> int:
     ap.add_argument("--alt-drop", type=float, default=3.0, help="abort if altitude falls this many deg")
     ap.add_argument("--captures", default="captures")
     a = ap.parse_args(argv)
-    try:
-        axes = tuple(Dev[x.strip().upper()] for x in a.axes.split(","))
-    except KeyError:
+    names = [x.strip().upper() for x in a.axes.split(",")]
+    if not names or any(n not in ("AZM", "ALT") for n in names):
         ap.error("--axes takes AZM, ALT or AZM,ALT")
+    axes = tuple(dict.fromkeys(Dev[n] for n in names))      # validated before any log file is made
     ep = Endpoint(host=a.host, port=a.port, serial=a.serial, baud=a.baud)
     where = f"{a.serial} at {a.baud} baud" if a.serial else f"{a.host}:{a.port}"
     out = Path(a.captures)

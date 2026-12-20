@@ -1,11 +1,11 @@
 # Plan: Phase 0 hardware spikes
 
-Goal: prove the three device links before any app code. Branch: `phase0-spikes`. Planner: Claude on the machine the devices plug into. Started 2026-12-20. Status: in progress (subtasks 1 and 2a done after review attempt 2; 2b partly run).
+Goal: prove the three device links before any app code. Branch: `phase0-spikes`. Planner: Claude on the machine the devices plug into. Started 2026-12-20. Status: in progress (subtasks 1, 2a and 2c done and reviewed; 2b partly run; 3-5 open).
 
 ## Big picture
 1. Project: astro-rig (see AGENTS.md, docs/DETAILS.md).
 2. Task: first contact with the mount and camera; results decide the adapter design.
-3. Touches: `spikes/`, `tests/`, `pyproject.toml` (pytest path, version), `uv.lock` (version; lock revision 3 -> 5 from a newer uv), docs/DETAILS.md (Decisions, Gotchas), docs/ISSUES.md.
+3. Touches: `spikes/`, `tests/`, `pyproject.toml` (pytest path, version, pyserial in the dev group), `uv.lock` (version, pyserial; lock revision 3 -> 5 from a newer uv), docs/DETAILS.md (Decisions, Gotchas), docs/ISSUES.md.
 4. Nearby: none.
 5. Risk: mount motion with no stop path; the camera SDK licence (owner must accept it himself).
 
@@ -26,7 +26,7 @@ Navigation: text search (INDI source is C++). Source: indi-3rdparty `indi-celest
 | 1 | AUX packet encode/decode, stream framer, command builders, reply parsers, unit tests (no hardware) | `spikes/auxproto.py` (not `aux.py`: AUX is a reserved file name on Windows), `tests/test_aux.py` | Claude (laptop) | none | done | reviewer (Sonnet, dev-notes-reviewer instructions), pass on framing/checksum, 2026-12-20, attempt 1 |
 | 2a | Mount probe script with safety (move timeout cap, Ctrl+C/stop to both axes in `finally`, altitude-drop abort, read-only mode), byte log to `captures/`; tested against a fake AUX server (no hardware) | `spikes/mount_probe.py`, `tests/test_mount_probe.py`, `tests/fake_aux.py` | Claude (laptop) | 1 | done | reviewer, changes needed 2026-12-20 attempt 1 (unhandled AuxError mid-nudge; stop not robust to a second Ctrl+C; stale statuses), fixed; re-review attempt 2 below |
 | 2b | Run the probe at the scope: read-only pass, then nudge each axis 2 s at rate 7 and back; owner present | `captures/` (not committed), docs/DETAILS.md Gotchas | Claude + owner | 2a | in progress: AZM done over the base USB port 2026-12-20 (owner confirmed by eye); ALT, WiFi link and a probe run over USB open | |
-| 2c | Serial transport for the probe (base USB port: 115200 8N1, no flow control, no echo) using pyserial; `--serial COM5`; transport-independent probe logic; test the still-moving abort | `spikes/mount_probe.py`, `tests/test_mount_probe.py`, `tests/fake_aux.py`, `pyproject.toml` (pyserial in dev group) | Claude (laptop) | 2a | done 2026-12-20 (40 tests; serial path tested through pyserial `socket://` against the fake bus) | review attempt 3 pending |
+| 2c | Serial transport for the probe (base USB port: 115200 8N1, no flow control, no echo) using pyserial; `--serial COM5`; transport-independent probe logic; test the still-moving abort | `spikes/mount_probe.py`, `tests/test_mount_probe.py`, `tests/fake_aux.py`, `pyproject.toml` (pyserial in dev group) | Claude (laptop) | 2a | done 2026-12-20 (40 tests; serial path tested through pyserial `socket://` against the fake bus) | dev-notes-reviewer, pass, 2026-12-20, attempt 3 (see below) |
 | 3 | Hand control on the bus: repeat 2b with the NexStar+ hand control plugged in; record what changes | `spikes/mount_probe.py` | Claude (laptop) | 2b | open | |
 | 4 | Camera probe, simplest first: camera in PC Remote (USB), M mode, exposure and JPEG S set on the body; laptop triggers a standard PTP/MTP capture through the Windows WPD driver and downloads the frame; time each step. Only if Sony ignores the standard capture: Sony Camera Remote SDK (needs Sony's application form) or gphoto2 | `spikes/camera_probe.*` | Claude (laptop) | camera plugged in | open | |
 | 5 | Solve probe: run ASTAP on the downloaded frame (needs a night frame or a saved sample) | `spikes/solve_probe.py` | Claude (laptop) | 4 | open | |
@@ -44,6 +44,8 @@ Navigation: text search (INDI source is C++). Source: indi-3rdparty `indi-celest
 ## Review of the whole change
 - dev-notes-reviewer, changes needed, 2026-12-20, attempt 1, stop path covers all move paths and the AUX framing/checksum match the Code read; fix the unhandled AuxError in the nudge, make the stop robust to a second interrupt, update the stale plan statuses. Fixed: AuxError caught and reported; `send_stops` sends every stop packet even after a Ctrl+C or a failed packet; any stop failure retries on a new link; move clock starts before the move command; send sets its own timeout; an axis still moving after stop aborts the run. New tests: malformed reply mid-move, Ctrl+C during stop, acks with a data byte.
 - dev-notes-reviewer, pass, 2026-12-20, attempt 2, attempt-1 findings fixed (AuxError handled, send_stops sends every stop and retries on a new link, plan statuses); 35 tests pass, dev-notes check clean; suggestions only: test the still-moving abort (open), tighten the Ctrl+C test (done). Watch on hardware: the still-moving check (0.3 s after stop) may fire on a decelerating axis.
+
+- dev-notes-reviewer, pass, 2026-12-20, attempt 3 (subtask 2c), serial transport keeps the stop path (close, then emergency stop on a new endpoint; SerialException is an OSError); AZM-only default and --axes open no hole; 40 tests pass, dev-notes check clean; suggestions taken: --axes validated in the CLI before any log file, still-moving test asserts the final stop to both axes; not taken: stop acks still not required (known limit). Real COMx behaviour (pulled cable, DTR/RTS at open) is only settled at the mount.
 
 ## Open for the next dev
 - 2026-12-20 at the scope: the owner connected the base's USB port, not the WiFi module. AZM moved and returned with a stop to both axes after every move (throwaway PowerShell serial script; Python venvs were being removed on the laptop, likely by the antivirus). Still to do: run `spikes/mount_probe.py --serial COMx` on the mount (serial transport done in 2c), the ALT nudge and its direction, AZM direction sense (owner to report), then the WiFi run. Whether the adapter should prefer USB over WiFi is a design change for the owner.

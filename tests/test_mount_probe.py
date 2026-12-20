@@ -156,6 +156,14 @@ def test_axis_still_moving_after_stop_aborts(mount):
     res, _ = run(mount, move=True, rate=7, secs=0.3)
     assert res.aborted and "still moving after stop" in res.aborted
     assert res.nudges == []                       # the first nudge never reported success
+    last_stops = [p for p in mount.received[-4:] if p.cmd in (Cmd.MOVE_POS, Cmd.SET_POS_GUIDERATE)]
+    assert {p.dst for p in last_stops} == {Dev.AZM, Dev.ALT}   # final stop to both axes after the abort
+
+
+def test_cli_rejects_bad_axes_before_logging(tmp_path):
+    with pytest.raises(SystemExit):
+        mount_probe.main(["--axes", "FOCUS", "--captures", str(tmp_path / "cap")])
+    assert not (tmp_path / "cap").exists()
 
 
 def test_default_moves_azimuth_only(mount):
