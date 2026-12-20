@@ -1,4 +1,8 @@
-"""Phase 0 mount probe: first contact with a Celestron mount over AUX/TCP.
+"""Phase 0 mount probe: first contact with a Celestron mount over AUX.
+
+Transports: TCP to the SkyPortal WiFi module (default 1.2.3.4:2000), or a
+serial port (the NexStar SE base USB port: --serial COM5, 115200 baud, no
+flow control, no echo).
 
 Read-only by default: firmware versions, model, both axis positions.
 With --move it nudges each axis at a fixed rate and back, measuring speed
@@ -11,8 +15,9 @@ and direction. Safety:
 Every byte sent and received is logged to captures/ (git-ignored).
 
 Run from the repo root:
-  uv run --offline python -m spikes.mount_probe            (read only)
-  uv run --offline python -m spikes.mount_probe --move     (owner at the scope)
+  uv run --offline python -m spikes.mount_probe --serial COM5          (read only)
+  uv run --offline python -m spikes.mount_probe --serial COM5 --move   (owner at the scope)
+  uv run --offline python -m spikes.mount_probe [--host 1.2.3.4]       (WiFi module)
 """
 from __future__ import annotations
 
@@ -28,6 +33,7 @@ from spikes.auxproto import Dev, Packet
 
 DEFAULT_HOST = "1.2.3.4"   # SkyPortal WiFi module default (product constant)
 DEFAULT_PORT = 2000
+DEFAULT_BAUD = 115200      # NexStar SE base USB port (measured 2026-12-20)
 MAX_SECS = 5.0
 VERSION_DEVICES = (Dev.MB, Dev.HC, Dev.HCP, Dev.AZM, Dev.ALT, Dev.WIFI, Dev.GPS, Dev.BAT)
 
@@ -36,17 +42,82 @@ class ProbeAbort(RuntimeError):
     pass
 
 
-class Link:
-    """One TCP connection to the AUX bus, with a byte log."""
+# ---- transports: write(bytes), read(timeout) -> bytes (b"" = nothing yet), close() ----
 
-    def __init__(self, host: str, port: int, log, timeout: float = 3.0):
-        self.host, self.port, self.log = host, port, log
+class TcpPort:
+    def __init__(self, host: str, port: int, timeout: float = 3.0):
+        self.name = f"{host}:{port}"
         self.sock = socket.create_connection((host, port), timeout=timeout)
+
+    def write(self, raw: bytes) -> None:
+        self.sock.settimeout(2.0)          # never inherit a tiny leftover recv timeout
+        self.sock.sendall(raw)
+
+    def read(self, timeout: float) -> bytes:
+        self.sock.settimeout(timeout)
+        try:
+            chunk = self.sock.recv(4096)
+        except socket.timeout:
+            return b""
+        if not chunk:
+            raise ConnectionError("mount closed the connection")
+        return chunk
+
+    def close(self) -> None:
+        self.sock.close()
+
+
+class SerialPort:
+    """A pyserial port; `device` is COM5, /dev/ttyUSB0, or a pyserial URL."""
+
+    def __init__(self, device: str, baud: int = DEFAULT_BAUD, timeout: float = 3.0):
+        import serial                      # dev dependency; only needed for this transport
+        self.name = f"{device}@{baud}"
+        self.ser = serial.serial_for_url(device, baudrate=baud, bytesize=8, parity="N",
+                                         stopbits=1, rtscts=False, xonxoff=False,
+                                         timeout=timeout, write_timeout=2.0)
+
+    def write(self, raw: bytes) -> None:
+        self.ser.write(raw)
+        self.ser.flush()
+
+    def read(self, timeout: float) -> bytes:
+        self.ser.timeout = timeout
+        first = self.ser.read(1)
+        if not first:
+            return b""
+        waiting = self.ser.in_waiting
+        return first + (self.ser.read(waiting) if waiting else b"")
+
+    def close(self) -> None:
+        self.ser.close()
+
+
+@dataclass(frozen=True)
+class Endpoint:
+    """Where the mount is: a TCP host:port, or a serial device."""
+    host: str | None = None
+    port: int = DEFAULT_PORT
+    serial: str | None = None
+    baud: int = DEFAULT_BAUD
+
+    def open(self, timeout: float = 3.0):
+        if self.serial:
+            return SerialPort(self.serial, self.baud, timeout)
+        return TcpPort(self.host or DEFAULT_HOST, self.port, timeout)
+
+
+class Link:
+    """One connection to the AUX bus, with a byte log."""
+
+    def __init__(self, endpoint: Endpoint, log, timeout: float = 3.0):
+        self.log = log
+        self.t0 = time.monotonic()
+        self.io = endpoint.open(timeout)
         self.dec = aux.StreamDecoder()
         self.echoes = 0
         self.other = 0
-        self.t0 = time.monotonic()
-        self._note(f"connected {host}:{port}")
+        self._note(f"connected {self.io.name}")
 
     def _note(self, text: str) -> None:
         self.log.write(f"{time.monotonic() - self.t0:9.3f} {text}\n")
@@ -55,20 +126,15 @@ class Link:
     def send(self, p: Packet) -> None:
         raw = p.encode()
         self._note(f"TX {raw.hex(' ').upper()}  {p}")
-        self.sock.settimeout(2.0)          # never inherit a tiny leftover recv timeout
-        self.sock.sendall(raw)
+        self.io.write(raw)
 
     def _recv(self, until: float) -> list[Packet]:
         left = until - time.monotonic()
         if left <= 0:
             return []
-        self.sock.settimeout(left)
-        try:
-            chunk = self.sock.recv(4096)
-        except socket.timeout:
-            return []
+        chunk = self.io.read(left)
         if not chunk:
-            raise ConnectionError("mount closed the connection")
+            return []
         self._note(f"RX {chunk.hex(' ').upper()}")
         pkts = self.dec.feed(chunk)
         for p in pkts:
@@ -92,7 +158,7 @@ class Link:
 
     def close(self) -> None:
         try:
-            self.sock.close()
+            self.io.close()
         finally:
             self._note("closed")
 
@@ -186,12 +252,15 @@ def nudge(link: Link, axis: int, rate: int, secs: float, alt_floor_drop: float,
                  stopped=True)
 
 
-def probe(host: str, port: int, log, move: bool = False, rate: int = 7,
-          secs: float = 2.0, alt_drop: float = 3.0) -> Result:
+def probe(endpoint: Endpoint, log, move: bool = False, rate: int = 7,
+          secs: float = 2.0, alt_drop: float = 3.0, axes=(Dev.AZM,)) -> Result:
     if not 1 <= rate <= 9:
         raise ValueError("rate must be 1..9")
+    axes = tuple(axes)
+    if not axes or any(a not in aux.AXES for a in axes):
+        raise ValueError("axes must be AZM and/or ALT")
     res = Result()
-    link = Link(host, port, log)
+    link = Link(endpoint, log)
     moved = False
     try:
         for dev in VERSION_DEVICES:
@@ -208,7 +277,7 @@ def probe(host: str, port: int, log, move: bool = False, rate: int = 7,
             res.position_deg[axis.name] = aux.steps_to_deg(read_pos(link, axis))
         if move:
             moved = True
-            for axis in (Dev.AZM, Dev.ALT):
+            for axis in axes:
                 for sign in (1, -1):
                     res.nudges.append(nudge(link, axis, sign * rate, secs, alt_drop))
     except (ProbeAbort, KeyboardInterrupt) as e:
@@ -222,19 +291,26 @@ def probe(host: str, port: int, log, move: bool = False, rate: int = 7,
             try:
                 send_stop_all(link)
             except Exception:              # any failure: retry the stop on a new link
-                ok = emergency_stop(host, port, log)
+                try:
+                    link.close()           # a serial port must be closed before it can reopen
+                except Exception:
+                    pass
+                ok = emergency_stop(endpoint, log)
                 res.aborted = ((res.aborted or "link error") + "; stop on a new link "
                                + ("sent" if ok else "FAILED: switch the mount off"))
         res.echoes, res.other_packets = link.echoes, link.other
         res.skipped_bytes, res.bad_packets = link.dec.skipped, link.dec.bad
-        link.close()
+        try:
+            link.close()
+        except Exception:
+            pass
     return res
 
 
-def emergency_stop(host: str, port: int, log, tries: int = 3) -> bool:
+def emergency_stop(endpoint: Endpoint, log, tries: int = 3) -> bool:
     for _ in range(tries):
         try:
-            link = Link(host, port, log, timeout=2.0)
+            link = Link(endpoint, log, timeout=2.0)
             try:
                 send_stop_all(link)
                 return True
@@ -261,28 +337,42 @@ def report(res: Result) -> str:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="mount_probe", description=__doc__.splitlines()[0])
-    ap.add_argument("--host", default=DEFAULT_HOST)
+    ap.add_argument("--serial", help="serial device for the base USB port, e.g. COM5 (else TCP)")
+    ap.add_argument("--baud", type=int, default=DEFAULT_BAUD)
+    ap.add_argument("--host", default=DEFAULT_HOST, help="WiFi module address (TCP)")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
     ap.add_argument("--move", action="store_true", help="nudge each axis and back (owner at the scope)")
+    ap.add_argument("--axes", default="AZM", help="axes to nudge: AZM, ALT or AZM,ALT (default AZM)")
     ap.add_argument("--rate", type=int, default=7, help="fixed rate 1-9 (default 7)")
     ap.add_argument("--secs", type=float, default=2.0, help=f"seconds per nudge (cap {MAX_SECS})")
     ap.add_argument("--alt-drop", type=float, default=3.0, help="abort if altitude falls this many deg")
     ap.add_argument("--captures", default="captures")
     a = ap.parse_args(argv)
+    try:
+        axes = tuple(Dev[x.strip().upper()] for x in a.axes.split(","))
+    except KeyError:
+        ap.error("--axes takes AZM, ALT or AZM,ALT")
+    ep = Endpoint(host=a.host, port=a.port, serial=a.serial, baud=a.baud)
+    where = f"{a.serial} at {a.baud} baud" if a.serial else f"{a.host}:{a.port}"
     out = Path(a.captures)
     out.mkdir(exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     log_path = out / f"mount-{stamp}.log"
     with open(log_path, "w", encoding="utf-8") as log:
         try:
-            res = probe(a.host, a.port, log, a.move, a.rate, a.secs, a.alt_drop)
+            res = probe(ep, log, a.move, a.rate, a.secs, a.alt_drop, axes)
         except OSError as e:
-            print(f"cannot reach the mount at {a.host}:{a.port}: {e}")
-            print("Check: laptop on the SkyPortal-xxxx Wi-Fi, mount powered, SkyPortal app closed.")
+            print(f"cannot reach the mount at {where}: {e}")
+            if a.serial:
+                print("Check: USB cable to the mount base, mount powered, CPWI and other mount apps closed.")
+            else:
+                print("Check: laptop on the SkyPortal-xxxx Wi-Fi, mount powered, SkyPortal app closed.")
             return 2
         text = report(res)
         log.write("\n" + text + "\n")
     print(text)
+    if res.aborted:
+        print("If the mount is still moving: switch the mount off.")
     print(f"log: {log_path}")
     return 1 if res.aborted else 0
 

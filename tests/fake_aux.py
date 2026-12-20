@@ -19,7 +19,8 @@ RATE_DEG_S = [0, 0.002, 0.004, 0.008, 0.017, 0.033, 0.5, 1.0, 2.0, 4.0]
 
 class FakeMount:
     def __init__(self, direction=None, echo=True, die_on_first_move=False,
-                 ack_data=b"", short_pos_while_moving=False):
+                 ack_data=b"", short_pos_while_moving=False, ignore_stop=False):
+        self.ignore_stop = ignore_stop                # a broken mount: rate-0 moves are acked but ignored
         self.direction = {Dev.AZM: 1, Dev.ALT: 1, **(direction or {})}
         self.echo = echo
         self.die_on_first_move = die_on_first_move
@@ -113,6 +114,8 @@ class FakeMount:
                 return r(b"\x16\x87")
             if p.cmd in (Cmd.MOVE_POS, Cmd.MOVE_NEG):
                 sign = 1 if p.cmd == Cmd.MOVE_POS else -1
+                if self.ignore_stop and p.data[0] == 0:
+                    return r(self.ack_data)
                 self.speed[p.dst] = sign * self.direction[p.dst] * RATE_DEG_S[p.data[0]]
                 return r(self.ack_data)
             if p.cmd == Cmd.SET_POS_GUIDERATE:

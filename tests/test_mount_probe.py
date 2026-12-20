@@ -14,9 +14,18 @@ def mount(request):
     m.close()
 
 
-def run(m, **kw):
+BOTH = (Dev.AZM, Dev.ALT)
+
+
+def run(m, serial=False, **kw):
+    """Probe the fake mount over TCP, or through pyserial's socket:// URL (the serial code path)."""
     log = io.StringIO()
-    res = mount_probe.probe("127.0.0.1", m.port, log, **kw)
+    kw.setdefault("axes", BOTH)
+    if serial:
+        ep = mount_probe.Endpoint(serial=f"socket://127.0.0.1:{m.port}")
+    else:
+        ep = mount_probe.Endpoint(host="127.0.0.1", port=m.port)
+    res = mount_probe.probe(ep, log, **kw)
     return res, log.getvalue()
 
 
@@ -123,6 +132,43 @@ def test_acks_with_data_byte_are_accepted(mount):
     """The real SE over USB acks commands with one data byte 01 (2026-12-20)."""
     res, _ = run(mount, move=True, rate=7, secs=0.3)
     assert res.aborted is None and len(res.nudges) == 4
+
+
+@pytest.mark.parametrize("mount", [{"echo": False, "ack_data": b"\x01"}], indirect=True)
+def test_serial_path_like_the_se_base_usb_port(mount):
+    """Serial transport (pyserial) against a bus without echoes, acking with 01, as measured over USB."""
+    res, log = run(mount, serial=True, move=True, rate=7, secs=0.3)
+    assert res.aborted is None and len(res.nudges) == 4
+    assert res.echoes == 0
+    assert "connected socket://127.0.0.1" in log
+    assert not mount.moving()
+
+
+@pytest.mark.parametrize("mount", [{"die_on_first_move": True}], indirect=True)
+def test_serial_link_loss_closes_then_stops_on_new_link(mount):
+    res, log = run(mount, serial=True, move=True, rate=7, secs=0.4)
+    assert "stop on a new link sent" in res.aborted
+    assert not mount.moving()
+
+
+@pytest.mark.parametrize("mount", [{"ignore_stop": True}], indirect=True)
+def test_axis_still_moving_after_stop_aborts(mount):
+    res, _ = run(mount, move=True, rate=7, secs=0.3)
+    assert res.aborted and "still moving after stop" in res.aborted
+    assert res.nudges == []                       # the first nudge never reported success
+
+
+def test_default_moves_azimuth_only(mount):
+    log = io.StringIO()
+    res = mount_probe.probe(mount_probe.Endpoint(host="127.0.0.1", port=mount.port), log,
+                            move=True, rate=7, secs=0.3)
+    assert [n.axis for n in res.nudges] == ["AZM", "AZM"]
+    assert all(p.dst == Dev.AZM for p in moves(mount))
+
+
+def test_bad_axes_rejected(mount):
+    with pytest.raises(ValueError):
+        run(mount, move=True, axes=(Dev.FOCUS,))
 
 
 def test_rate_out_of_range(mount):
