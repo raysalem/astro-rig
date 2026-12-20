@@ -89,6 +89,38 @@ def test_ctrl_c_stops(mount, monkeypatch):
     assert not mount.moving()
 
 
+@pytest.mark.parametrize("mount", [{"short_pos_while_moving": True}], indirect=True)
+def test_malformed_reply_mid_move_aborts_and_stops(mount):
+    res, _ = run(mount, move=True, rate=7, secs=0.6)
+    assert res.aborted and res.aborted.startswith("unexpected reply")
+    assert not mount.moving()
+
+
+def test_ctrl_c_during_stop_still_stops_both_axes(mount, monkeypatch):
+    real_request = mount_probe.Link.request
+    fired = []
+
+    def request(self, p, timeout=1.0):
+        if p.cmd == Cmd.SET_POS_GUIDERATE and not fired:
+            fired.append(p)
+            raise KeyboardInterrupt
+        return real_request(self, p, timeout)
+
+    monkeypatch.setattr(mount_probe.Link, "request", request)
+    res, _ = run(mount, move=True, rate=7, secs=0.3)
+    assert fired
+    assert not mount.moving()
+    stops = [p for p in mount.received if p.cmd == Cmd.MOVE_POS and p.data == b"\x00"]
+    assert {p.dst for p in stops} == {Dev.AZM, Dev.ALT}
+
+
+@pytest.mark.parametrize("mount", [{"ack_data": b"\x01"}], indirect=True)
+def test_acks_with_data_byte_are_accepted(mount):
+    """The real SE over USB acks commands with one data byte 01 (2026-12-20)."""
+    res, _ = run(mount, move=True, rate=7, secs=0.3)
+    assert res.aborted is None and len(res.nudges) == 4
+
+
 def test_rate_out_of_range(mount):
     with pytest.raises(ValueError):
         run(mount, move=True, rate=0)

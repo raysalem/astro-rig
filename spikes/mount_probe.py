@@ -55,6 +55,7 @@ class Link:
     def send(self, p: Packet) -> None:
         raw = p.encode()
         self._note(f"TX {raw.hex(' ').upper()}  {p}")
+        self.sock.settimeout(2.0)          # never inherit a tiny leftover recv timeout
         self.sock.sendall(raw)
 
     def _recv(self, until: float) -> list[Packet]:
@@ -128,9 +129,32 @@ def read_pos(link: Link, axis: int) -> int:
     return aux.parse_position(r)
 
 
-def send_stop_all(link: Link) -> None:
-    for p in aux.stop_all():
-        link.request(p, timeout=0.5)
+def send_stops(link: Link, packets: list[Packet]) -> int:
+    """Send every stop packet, whatever happens to the ones before it.
+
+    A Ctrl+C during the stop is swallowed (the stop must finish). Returns the
+    number of acks; raises OSError afterwards if any packet could not be sent,
+    so the caller can retry on a new link.
+    """
+    acks, failed = 0, None
+    for p in packets:
+        for _ in range(2):                 # one retry after an interrupt
+            try:
+                if link.request(p, timeout=0.5) is not None:
+                    acks += 1
+                break
+            except KeyboardInterrupt:
+                link._note(f"   Ctrl+C during stop; resending {p}")
+            except OSError as e:
+                failed = e
+                break
+    if failed is not None:
+        raise failed
+    return acks
+
+
+def send_stop_all(link: Link) -> int:
+    return send_stops(link, aux.stop_all())
 
 
 def nudge(link: Link, axis: int, rate: int, secs: float, alt_floor_drop: float,
@@ -138,9 +162,9 @@ def nudge(link: Link, axis: int, rate: int, secs: float, alt_floor_drop: float,
     secs = min(secs, MAX_SECS)
     start = read_pos(link, axis)
     alt_start = start if axis == Dev.ALT else None
-    link.request(aux.move(axis, rate), timeout=0.5)
-    t_start = time.monotonic()
+    t_start = time.monotonic()             # wall-clock cap includes the move's ack wait
     try:
+        link.request(aux.move(axis, rate), timeout=0.5)
         while time.monotonic() - t_start < secs:
             time.sleep(poll)
             if alt_start is not None:
@@ -148,17 +172,18 @@ def nudge(link: Link, axis: int, rate: int, secs: float, alt_floor_drop: float,
                 if drop < -alt_floor_drop:
                     raise ProbeAbort(f"altitude fell {-drop:.2f} deg (limit {alt_floor_drop})")
     finally:
-        for p in aux.stop(axis):
-            link.request(p, timeout=0.5)
+        send_stops(link, aux.stop(axis))
     elapsed = time.monotonic() - t_start
     time.sleep(0.3)
     a = read_pos(link, axis)
     time.sleep(0.3)
     b = read_pos(link, axis)
+    if a != b:
+        raise ProbeAbort(f"{axis.name} still moving after stop ({aux.delta_deg(a, b):+.4f} deg in 0.3 s)")
     moved = aux.delta_deg(start, b)
     return Nudge(axis.name, rate, round(elapsed, 2), aux.steps_to_deg(start),
                  aux.steps_to_deg(b), moved, moved / elapsed if elapsed else 0.0,
-                 stopped=(a == b))
+                 stopped=True)
 
 
 def probe(host: str, port: int, log, move: bool = False, rate: int = 7,
@@ -188,13 +213,15 @@ def probe(host: str, port: int, log, move: bool = False, rate: int = 7,
                     res.nudges.append(nudge(link, axis, sign * rate, secs, alt_drop))
     except (ProbeAbort, KeyboardInterrupt) as e:
         res.aborted = str(e) or type(e).__name__
+    except aux.AuxError as e:
+        res.aborted = f"unexpected reply: {e}"
     except OSError as e:
         res.aborted = f"link error: {e}"
     finally:
         if moved:
             try:
                 send_stop_all(link)
-            except OSError:
+            except Exception:              # any failure: retry the stop on a new link
                 ok = emergency_stop(host, port, log)
                 res.aborted = ((res.aborted or "link error") + "; stop on a new link "
                                + ("sent" if ok else "FAILED: switch the mount off"))

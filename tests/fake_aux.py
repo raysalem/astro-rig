@@ -18,10 +18,13 @@ RATE_DEG_S = [0, 0.002, 0.004, 0.008, 0.017, 0.033, 0.5, 1.0, 2.0, 4.0]
 
 
 class FakeMount:
-    def __init__(self, direction=None, echo=True, die_on_first_move=False):
+    def __init__(self, direction=None, echo=True, die_on_first_move=False,
+                 ack_data=b"", short_pos_while_moving=False):
         self.direction = {Dev.AZM: 1, Dev.ALT: 1, **(direction or {})}
         self.echo = echo
         self.die_on_first_move = die_on_first_move
+        self.ack_data = ack_data                  # the real SE over USB acks with b"\x01"
+        self.short_pos_while_moving = short_pos_while_moving
         self.pos = {Dev.AZM: aux.deg_to_steps(10.0), Dev.ALT: aux.deg_to_steps(20.0)}
         self.speed = {Dev.AZM: 0.0, Dev.ALT: 0.0}       # deg/s, signed
         self.t = time.monotonic()
@@ -103,15 +106,17 @@ class FakeMount:
             if p.dst not in self.pos:
                 return None
             if p.cmd == Cmd.GET_POSITION:
+                if self.short_pos_while_moving and self.speed[p.dst]:
+                    return r(b"\x00\x00")         # malformed: 2 bytes instead of 3
                 return r(aux.int_to_bytes(self.pos[p.dst], 3))
             if p.cmd == Cmd.GET_MODEL:
                 return r(b"\x16\x87")
             if p.cmd in (Cmd.MOVE_POS, Cmd.MOVE_NEG):
                 sign = 1 if p.cmd == Cmd.MOVE_POS else -1
                 self.speed[p.dst] = sign * self.direction[p.dst] * RATE_DEG_S[p.data[0]]
-                return r()
+                return r(self.ack_data)
             if p.cmd == Cmd.SET_POS_GUIDERATE:
-                return r()
+                return r(self.ack_data)
             return None
 
     def close(self):

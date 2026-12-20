@@ -1,11 +1,11 @@
 # Plan: Phase 0 hardware spikes
 
-Goal: prove the three device links before any app code. Branch: `phase0-spikes`. Planner: Claude on the machine the devices plug into. Started 2026-12-20. Status: in progress (subtasks 1 and 2a written, not yet reviewed; 2b partly run).
+Goal: prove the three device links before any app code. Branch: `phase0-spikes`. Planner: Claude on the machine the devices plug into. Started 2026-12-20. Status: in progress (subtasks 1 and 2a done after review attempt 2; 2b partly run).
 
 ## Big picture
 1. Project: astro-rig (see AGENTS.md, docs/DETAILS.md).
 2. Task: first contact with the mount and camera; results decide the adapter design.
-3. Touches: `spikes/`, `tests/`, `pyproject.toml` (pytest path, version), docs/DETAILS.md (Decisions, Gotchas), docs/ISSUES.md.
+3. Touches: `spikes/`, `tests/`, `pyproject.toml` (pytest path, version), `uv.lock` (version; lock revision 3 -> 5 from a newer uv), docs/DETAILS.md (Decisions, Gotchas), docs/ISSUES.md.
 4. Nearby: none.
 5. Risk: mount motion with no stop path; the camera SDK licence (owner must accept it himself).
 
@@ -23,8 +23,8 @@ Navigation: text search (INDI source is C++). Source: indi-3rdparty `indi-celest
 ## Subtasks
 | # | Subtask | Files / symbols | Agent | Depends on | Status | Review |
 |---|---|---|---|---|---|---|
-| 1 | AUX packet encode/decode, stream framer, command builders, reply parsers, unit tests (no hardware) | `spikes/auxproto.py` (not `aux.py`: AUX is a reserved file name on Windows), `tests/test_aux.py` | Claude (laptop) | none | written, tests pass, review pending | |
-| 2a | Mount probe script with safety (move timeout cap, Ctrl+C/stop to both axes in `finally`, altitude-drop abort, read-only mode), byte log to `captures/`; tested against a fake AUX server (no hardware) | `spikes/mount_probe.py`, `tests/test_mount_probe.py`, `tests/fake_aux.py` | Claude (laptop) | 1 | written; full suite not yet run green (venv blocked) | |
+| 1 | AUX packet encode/decode, stream framer, command builders, reply parsers, unit tests (no hardware) | `spikes/auxproto.py` (not `aux.py`: AUX is a reserved file name on Windows), `tests/test_aux.py` | Claude (laptop) | none | done | reviewer (Sonnet, dev-notes-reviewer instructions), pass on framing/checksum, 2026-12-20, attempt 1 |
+| 2a | Mount probe script with safety (move timeout cap, Ctrl+C/stop to both axes in `finally`, altitude-drop abort, read-only mode), byte log to `captures/`; tested against a fake AUX server (no hardware) | `spikes/mount_probe.py`, `tests/test_mount_probe.py`, `tests/fake_aux.py` | Claude (laptop) | 1 | done | reviewer, changes needed 2026-12-20 attempt 1 (unhandled AuxError mid-nudge; stop not robust to a second Ctrl+C; stale statuses), fixed; re-review attempt 2 below |
 | 2b | Run the probe at the scope: read-only pass, then nudge each axis 2 s at rate 7 and back; owner present | `captures/` (not committed), docs/DETAILS.md Gotchas | Claude + owner | 2a | in progress: AZM done over the base USB port 2026-12-20 (owner confirmed by eye); ALT, WiFi link and probe USB support open | |
 | 3 | Hand control on the bus: repeat 2b with the NexStar+ hand control plugged in; record what changes | `spikes/mount_probe.py` | Claude (laptop) | 2b | open | |
 | 4 | Camera probe: Sony Camera Remote SDK on Windows, list the A7R IV over USB, set JPEG S + 2 s, shoot, download, time each step | `spikes/camera_probe.*` | Claude (laptop) | owner downloads SDK | open | |
@@ -35,10 +35,11 @@ Navigation: text search (INDI source is C++). Source: indi-3rdparty `indi-celest
 - Subtask 2 split into 2a (code + simulator test, now) and 2b (hardware run, owner present): the owner's time at the scope goes to the run only.
 - First mount run (2b) with the hand control unplugged: the WiFi module alone is the setup the adapter targets; subtask 3 adds the hand control.
 - Probe nudge: rate 7 (about 1 deg/s on NexStar mounts, to be measured) for 2 s, hard cap 5 s per move; each nudge is reversed by the same move the other way. Motion aborts if altitude falls more than 3 deg below its start.
+- Known limits left for the adapter (review suggestions, not blocking a spike): stop acks are logged but not required; a stale reply from a timed-out request could answer a later one; the framer can stall up to 258 bytes behind a stray 0x3B.
 - Replies are matched by (source = addressed device, destination = APP, command); echoes and other traffic are logged and skipped.
 
 ## Review of the whole change
-- 
+- dev-notes-reviewer, changes needed, 2026-12-20, attempt 1, stop path covers all move paths and the AUX framing/checksum match the Code read; fix the unhandled AuxError in the nudge, make the stop robust to a second interrupt, update the stale plan statuses. Fixed: AuxError caught and reported; `send_stops` sends every stop packet even after a Ctrl+C or a failed packet; any stop failure retries on a new link; move clock starts before the move command; send sets its own timeout; an axis still moving after stop aborts the run. New tests: malformed reply mid-move, Ctrl+C during stop, acks with a data byte.
 
 ## Open for the next dev
 - 2026-12-20 at the scope: the owner connected the base's USB port, not the WiFi module. AZM moved and returned with a stop to both axes after every move (throwaway PowerShell serial script; Python venvs were being removed on the laptop, likely by the antivirus). Still to do: `spikes/mount_probe.py` serial transport (115200, no echo), the ALT nudge and its direction, AZM direction sense (owner to report), then the WiFi run. Whether the adapter should prefer USB over WiFi is a design change for the owner.
