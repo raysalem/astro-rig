@@ -1,0 +1,55 @@
+# astro-rig: details
+
+What the code cannot tell you. Do not re-describe code here: an agent reads the code for that.
+
+## Architecture
+```
+ browser (laptop / phone)  ──HTTP──►  astro-rig server (Python, FastAPI)
+   GUI, live stack, phone GPS          ├─ site+time : phone GPS | PC location | saved sites | manual
+                                       ├─ mount     : adapter (first: Celestron AUX over TCP, WiFi module 1.2.3.4:2000)
+                                       ├─ camera    : adapter (first: Sony Camera Remote SDK over USB)
+                                       ├─ solver    : ASTAP (via the astro-id package when available)
+                                       ├─ pointing  : own alt-az model fit from solved frames (astropy)
+                                       ├─ sky check : survey shots -> clear/blocked mask
+                                       ├─ catalog   : objects above the mask
+                                       └─ stack     : live stacking of solved frames
+ Stellarium desktop ──telescope protocol──►  server   (stopgap object picker)
+```
+
+## Workflow (one night)
+1. Site and time: phone GPS through the browser, PC location, a saved site, or typed in. Time from the PC clock; warn if not NTP-synced.
+2. Home: tripod level, mount at its index position, optic level and pointing north.
+3. Sky check + alignment, one pass: 4 shots 90 deg apart in azimuth at about 35 deg altitude, plus the zenith, with a wide lens (reference: 20 mm on full frame, about 84 x 62 deg). Shots are small (JPEG S or downsampled), 2-4 s. A solved frame = clear sky there and one alignment point; an unsolved frame is split into tiles and star counts mark blocked areas. Target under 5 min (about 3 min estimated: 4 slews of 90 deg at 3-4 deg/s, plus 5 x ~10 s shoot/transfer/solve). Option: 8 directions at 45 deg, about 5 min.
+4. Pick an object (GUI is a TODO; Stellarium stopgap first). Only objects in clear sky are offered.
+5. Sequence: exposure x count, alt-az tracking, live stack, live page.
+
+## Minimum requirements (generic pass)
+- Mount: GoTo; alt/az (or RA/Dec) readable and settable from a PC (Celestron AUX/WiFi, ASCOM Alpaca, INDI).
+- Camera: remote shutter + image download (Sony SDK, gphoto2, ASCOM, INDI).
+- Optic: field >= 0.5 deg to solve in < 10 s; >= 40 deg for the sky check.
+- PC: Windows, Linux or macOS with ASTAP and a star database.
+
+## Decisions
+| Date | Decision | Why | Rejected |
+|---|---|---|---|
+| 2026-12-20 | Own thin web app with device adapters | No existing tool does the sky check; a browser UI also works from a phone | NINA plugin (Windows/EQ-centric, reported Sony-driver crashes and CPWI sync errors), KStars/Ekos (needs Linux/INDI box) |
+| 2026-12-20 | Camera on USB, mount on WiFi | The PC can join one Wi-Fi network (the mount module's hotspot); 61 MP files are slow over Wi-Fi | Camera Wi-Fi Direct (second network); travel router (later, generic pass) |
+| 2026-12-20 | Own pointing model from plate solves; mount only reports and moves alt/az | Makes any alt/az-capable mount work; the sky check's solved frames are the alignment points | Hand-control SkyAlign; CPWI's model (SyncToAltAz not implemented, per user reports) |
+| 2026-12-20 | Talk Celestron AUX directly over TCP, INDI celestron_aux as the protocol reference | The WiFi module speaks AUX; the hand-control (NexStar) protocol handshake fails on it | NexStar serial protocol; CPWI as a required dependency (kept as fallback) |
+| 2026-12-20 | Sky check doubles as alignment | Saves a separate alignment pass; meets the 5 min target | Separate SkyAlign then survey |
+| 2026-12-20 | Reuse ASTAP solving and stacking from astro-id rather than copying | Already built and tested | New solver wrapper |
+
+## Gotchas
+- The WiFi module likely accepts one TCP client: close the SkyPortal phone app before connecting.
+- AUX alt-az tracking needs rate updates (the INDI driver needed PID tuning); older SE motor boards (MC below 6.12) answer some AUX commands badly. Read the motor-board version first.
+- Alt-az frames rotate: keep subs short; the stacker derotates by solving each frame.
+- Sony bodies need PC Remote set to USB, and on Windows the MTP driver.
+
+## Sources (checked 2026-12-20)
+- INDI Celestron AUX driver: https://stellarmate.com/devices/mounts/celestron/248-celestron-aux.html
+- SE motor-board issue: https://www.github.com/indilib/indi-3rdparty/issues/685
+- NexStar handshake fails over WiFi: https://bugs.kde.org/show_bug.cgi?id=389390
+- CPWI: https://celestron.com/CPWI · sync report: https://forums.sharpcap.co.uk/viewtopic.php?p=26085
+- A7R IV PC Remote: https://helpguide.sony.net/ilc/1930/v1/en/contents/TP0002728092.html
+- Sony Camera Remote SDK: https://support.d-imaging.sony.co.jp/app/sdk/en/index.html
+- ASCOM Sony driver (fallback): https://github.com/dougforpres/ASCOMSonyCameraDriver

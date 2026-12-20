@@ -1,0 +1,21 @@
+[project]
+name = "astro-rig"
+version = "0.1.0"
+description = "Drive a GoTo mount and a camera: plate-solve alignment, sky check, GoTo, live stack."
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+astro-rig = "astro_rig.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+markers = ["hw: needs the real mount or camera connected"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
