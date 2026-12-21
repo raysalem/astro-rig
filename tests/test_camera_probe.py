@@ -1,4 +1,5 @@
 """Pure parsing in spikes/camera_probe.py; the WPD transport needs the camera and is not tested here."""
+import io
 import struct
 
 import pytest
@@ -55,6 +56,57 @@ def test_parse_sony_props_enum_without_second_list():
 def test_parse_sony_props_string_value():
     blob = struct.pack("<Q", 1) + prop(0xD2A0, 0xFFFF, ptp_str(""), ptp_str("ILCE-7RM4"))
     assert cp.parse_sony_props(blob)[0xD2A0] == "ILCE-7RM4"
+
+
+class FakeWpd(cp.Wpd):
+    """Wpd with the COM calls replaced: scripted chunks, records END_DATA_TRANSFER."""
+
+    def __init__(self, total, chunks, fail_at=None):           # no COM, no device
+        self.log = io.StringIO()
+        self.total, self.chunks, self.fail_at = total, list(chunks), fail_at
+        self.ended = []
+
+    def _start(self, op, params, cmd, total=None):
+        return "ctx", (self.total if total is None else total)
+
+    def _read_chunk(self, ctx, want):
+        if self.fail_at is not None and len(self.ended) == 0 and not self.chunks:
+            raise cp.CameraError("READ_DATA failed")
+        return self.chunks.pop(0) if self.chunks else b""
+
+    def _write_chunk(self, ctx, payload):
+        raise cp.CameraError("WRITE_DATA failed")
+
+    def _end(self, ctx, op):
+        self.ended.append(op)
+        return cp.RC_OK
+
+
+def test_read_whole_transfer():
+    w = FakeWpd(6, [b"abc", b"def"])
+    assert w.read(0x1009, 1) == (cp.RC_OK, b"abcdef")
+    assert w.ended == [0x1009]
+
+
+def test_short_read_raises_and_closes_transfer():
+    w = FakeWpd(6, [b"abc"])                                    # camera stops after 3 of 6 bytes
+    with pytest.raises(cp.CameraError, match="got 3 of 6"):
+        w.read(0x1009, 1)
+    assert w.ended == [0x1009]
+
+
+def test_failed_chunk_still_closes_transfer():
+    w = FakeWpd(6, [], fail_at=0)
+    with pytest.raises(cp.CameraError, match="READ_DATA failed"):
+        w.read(0x1009, 1)
+    assert w.ended == [0x1009]
+
+
+def test_failed_write_still_closes_transfer():
+    w = FakeWpd(2, [])
+    with pytest.raises(cp.CameraError, match="WRITE_DATA failed"):
+        w.write(0x9207, b"\x02\x00", 0xD2C1)
+    assert w.ended == [0x9207]
 
 
 def test_truncated_value_raises():

@@ -25,7 +25,6 @@ import sys
 import time
 from pathlib import Path
 
-SONY_VID = "vid_054c"
 WPD_DEVICE_IFACE = "{6ac27878-a6fa-4155-ba85-f98f491d4f33}"
 
 OC_GET_OBJECT_INFO = 0x1008
@@ -215,39 +214,32 @@ class Wpd:
         self._note(f"   op 0x{op:04X} -> response 0x{rc:04X}")
         return rc
 
-    def read(self, op: int, *params: int) -> tuple[int, bytes]:
-        """PTP transaction with a data-in phase; returns (response code, data)."""
-        self._note(f"op 0x{op:04X} {[hex(p) for p in params]} (data in)")
-        r = self._send(self._params(op, list(params), 13))   # WITH_DATA_TO_READ
-        ctx = r.GetStringValue(self.K_CTX)
-        total = r.GetUnsignedLargeIntegerValue(self.K_TOTAL)
-        data = bytearray()
-        chunk = 256 * 1024
-        while len(data) < total:
-            want = min(chunk, total - len(data))
-            v = self._values()
-            v.SetGuidValue(self.K_CAT, self.CAT)
-            v.SetUnsignedIntegerValue(self.K_CMD, 15)    # READ_DATA
-            v.SetStringValue(self.K_CTX, ctx)
-            v.SetUnsignedIntegerValue(self.K_TO_READ, want)
-            buf = (ctypes.c_ubyte * want)()
-            v.SetBufferValue(self.K_DATA, buf, want)
-            rr = self._send(v)
-            got = rr.GetUnsignedIntegerValue(self.K_READ)
-            p, n = rr.GetBufferValue(self.K_DATA)
-            data += ctypes.string_at(p, min(n, got))
-            ctypes.windll.ole32.CoTaskMemFree(p)
-            if got == 0:
-                break
-        return self._end(ctx, op), bytes(data)
-
-    def write(self, op: int, payload: bytes, *params: int) -> int:
-        """PTP transaction with a data-out phase; returns the response code."""
-        self._note(f"op 0x{op:04X} {[hex(p) for p in params]} (data out {payload.hex(' ')})")
-        v = self._params(op, list(params), 14)            # WITH_DATA_TO_WRITE
-        v.SetUnsignedLargeIntegerValue(self.K_TOTAL, len(payload))
+    def _start(self, op: int, params: list[int], cmd: int, total: int | None = None) -> tuple[str, int]:
+        v = self._params(op, params, cmd)
+        if total is not None:
+            v.SetUnsignedLargeIntegerValue(self.K_TOTAL, total)
         r = self._send(v)
         ctx = r.GetStringValue(self.K_CTX)
+        return ctx, (r.GetUnsignedLargeIntegerValue(self.K_TOTAL) if total is None else total)
+
+    def _read_chunk(self, ctx: str, want: int) -> bytes:
+        v = self._values()
+        v.SetGuidValue(self.K_CAT, self.CAT)
+        v.SetUnsignedIntegerValue(self.K_CMD, 15)        # READ_DATA
+        v.SetStringValue(self.K_CTX, ctx)
+        v.SetUnsignedIntegerValue(self.K_TO_READ, want)
+        buf = (ctypes.c_ubyte * want)()
+        v.SetBufferValue(self.K_DATA, buf, want)
+        rr = self._send(v)
+        got = rr.GetUnsignedIntegerValue(self.K_READ)
+        p, n = rr.GetBufferValue(self.K_DATA)
+        try:
+            return ctypes.string_at(p, min(n, got)) if p else b""
+        finally:
+            if p:
+                ctypes.windll.ole32.CoTaskMemFree(p)
+
+    def _write_chunk(self, ctx: str, payload: bytes) -> None:
         w = self._values()
         w.SetGuidValue(self.K_CAT, self.CAT)
         w.SetUnsignedIntegerValue(self.K_CMD, 16)        # WRITE_DATA
@@ -256,6 +248,44 @@ class Wpd:
         buf = (ctypes.c_ubyte * len(payload)).from_buffer_copy(payload)
         w.SetBufferValue(self.K_DATA, buf, len(payload))
         self._send(w)
+
+    def _end_quietly(self, ctx: str, op: int) -> None:
+        """Close a transfer after a failure without hiding the original error."""
+        try:
+            self._end(ctx, op)
+        except Exception as e:                            # noqa: BLE001
+            self._note(f"   op 0x{op:04X}: END_DATA_TRANSFER after a failure also failed: {e}")
+
+    def read(self, op: int, *params: int) -> tuple[int, bytes]:
+        """PTP transaction with a data-in phase; returns (response code, data).
+
+        Raises CameraError if fewer bytes arrive than the camera announced.
+        """
+        self._note(f"op 0x{op:04X} {[hex(p) for p in params]} (data in)")
+        ctx, total = self._start(op, list(params), 13)   # WITH_DATA_TO_READ
+        data = bytearray()
+        try:
+            while len(data) < total:
+                part = self._read_chunk(ctx, min(256 * 1024, total - len(data)))
+                if not part:
+                    break
+                data += part
+            if len(data) != total:
+                raise CameraError(f"op 0x{op:04X}: got {len(data)} of {total} bytes")
+        except BaseException:
+            self._end_quietly(ctx, op)
+            raise
+        return self._end(ctx, op), bytes(data)
+
+    def write(self, op: int, payload: bytes, *params: int) -> int:
+        """PTP transaction with a data-out phase; returns the response code."""
+        self._note(f"op 0x{op:04X} {[hex(p) for p in params]} (data out {payload.hex(' ')})")
+        ctx, _ = self._start(op, list(params), 14, total=len(payload))   # WITH_DATA_TO_WRITE
+        try:
+            self._write_chunk(ctx, payload)
+        except BaseException:
+            self._end_quietly(ctx, op)
+            raise
         return self._end(ctx, op)
 
     def close(self) -> None:
@@ -331,11 +361,16 @@ class Sony:
                         break
                     time.sleep(0.05)
         finally:                                          # always release both buttons
+            failed = []
             for code in (DPC_SHUTTER_FULL, DPC_SHUTTER_HALF):
                 try:
                     self._button(code, False)
                 except Exception as e:                    # noqa: BLE001
+                    failed.append(f"0x{code:04X}")
                     self.w._note(f"   release 0x{code:04X} failed: {e}")
+        if failed:
+            raise CameraError(f"shutter release failed for {', '.join(failed)}: "
+                              "switch the camera off and on before the next shot")
         t["released"] = time.monotonic()
         deadline = time.monotonic() + wait_s
         while True:
@@ -353,6 +388,8 @@ class Sony:
         info = parse_object_info(oi)
         rc, data = self.w.read(OC_GET_OBJECT, SHOT_HANDLE)
         self._ok(rc, "GetObject")
+        if info["size"] and len(data) != info["size"]:
+            raise CameraError(f"download incomplete: {len(data)} of {info['size']} bytes")
         t["downloaded"] = time.monotonic()
         return info, data, t
 
@@ -377,8 +414,10 @@ def main(argv=None) -> int:
             sony = Sony(w)
             ver = sony.connect()
             props = sony.props()
+            fm = props.get(DPC_FOCUS_MODE)
             print(f"connected: Sony protocol 0x{ver:04X}, {len(props)} properties, "
-                  f"0xD215 = {props.get(DPC_OBJECT_IN_MEMORY)}")
+                  f"0xD215 = {props.get(DPC_OBJECT_IN_MEMORY)}, focus mode 0x500A = "
+                  f"{fm if fm is not None else 'not reported'}")
             if a.shoot:
                 info, data, t = sony.shoot()
                 name = info["filename"] or "frame.jpg"
@@ -390,8 +429,8 @@ def main(argv=None) -> int:
                       f"until ready {t['ready'] - t['released']:.2f} s, "
                       f"download {t['downloaded'] - t['ready']:.2f} s")
                 print(f"saved: {path}")
-        except CameraError as e:
-            print(f"camera error: {e}")
+        except Exception as e:                            # noqa: BLE001 (COM, struct, CameraError)
+            print(f"camera error: {type(e).__name__}: {e}")
             return 1
         finally:
             w.close()

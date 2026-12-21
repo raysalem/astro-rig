@@ -43,6 +43,6 @@ Run from the repo root. Python 3.12, uv.
 - Version id is `astro-rig-X.Y.Z-sha` (`+` after the sha = uncommitted changes), the same in `--version`, the UI header and every hand-off. Bump the number for every hand-off (X breaking, Y feature, Z fix). The number lives in `pyproject.toml` only.
 - Never send a motion command without a stop path: every mount move has a timeout and a Ctrl+C / UI stop that sends a stop to both axes. Never slew below the configured altitude floor.
 - Device adapters are the only code that talks to hardware. Everything else is tested against the simulator adapters.
-- Debugging follows 7 steps, visibly: triage; narrow with a delta (last good vs first bad, with run evidence); document in docs/ISSUES.md; hypotheses; test each; review other scenarios; verify.
+- Debugging follows 7 steps, visibly: triage; narrow with a delta (last good vs first bad, with run evidence); document in a GitHub issue on the project's private GitHub repo (docs/ISSUES.md only lists them); hypotheses; test each; review other scenarios; verify.
 - Reviews and PR texts start with a flow diagram of the change.
 - No push, merge or PR until the owner has tested and says so.
