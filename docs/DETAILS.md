@@ -7,7 +7,7 @@ What the code cannot tell you. Do not re-describe code here: an agent reads the 
  browser (laptop / phone)  ──HTTP──►  astro-rig server (Python, FastAPI)
    GUI, live stack, phone GPS          ├─ site+time : phone GPS | PC location | saved sites | manual
                                        ├─ mount     : adapter (first: Celestron AUX over TCP, WiFi module 1.2.3.4:2000)
-                                       ├─ camera    : adapter (first: Sony Camera Remote SDK over USB)
+                                       ├─ camera    : adapter (first: Sony PTP vendor ops over USB via the Windows MTP driver, no SDK)
                                        ├─ solver    : ASTAP (via the astro-id package when available)
                                        ├─ pointing  : own alt-az model fit from solved frames (astropy)
                                        ├─ sky check : survey shots -> clear/blocked mask
@@ -37,6 +37,7 @@ What the code cannot tell you. Do not re-describe code here: an agent reads the 
 | 2026-12-20 | Own pointing model from plate solves; mount only reports and moves alt/az | Makes any alt/az-capable mount work; the sky check's solved frames are the alignment points | Hand-control SkyAlign; CPWI's model (SyncToAltAz not implemented, per user reports) |
 | 2026-12-20 | Talk Celestron AUX directly over TCP, INDI celestron_aux as the protocol reference | The WiFi module speaks AUX; the hand-control (NexStar) protocol handshake fails on it | NexStar serial protocol; CPWI as a required dependency (kept as fallback) |
 | 2026-12-20 | Sky check doubles as alignment | Saves a separate alignment pass; meets the 5 min target | Separate SkyAlign then survey |
+| 2026-12-20 | Sony camera over USB through the Windows MTP driver's vendor-command passthrough (WPD MTP_EXT), Sony PTP ops from libgphoto2 as reference; exposure set on the body | Works on the A7R IV with no install, licence or form; the owner asked for the simplest route | Sony Camera Remote SDK (application form, C++ wrapper), python-gphoto2 (no Windows wheels; needs a WinUSB driver swap), WIA TakePicture (not implemented by the driver) |
 | 2026-12-20 | Reuse ASTAP solving and stacking from astro-id rather than copying | Already built and tested | New solver wrapper |
 
 ## Gotchas
@@ -45,6 +46,8 @@ What the code cannot tell you. Do not re-describe code here: an agent reads the 
 - Alt-az frames rotate: keep subs short; the stacker derotates by solving each frame.
 - Sony bodies need PC Remote set to USB, and on Windows the MTP driver.
 - A7R IV: MENU → Network → PC Remote Function → PC Remote On and PC Remote Cnct Method USB (a body left on Wi-Fi shows up as a "Sony DSC" mass-storage drive, USB PID 0CCA). In remote mode Windows lists a WPD device "ILCE-7RM4" (PID 0CCC, driver "MTP USB Device") with no card storage. The Sony SDK needs an application form on Sony's site (US: a sales contact form); there is no direct download.
+- A7R IV (firmware 1.20) over WPD: Sony protocol 0x012C, 90 extended properties. One shot (JPEG Extra fine, 9504x6336, 14.4 MB): trigger 0.30 s, ready 1.84 s after release, download 0.66 s (USB-C, short cable), 2026-12-20. ObjectInfo reports width/height 0; read them from the file. WIA's TakePicture is "Not implemented" (0x80004001). If 0xD215 >= 0x8000 before a shot, an old image is still in camera RAM (libgphoto2: only a USB reconnect clears it).
+- comtypes: the portabledeviceapi and portabledevicetypes type libraries define twin structs; use the API module's key/value types throughout or calls fail with "expected LP__tagpropertykey".
 - The NexStar SE base has no USB port (AUX, camera and power only). USB goes through the NexStar+ hand control's mini-USB (Mini-B) port: Windows sees a Prolific PL2303GL serial port, and it passes AUX straight through at 115200 baud, no flow control, no echo of our packets. 19200 baud with RTS/CTS (INDI's setting for the base PC/AUX port) gets no answer there. Measured 2026-12-20, owner present. So "USB" in this repo means the hand control is always on the bus.
 - On that SE (both motor boards firmware 5.20), command acks carry one data byte `01` (INDI expects none), GET_VER answers 2 bytes (`05 14` = 5.20) instead of 4, positions read 0/0 at power-on before any alignment, and the hand control itself did not answer GET_VER at 0x04 or 0x0D.
 - Fixed rate 7 on AZM = 1.04 deg/s (4 s nudges, readback steady after stop, returned within 0.03 deg).
@@ -56,4 +59,5 @@ What the code cannot tell you. Do not re-describe code here: an agent reads the 
 - CPWI: https://celestron.com/CPWI · sync report: https://forums.sharpcap.co.uk/viewtopic.php?p=26085
 - A7R IV PC Remote: https://helpguide.sony.net/ilc/1930/v1/en/contents/TP0002728092.html
 - Sony Camera Remote SDK: https://support.d-imaging.sony.co.jp/app/sdk/en/index.html
+- Sony PTP vendor ops (protocol reference, LGPL): https://github.com/gphoto/libgphoto2 `camlibs/ptp2` (ptp.h, ptp.c, library.c)
 - ASCOM Sony driver (fallback): https://github.com/dougforpres/ASCOMSonyCameraDriver
