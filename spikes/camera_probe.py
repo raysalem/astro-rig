@@ -35,6 +35,8 @@ OC_SONY_GET_EXT_DEVICE_INFO = 0x9202
 OC_SONY_SET_EXT_PROP = 0x9205
 OC_SONY_CONTROL_DEVICE = 0x9207
 OC_SONY_GET_ALL_EXT_PROPS = 0x9209
+DPC_FOCUS_MODE = 0x500A          # standard PTP; 1 = manual
+DPC_FOCUS_FOUND = 0xD213         # Sony: 2 (or 3) = focus achieved
 DPC_OBJECT_IN_MEMORY = 0xD215
 DPC_PRIORITY_MODE = 0xD25A
 DPC_SHUTTER_HALF = 0xD2C1
@@ -308,14 +310,26 @@ class Sony:
         self._ok(self.w.write(OC_SONY_CONTROL_DEVICE, struct.pack("<H", 2 if pressed else 1), code),
                  f"button 0x{code:04X}")
 
-    def shoot(self, wait_s: float = 35.0) -> tuple[dict, bytes, dict]:
+    def shoot(self, wait_s: float = 35.0, focus_s: float = 1.5) -> tuple[dict, bytes, dict]:
         t = {"start": time.monotonic()}
-        if (self.props().get(DPC_OBJECT_IN_MEMORY) or 0) >= 0x8000:
+        before = self.props()
+        if (before.get(DPC_OBJECT_IN_MEMORY) or 0) >= 0x8000:
             raise CameraError("a previous image is still waiting in the camera; reconnect the USB cable")
+        manual = before.get(DPC_FOCUS_MODE) == 1
+        t["focus"] = "manual" if manual else "auto"
         try:
             self._button(DPC_SHUTTER_HALF, True)
             self._button(DPC_SHUTTER_FULL, True)
-            time.sleep(0.2)
+            if manual:
+                time.sleep(0.2)
+            else:                                         # AF: the body fires only once focus locks
+                until = time.monotonic() + focus_s
+                t["focus"] = "auto, not found"
+                while time.monotonic() < until:
+                    if self.props().get(DPC_FOCUS_FOUND) in (2, 3):
+                        t["focus"] = f"auto, found after {time.monotonic() - t['start']:.2f} s"
+                        break
+                    time.sleep(0.05)
         finally:                                          # always release both buttons
             for code in (DPC_SHUTTER_FULL, DPC_SHUTTER_HALF):
                 try:
@@ -329,7 +343,9 @@ class Sony:
             if v >= 0x8000:
                 break
             if time.monotonic() > deadline:
-                raise CameraError(f"no image after {wait_s:.0f} s (0xD215 = 0x{v:04X})")
+                hint = " (autofocus did not lock: use manual focus, or aim at something with detail)" \
+                    if t["focus"].endswith("not found") else ""
+                raise CameraError(f"no image after {wait_s:.0f} s (0xD215 = 0x{v:04X}, focus {t['focus']}){hint}")
             time.sleep(0.2)
         t["ready"] = time.monotonic()
         rc, oi = self.w.read(OC_GET_OBJECT_INFO, SHOT_HANDLE)
@@ -369,6 +385,7 @@ def main(argv=None) -> int:
                 path = out / f"{stamp}-{name}"
                 path.write_bytes(data)
                 print(f"shot {name}: {len(data)} bytes, {info['width']}x{info['height']}")
+                print(f"focus: {t['focus']}")
                 print(f"timing: trigger {t['released'] - t['start']:.2f} s, "
                       f"until ready {t['ready'] - t['released']:.2f} s, "
                       f"download {t['downloaded'] - t['ready']:.2f} s")
