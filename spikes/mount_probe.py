@@ -1,8 +1,9 @@
 """Phase 0 mount probe: first contact with a Celestron mount over AUX.
 
 Transports: TCP to the SkyPortal WiFi module (default 1.2.3.4:2000), or a
-serial port (the NexStar+ hand control's mini-USB port: --serial COM5, 115200 baud, no
-flow control, no echo).
+serial port (the NexStar+ hand control's mini-USB port: --serial COM5). The hand control
+speaks one of two ways there, and --mode auto finds out which: its own NexStar protocol
+(9600 baud; motor commands go through its "P" passthrough) or raw AUX (115200 baud).
 
 Read-only by default: firmware versions, model, both axis positions.
 With --move it nudges each axis at a fixed rate and back, measuring speed
@@ -29,12 +30,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from spikes import auxproto as aux
-from spikes.auxproto import Dev, Packet
+from spikes.auxproto import Cmd, Dev, Packet
 
 DEFAULT_HOST = "1.2.3.4"   # SkyPortal WiFi module default (product constant)
 DEFAULT_PORT = 2000
 DEFAULT_BAUD = 115200      # NexStar+ hand control mini-USB, AUX passthrough (measured 2026-12-20)
 MAX_SECS = 5.0
+HC_BAUD = 9600             # NexStar protocol, same port (measured 2026-12-21)
+HC_REPLY_S = 3.5           # the hand control may take this long to answer (NexStar protocol document)
 VERSION_DEVICES = (Dev.MB, Dev.HC, Dev.HCP, Dev.AZM, Dev.ALT, Dev.WIFI, Dev.GPS, Dev.BAT)
 
 
@@ -100,6 +103,7 @@ class Endpoint:
     port: int = DEFAULT_PORT
     serial: str | None = None
     baud: int = DEFAULT_BAUD
+    hand_control: bool = False             # serial only: NexStar protocol instead of raw AUX
 
     def open(self, timeout: float = 3.0):
         if self.serial:
@@ -109,6 +113,8 @@ class Endpoint:
 
 class Link:
     """One connection to the AUX bus, with a byte log."""
+
+    version_devices = VERSION_DEVICES
 
     def __init__(self, endpoint: Endpoint, log, timeout: float = 3.0):
         self.log = log
@@ -161,6 +167,77 @@ class Link:
             self.io.close()
         finally:
             self._note("closed")
+
+
+class HandControlLink(Link):
+    """AUX motor commands wrapped in the hand control's NexStar "P" passthrough.
+
+    Request: 'P', 1 + number of data bytes, device, command, 3 data bytes, reply length.
+    Reply: exactly that many bytes, then '#'. Replies carry no address, so only one command
+    may be outstanding: a late reply would otherwise answer the next command.
+    """
+
+    version_devices = (Dev.AZM, Dev.ALT)   # others only cost a 3.5 s wait each
+    REPLY_LEN = {Cmd.GET_POSITION: 3, Cmd.GET_VER: 2, Cmd.GET_MODEL: 2, Cmd.SLEW_DONE: 1}
+
+    def __init__(self, endpoint: Endpoint, log, timeout: float = 3.0):
+        self._outstanding = 0              # reply bytes still owed after an interrupted command
+        super().__init__(endpoint, log, timeout)
+
+    def _collect(self, n: int, timeout: float) -> bytes:
+        until = time.monotonic() + timeout
+        buf = b""
+        while len(buf) < n and (left := until - time.monotonic()) > 0:
+            chunk = self.io.read(left)
+            buf += chunk
+            self._outstanding = max(0, self._outstanding - len(chunk))
+        return buf
+
+    def command(self, raw: bytes, reply_len: int) -> bytes | None:
+        """Send one NexStar command; the reply without its '#', or None."""
+        if self._outstanding:
+            self._collect(self._outstanding, HC_REPLY_S)
+            self._outstanding = 0
+        while stale := self.io.read(0):
+            self._note(f"RX {stale.hex(' ').upper()}  (stale, dropped)")
+        self._note(f"TX {raw.hex(' ').upper()}")
+        self._outstanding = reply_len + 1
+        self.io.write(raw)
+        got = self._collect(reply_len + 1, HC_REPLY_S)
+        self._outstanding = 0              # answered, or silent past the document's limit
+        self._note(f"RX {got.hex(' ').upper()}")
+        if len(got) != reply_len + 1 or got[-1:] != b"#":
+            return None
+        return got[:-1]
+
+    def request(self, p: Packet, timeout: float = 1.0) -> Packet | None:
+        """`timeout` is ignored: giving up early would mix up replies."""
+        if len(p.data) > 3:
+            raise aux.AuxError(f"passthrough carries at most 3 data bytes: {p}")
+        n = self.REPLY_LEN.get(p.cmd, 0)
+        self._note(f"   {p}")
+        data = self.command(bytes([ord("P"), 1 + len(p.data), p.dst, p.cmd])
+                            + p.data.ljust(3, b"\x00") + bytes([n]), n)
+        if data is None:
+            self._note(f"   no valid reply to {p}")
+            return None
+        return Packet(p.dst, p.src, p.cmd, data)
+
+
+def open_link(endpoint: Endpoint, log, timeout: float = 3.0) -> Link:
+    return (HandControlLink if endpoint.hand_control else Link)(endpoint, log, timeout)
+
+
+def detect_mode(device: str, log, baud: int = DEFAULT_BAUD) -> Endpoint:
+    """Ask the hand control for an echo at 9600 baud; no answer means raw AUX at `baud`."""
+    ep = Endpoint(serial=device, baud=HC_BAUD, hand_control=True)
+    link = HandControlLink(ep, log)
+    try:
+        if link.command(b"Kx", 1) == b"x":
+            return ep
+    finally:
+        link.close()
+    return Endpoint(serial=device, baud=baud)
 
 
 @dataclass
@@ -260,10 +337,12 @@ def probe(endpoint: Endpoint, log, move: bool = False, rate: int = 7,
     if not axes or any(a not in aux.AXES for a in axes):
         raise ValueError("axes must be AZM and/or ALT")
     res = Result()
-    link = Link(endpoint, log)
+    link = open_link(endpoint, log)
     moved = False
     try:
-        for dev in VERSION_DEVICES:
+        if isinstance(link, HandControlLink) and (v := link.command(b"V", 2)):
+            res.versions["HC"] = f"{v[0]}.{v[1]:02d}"
+        for dev in link.version_devices:
             r = link.request(aux.get_version(dev), timeout=0.5)
             if r is not None:
                 try:
@@ -310,7 +389,7 @@ def probe(endpoint: Endpoint, log, move: bool = False, rate: int = 7,
 def emergency_stop(endpoint: Endpoint, log, tries: int = 3) -> bool:
     for _ in range(tries):
         try:
-            link = Link(endpoint, log, timeout=2.0)
+            link = open_link(endpoint, log, timeout=2.0)
             try:
                 send_stop_all(link)
                 return True
@@ -338,7 +417,9 @@ def report(res: Result) -> str:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="mount_probe", description=__doc__.splitlines()[0])
     ap.add_argument("--serial", help="serial device for the hand control's USB port, e.g. COM5 (else TCP)")
-    ap.add_argument("--baud", type=int, default=DEFAULT_BAUD)
+    ap.add_argument("--mode", choices=("auto", "hc", "aux"), default="auto",
+                    help="with --serial: hc = hand control's NexStar protocol, aux = raw AUX (default: find out)")
+    ap.add_argument("--baud", type=int, default=DEFAULT_BAUD, help="raw AUX only")
     ap.add_argument("--host", default=DEFAULT_HOST, help="WiFi module address (TCP)")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
     ap.add_argument("--move", action="store_true", help="nudge each axis and back (owner at the scope)")
@@ -353,13 +434,20 @@ def main(argv=None) -> int:
         ap.error("--axes takes AZM, ALT or AZM,ALT")
     axes = tuple(dict.fromkeys(Dev[n] for n in names))      # validated before any log file is made
     ep = Endpoint(host=a.host, port=a.port, serial=a.serial, baud=a.baud)
-    where = f"{a.serial} at {a.baud} baud" if a.serial else f"{a.host}:{a.port}"
+    if a.serial and a.mode == "hc":
+        ep = Endpoint(serial=a.serial, baud=HC_BAUD, hand_control=True)
+    where = a.serial if a.serial else f"{a.host}:{a.port}"
     out = Path(a.captures)
     out.mkdir(exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     log_path = out / f"mount-{stamp}.log"
     with open(log_path, "w", encoding="utf-8") as log:
         try:
+            if a.serial and a.mode == "auto":
+                ep = detect_mode(a.serial, log, a.baud)
+            if a.serial:
+                print(f"link: {a.serial}, " + ("hand control (NexStar, 9600 baud)" if ep.hand_control
+                                              else f"raw AUX, {ep.baud} baud"))
             res = probe(ep, log, a.move, a.rate, a.secs, a.alt_drop, axes)
         except OSError as e:
             print(f"cannot reach the mount at {where}: {e}")

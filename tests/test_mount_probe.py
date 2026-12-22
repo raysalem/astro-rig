@@ -4,7 +4,7 @@ import pytest
 
 from spikes import auxproto as aux, mount_probe
 from spikes.auxproto import Cmd, Dev
-from tests.fake_aux import FakeMount
+from tests.fake_aux import FakeHandControl, FakeMount
 
 
 @pytest.fixture
@@ -188,3 +188,88 @@ def test_main_unreachable(tmp_path, capsys):
     rc = mount_probe.main(["--host", "127.0.0.1", "--port", "1", "--captures", str(tmp_path)])
     assert rc == 2
     assert "cannot reach the mount" in capsys.readouterr().out
+
+
+# ---- through the hand control's NexStar protocol (--mode hc) ----
+
+@pytest.fixture
+def hc(request):
+    m = FakeHandControl(**getattr(request, "param", {}))
+    yield m
+    m.close()
+
+
+def run_hc(m, **kw):
+    log = io.StringIO()
+    kw.setdefault("axes", BOTH)
+    ep = mount_probe.Endpoint(serial=f"socket://127.0.0.1:{m.port}", hand_control=True)
+    return mount_probe.probe(ep, log, **kw), log.getvalue()
+
+
+def test_hc_read_only(hc):
+    res, log = run_hc(hc)
+    assert res.aborted is None and moves(hc) == []
+    assert res.versions == {"HC": "5.31", "AZM": "7.11", "ALT": "7.11"}
+    assert res.position_deg["AZM"] == pytest.approx(10.0, abs=1e-4)
+    assert "TX 50 01 10 01 00 00 00 03" in log             # position query, as sent to the real mount
+
+
+def test_hc_position_containing_the_terminator_byte(hc):
+    hc.pos[Dev.AZM] = 0x232323                             # "###" is data here, not the end
+    res, _ = run_hc(hc)
+    assert res.aborted is None
+    assert res.position_deg["AZM"] == pytest.approx(aux.steps_to_deg(0x232323))
+
+
+def test_hc_nudges_and_stops(hc):
+    res, _ = run_hc(hc, move=True, rate=7, secs=0.3)
+    assert res.aborted is None and len(res.nudges) == 4
+    assert res.nudges[0].moved_deg > 0 > res.nudges[1].moved_deg
+    assert not hc.moving()
+    assert {p.dst for p in hc.received[-4:]} == {Dev.AZM, Dev.ALT}
+
+
+@pytest.mark.parametrize("hc", [{"mute_moves": True}], indirect=True)
+def test_hc_silent_after_move_still_stops(hc, monkeypatch):
+    monkeypatch.setattr(mount_probe, "HC_REPLY_S", 0.5)
+    run_hc(hc, move=True, rate=7, secs=0.2, axes=(Dev.AZM,))
+    assert moves(hc) and not hc.moving()
+
+
+@pytest.mark.parametrize("hc", [{"die_on_first_move": True}], indirect=True)
+def test_hc_link_loss_stops_on_new_link(hc):
+    res, _ = run_hc(hc, move=True, rate=7, secs=0.3)
+    assert "stop on a new link sent" in res.aborted
+    assert not hc.moving()
+
+
+@pytest.mark.parametrize("hc", [{"reply_delay": 0.15}], indirect=True)
+def test_hc_ctrl_c_while_waiting_for_the_move_reply(hc, monkeypatch):
+    """The late move reply must not be taken for the stop's, and both axes must stop."""
+    real, fired = mount_probe.HandControlLink._collect, []
+
+    def collect(self, n, timeout):
+        if hc.moving() and not fired:
+            fired.append(1)
+            raise KeyboardInterrupt
+        return real(self, n, timeout)
+    monkeypatch.setattr(mount_probe.HandControlLink, "_collect", collect)
+    real_write = mount_probe.SerialPort.write
+
+    def write(self, raw):
+        real_write(self, raw)
+        mount_probe.time.sleep(0.05)                       # let the fake start moving first
+    monkeypatch.setattr(mount_probe.SerialPort, "write", write)
+    res, log = run_hc(hc, move=True, rate=7, secs=0.5)
+    assert fired and res.aborted == "KeyboardInterrupt"
+    assert not hc.moving()
+    assert "stale" not in log and "no valid reply" not in log
+
+
+def test_detect_mode(hc, mount, monkeypatch):
+    monkeypatch.setattr(mount_probe, "HC_REPLY_S", 0.3)
+    found = mount_probe.detect_mode(f"socket://127.0.0.1:{hc.port}", io.StringIO())
+    assert found.hand_control and found.baud == 9600
+    raw = mount_probe.detect_mode(f"socket://127.0.0.1:{mount.port}", io.StringIO())
+    assert not raw.hand_control and raw.baud == 115200
+    assert moves(hc) == [] and moves(mount) == []
