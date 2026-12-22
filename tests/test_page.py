@@ -170,6 +170,15 @@ def test_keys_let_go_while_the_direction_changes_do_not_move_again(pad):
     assert pad.moves() == [(0, 1)] and not m.moving and pad.session.snapshot()["mount"]["held"] is None
 
 
+def test_a_late_status_about_the_last_move_does_not_end_the_new_one(pad):
+    m = pad.session.fm
+    pad.down("ArrowUp", "ArrowRight")
+    wait_until(lambda: m.moving and pad.moves()[-1:] == [(pad.js("AZ_RIGHT"), 1)])
+    assert pad.js("""(() => { const now = status; hold.seen = false;
+        for (const held of [{ az: 0, alt: 1 }, null]) { status = { ...now, mount: { ...now.mount, held } }; endLostHold(); }
+        status = now; return hold !== null; })()""")
+
+
 def test_opposite_keys_do_not_move(pad):
     m = pad.session.fm
     pad.down("ArrowLeft", "ArrowRight")

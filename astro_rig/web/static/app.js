@@ -108,7 +108,7 @@ const MOVES = {                    // [right, up]
   ArrowUp: [0, 1], ArrowDown: [0, -1], ArrowLeft: [-1, 0], ArrowRight: [1, 0],
   UpLeft: [-1, 1], UpRight: [1, 1], DownLeft: [-1, -1], DownRight: [1, -1],
 };
-let hold = null;                   // { by, arrow, timer, seen }
+let hold = null;                   // { by, arrow, az, alt, timer, seen }
 const keys = new Set();            // arrow keys held down that count for the current move
 let presses = 0;                   // every press has its own number, and so have its heartbeats
 
@@ -116,10 +116,10 @@ function press(by, arrow) {
   if (hold) return;
   if (!online() || status.reasons.jog) { keys.clear(); return; }
   refusal = "";
-  const [right, up] = MOVES[arrow];
+  const az = MOVES[arrow][0] * AZ_RIGHT, alt = MOVES[arrow][1];
   const number = ++presses;
-  send({ type: "hold", press: number, az: right * AZ_RIGHT, alt: up, speed: document.querySelector("[name=speed]:checked").value });
-  hold = { by, arrow, seen: false, timer: setInterval(() => send({ type: "held", press: number }), HELD_EVERY_MS) };
+  send({ type: "hold", press: number, az, alt, speed: document.querySelector("[name=speed]:checked").value });
+  hold = { by, arrow, az, alt, seen: false, timer: setInterval(() => send({ type: "held", press: number }), HELD_EVERY_MS) };
   markPad();
 }
 
@@ -136,8 +136,9 @@ function release(by) {
 // The server ended the hold itself: this press is over, the arrow must be pressed again.
 function endLostHold() {
   if (!hold) return;
-  if (status.mount.held) hold.seen = true;
-  else if (hold.seen) release();
+  const held = status.mount.held;  // may still be the move before this one
+  if (held?.az === hold.az && held.alt === hold.alt) hold.seen = true;
+  else if (!held && hold.seen) release();
 }
 
 function markPad() {
