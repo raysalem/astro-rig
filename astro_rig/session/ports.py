@@ -20,6 +20,8 @@ class MountStatus(Protocol):
     activity: str                  # "idle", "jog", "goto" or "stopping"
     stop_unconfirmed: bool         # True: tell the person to switch the mount off
     note: str                      # why the last move ended, in plain words; "" if as asked
+    needs_reconnect: bool          # True: the position jumped (power cycle); motion is refused until a new
+                                   # connection is made, whatever happens to `note`
 
 
 class MountPort(Protocol):

@@ -77,6 +77,7 @@ class MountStatus:
     activity: str = "idle"         # "idle", "jog", "goto" or "stopping"
     stop_unconfirmed: bool = False # True: tell the user to switch the mount off
     note: str = ""                 # why the last move was stopped
+    needs_reconnect: bool = False  # True: the position jumped, only a new Mount may move again
 
 
 @dataclass
@@ -170,7 +171,7 @@ class Mount:
             return MountStatus(aux.steps_to_deg(self._steps[Dev.AZM]), self._alt(), self._travel,
                                self._motion is not None or self._stopping, self._endpoint.label,
                                dict(self.firmware), self._activity(), self._unconfirmed,
-                               self._jumped or self._note)
+                               self._jumped or self._note, bool(self._jumped))
 
     def _activity(self) -> str:
         if self._stop_pending():

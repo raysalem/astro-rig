@@ -897,3 +897,38 @@ def test_goto_turns_the_way_the_alignment_planner_expects(turning):
                          current_travel_deg=s.cable_travel_deg)
     for point in plan:
         goto_watched(turning, point.mount_az, point.mount_alt, point.travel_deg)
+
+
+@pytest.mark.parametrize("make", ["hand control", "SimMount"])
+def test_needs_reconnect_stays_until_a_new_mount(rig, make):
+    if make == "SimMount":
+        m = SimMount(az_deg=50, alt_deg=20)
+        port = m.port
+
+        def power_cycle():
+            for axis in port.axes.values():
+                axis.deg = 0.0
+    else:
+        m, hc, _ = rig(goto_deg_s=5.0)
+
+        def power_cycle():
+            hc.place(0, 0)
+    assert m.status().needs_reconnect is False
+    power_cycle()
+    assert m.status().needs_reconnect is True
+    assert m.stop() is True
+    assert m.status().needs_reconnect is True
+    m._note = "a later note"
+    assert m.status().needs_reconnect is True
+    with pytest.raises(MountError, match="connect again"):
+        m.jog("az", 1, "slow")
+    assert m.stop() is True and m.status().needs_reconnect is True
+    m.close()
+    if make == "SimMount":
+        new = SimMount()
+        assert new.status().needs_reconnect is False
+        new.close()
+    else:
+        new = Mount(m._endpoint)
+        assert new.status().needs_reconnect is False
+        new.close()
