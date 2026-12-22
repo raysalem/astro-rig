@@ -9,7 +9,7 @@ astro-rig's own code is MIT-licensed (see [LICENSE](LICENSE)). It builds on the 
 ## Used, not stored here
 - **astro-id** (git submodule `vendor/astro-id`, MIT): plate solving and labels. The catalogues it downloads have their own credits, listed in its `THIRD_PARTY_NOTICES.md`.
 - **ASTAP** by Han Kleijn, https://www.hnsky.org/astap.htm, MPL 2.0, and its star databases: the plate solver. Installed by the user.
-- Python libraries: astropy, NumPy, SciPy, Skyfield, Pillow, FastAPI, Uvicorn, pySerial, comtypes.
+- Python libraries: astropy, NumPy, SciPy, Skyfield, Pillow, FastAPI, Uvicorn, websockets, pySerial, comtypes.
 
 ## Protocol references (facts only, no code taken)
 - **INDI** celestronaux driver, https://github.com/indilib/indi-3rdparty, LGPL-2.1: Celestron AUX packets and commands.
