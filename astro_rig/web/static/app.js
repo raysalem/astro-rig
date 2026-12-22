@@ -46,7 +46,7 @@ async function post(path, body, signal) {
 function connect() {
   takenOver = false;
   socket = new WebSocket(`ws://${location.host}/ws`, ["astro-rig", `token.${TOKEN}`]);
-  socket.onopen = () => { lastMessage = performance.now(); sendLive(); };
+  socket.onopen = () => { lastMessage = performance.now(); sendLive(); listObjects(); };
   socket.onmessage = event => {
     lastMessage = performance.now();
     const message = JSON.parse(event.data);
@@ -55,6 +55,9 @@ function connect() {
         pinned = message.sequence.photos.at(-1)?.id ?? null;       // the last photo stays until "Show live"
       if (["running", "waiting"].includes(status?.alignment.state) && message.alignment.state === "done")
         pinned = message.alignment.points.findLast(p => p.photo != null)?.photo ?? null;
+      if (status?.centring.state === "running" && message.centring.state !== "running")
+        pinned = message.centring.points.findLast(p => p.photo != null)?.photo ?? null;
+      if (status?.alignment.state !== message.alignment.state) setTimeout(listObjects);   // what is in reach may change
       status = message;
       endLostHold();
       render();
@@ -247,7 +250,8 @@ function render() {
 
   renderSettings(camera, why("settings"));
   renderAlign(status.alignment, why("align"), up);
-  show("object-why", why("object"));
+  renderPlace(status.place, up);
+  renderObject(status.centring, why("object"), up);
   renderPhotos(status.sequence, camera, why("shoot"), up);
   renderView();
 }
@@ -325,6 +329,103 @@ function renderAlign(a, why, up) {
   shots($("points"), a.points.map(p => ({ id: p.photo, src: p.labelled ?? p.photo, text: `${p.n} ${STATES[p.state]}` })));
 }
 
+const degrees = (v, plus, minus) => `${Math.abs(v).toFixed(2)}° ${v < 0 ? minus : plus}`;
+
+function renderPlace(place, up) {
+  const { site } = place;
+  show("site-text", site
+    ? `${place.fixed ? "Simulated site" : "Site"}: ${degrees(site.lat_deg, "N", "S")}, ${degrees(site.lon_deg, "E", "W")}, ${site.height_m} m.`
+    : place.problem || "Site: not entered yet.");
+  toggle("site-change", !place.fixed && $("site-form").hidden);
+  show("site-change", site ? "Change site" : "Enter site");
+  const now = new Date(place.now);
+  show("time-text", place.fixed ? `Simulated time: ${place.now.slice(0, 16).replace("T", " ")} UTC.`
+    : `Computer time: ${now.toLocaleString([], { dateStyle: "medium", timeStyle: "medium" })} (${zone(now)}).`);
+  toggle("time-ok", !place.time_ok);
+  for (const id of ["site-change", "time-ok"]) $(id).disabled = !up;
+}
+
+function zone(date) {
+  const m = -date.getTimezoneOffset();
+  return `UTC${m < 0 ? "-" : "+"}${Math.floor(Math.abs(m) / 60)}${m % 60 ? `:${String(Math.abs(m) % 60).padStart(2, "0")}` : ""}`;
+}
+
+let objects = [];                  // the list from the server
+let chosen = "";                   // name of the object
+let objectError = "";
+let listed = "";                   // the search text the list belongs to
+
+function renderObject(c, why, up) {
+  const active = c.state === "running";
+  const list = $("objects");
+  const key = JSON.stringify(objects);
+  if (list.dataset.shown !== key) {
+    list.dataset.shown = key;
+    list.replaceChildren(...objects.map(o => {
+      const row = document.createElement("li"), label = document.createElement("label"), radio = document.createElement("input");
+      const name = document.createElement("span"), where = document.createElement("span");
+      radio.type = "radio";
+      radio.name = "object";
+      radio.value = o.name;
+      radio.onchange = () => { chosen = o.name; objectError = ""; render(); };
+      name.textContent = [[o.name, o.common].filter(Boolean).join(", "), o.kind].join(" · ");
+      where.textContent = o.why || `${o.alt_deg.toFixed(0)}° up, ${o.rising ? "rising" : "sinking"}`;
+      label.append(radio, name, where);
+      row.append(label);
+      return row;
+    }));
+  }
+  for (const radio of list.querySelectorAll("input")) { radio.checked = radio.value === chosen; radio.disabled = active; }
+  const row = objects.find(o => o.name === chosen);
+  show("object-title", listed ? (objects.length ? "Found" : "Nothing found. Try a number like M42 or a name like Vega.")
+    : objects.length ? "Well placed now" : "");
+  const no = why || (!row ? "Choose an object from the list." : row.why);
+  toggle("object-go", !active);
+  enable("object-go", no);
+  $("object-go").classList.toggle("primary", !no && !(c.centred && c.name === chosen));
+  toggle("object-stop", active);
+  toggle("object-photos", c.state === "done");
+  enable("object-photos", up ? "" : NO_LINK);
+  $("object-photos").classList.toggle("primary", c.centred && c.name === chosen);
+  show("object-why", active ? "" : no || objectError);
+  if (!no && objectError) show("object-why", objectError);
+  const now = c.points.at(-1);
+  const off = c.off_deg == null ? "" : `${c.off_deg < 0.01 ? "less than 0.01" : c.off_deg.toFixed(2)}°`;
+  show("object-text", [
+    active ? `Going to ${c.name}. ${now ? `Photo ${now.n} of at most 3: ${STATES[now.state]}.` : "Starting."}`
+      : c.state === "done" ? `${c.name} is ${off} from the middle of the photo (the full Moon is 0.5° wide). `
+        + (c.centred ? "" : "That is as close as three tries came. Press Go there to try again.")
+      : c.state === "failed" ? `Did not reach ${c.name}: ${c.message}`
+      : c.state === "cancelled" ? `Stopped on the way to ${c.name}.` : "",
+    c.settings_error, ...c.notes].filter(Boolean).join(" "));
+  shots($("tries"), c.points.map(p => ({ id: p.photo, src: p.labelled ?? p.photo,
+    text: p.off_deg == null ? `${p.n} ${STATES[p.state]}` : `${p.n}: ${p.off_deg.toFixed(2)}° off` })));
+  const lens = status.camera.lens;
+  const trails = "The mount does not follow the sky yet, so the object drifts away and long exposures show stars as trails. "
+    + (lens?.sharp_s ? `At ${lens.focal_mm} mm and f/${lens.fnumber} (last photo) stars stay points up to about ${sharp(lens.sharp_s)} s.`
+      : "After the first photo the longest exposure without trails is shown here.");
+  show("trails", trails);
+  show("photo-trails", trails);
+}
+
+const sharp = s => s >= 2 ? Math.floor(s) : s.toFixed(1);
+const seconds = v => { const [a, b = 1] = v.split("/").map(Number); return a / b; };
+
+let asked = 0;
+async function listObjects() {
+  if (document.hidden || $("panel-object").hidden || !online()) return;
+  const text = $("object-search").value.trim(), mine = ++asked;
+  try {
+    const reply = await fetch(`/api/objects?q=${encodeURIComponent(text)}`);
+    const data = await reply.json();
+    if (mine !== asked) return;                        // a newer question is under way
+    objects = reply.ok ? data.objects : [];
+    listed = text;
+  } catch { if (mine === asked) objects = []; }
+  if (!objects.some(o => o.name === chosen)) chosen = objects.length === 1 ? objects[0].name : "";
+  render();
+}
+
 function renderPhotos(q, camera, why, up) {
   const active = q.state === "running";
   const select = $("photo-shutter");
@@ -389,7 +490,8 @@ function shots(list, items) {
 // The photo to show instead of live view: the chosen one, or the newest while a run is going.
 function shownPhoto() {
   if (pinned != null) return pinned;
-  const a = status.alignment, q = status.sequence;
+  const a = status.alignment, q = status.sequence, c = status.centring;
+  if (c.state === "running") return c.points.map(p => p.photo).filter(id => id != null).pop() ?? null;
   if (a.state === "running" || a.state === "waiting") return a.points.map(p => p.photo).filter(id => id != null).pop() ?? null;
   if (q.state === "running") return q.photos.at(-1)?.id ?? null;
   return null;
@@ -398,6 +500,8 @@ function shownPhoto() {
 function photoName(id) {
   const point = status.alignment.points.find(p => p.photo === id);
   if (point) return `Alignment photo, point ${point.n}`;
+  const aim = status.centring.points.find(p => p.photo === id);
+  if (aim) return `${status.centring.name}, photo ${aim.n}`;
   const photo = status.sequence.photos.find(p => p.id === id);
   return photo ? `Photo ${photo.name}` : "Earlier photo";
 }
@@ -407,7 +511,7 @@ function renderView() {
   const { camera, mount } = status;
   const id = shownPhoto();
   const live = id == null && camera.state === "ready" && !camera.live.error ? liveUrl : null;
-  const labelled = status.alignment.points.find(p => p.photo === id)?.labelled;     // comes a little later
+  const labelled = [...status.alignment.points, ...status.centring.points].find(p => p.photo === id)?.labelled;     // comes a little later
   const src = id != null ? `/api/photos/${labelled ?? id}.jpg` : live;
   const img = $("view");
   if (!src) img.removeAttribute("src");
@@ -450,6 +554,45 @@ $("align-start").onclick = () => align("start");
 $("align-retry").onclick = () => align("retry");
 $("align-skip").onclick = () => align("skip");
 $("align-stop").onclick = () => align("cancel");
+
+$("site-change").onclick = () => {
+  const { site } = status.place;
+  if (site) { $("site-lat").value = site.lat_deg; $("site-lon").value = site.lon_deg; $("site-height").value = site.height_m; }
+  toggle("site-form", true);
+  render();
+  $("site-lat").focus();
+};
+function siteError(text) { show("site-error", text); toggle("site-error", !!text); }
+$("site-cancel").onclick = () => { toggle("site-form", false); siteError(""); render(); };
+$("site-form").onsubmit = async event => {
+  event.preventDefault();
+  try {
+    await post("/api/site", { lat_deg: $("site-lat").valueAsNumber, lon_deg: $("site-lon").valueAsNumber,
+      height_m: $("site-height").valueAsNumber });
+    toggle("site-form", false);
+    siteError("");
+  } catch (e) { siteError(e.message); }
+  render();
+};
+$("time-ok").onclick = () => post("/api/time/confirm").then(() => siteError(""), e => siteError(e.message));
+
+let typing;
+$("object-search").oninput = () => { clearTimeout(typing); typing = setTimeout(listObjects, 300); };
+setInterval(() => { if (status?.centring.state !== "running") listObjects(); }, 30000);   // heights change slowly
+$("object-go").onclick = async () => {
+  pinned = null;
+  objectError = "";
+  try { await post("/api/object/start", { name: chosen }); } catch (e) { objectError = e.message; }
+  render();
+};
+$("object-stop").onclick = stop;
+$("object-photos").onclick = () => {
+  openTab("photos");
+  const longest = status.camera.lens?.sharp_s;
+  const fits = [...$("photo-shutter").options].map(o => o.value).filter(v => /^[\d./]+$/.test(v) && seconds(v) <= longest);
+  if (fits.length) $("photo-shutter").value = fits.reduce((a, b) => seconds(a) > seconds(b) ? a : b);
+  $("photo-start").focus();
+};
 
 $("photo-start").onclick = async () => {
   pinned = null;
@@ -513,6 +656,7 @@ function openTab(name) {
     toggle(`panel-${t}`, t === name);
   }
   localStorage.setItem("tab", name);
+  listObjects();
 }
 TABS.forEach((t, i) => {
   $(`tab-${t}`).onclick = () => openTab(t);

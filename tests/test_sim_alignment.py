@@ -66,10 +66,10 @@ def true_aim_error(name, point, truth):
                                    *truth.mount_to_sky(seen.az_deg, seen.alt_deg))
 
 
-@pytest.fixture
-def ideal(tmp_path):
+@pytest.fixture(scope="module")
+def ideal(tmp_path_factory):
     """The whole rig with a solver that reads the truth: no catalogue, no ASTAP. `truth[0]` can be changed."""
-    truth, opened = [TRUTH], []
+    truth, opened, tmp_path = [TRUTH], [], tmp_path_factory.mktemp("ideal")
     here = pointing.Site(compose.SIM_SITE.lat_deg, compose.SIM_SITE.lon_deg)
     place = Place(site=compose.SIM_SITE, clock=lambda: compose.SIM_START)
     base = simulated_parts(tmp_path, goto_deg_s=200.0)
@@ -117,7 +117,7 @@ def test_objects_out_of_reach_say_why_and_do_not_move(ideal):
     for name, why in (("Achernar", "horizon"), ("Vega", "Too low"), ("Nothing", "not in the list")):
         with pytest.raises(SessionError, match=why):
             s.start_centring(name)
-    assert s.centring.state == "idle"
+    assert not s.centring.running
 
 
 @pytest.mark.skipif(no_solver, reason="needs ASTAP and the star catalogue on this computer")

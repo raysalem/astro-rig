@@ -57,7 +57,14 @@ figcaption { display: flex; align-items: center; justify-content: space-between;
 
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
 .actions label { display: flex; align-items: center; gap: var(--space-2); }
-#photo-count { width: 88px; }
+#photo-count, #site-form input { width: 112px; }
+.search { display: flex; align-items: center; gap: var(--space-2); width: 100%; }
+.search input { flex: 1; max-width: 320px; }
+.objects { list-style: none; width: 100%; max-height: 264px; overflow-y: auto; border: var(--border); border-radius: var(--radius); }
+.objects:empty { display: none; }
+.objects label { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); min-height: 32px; padding: var(--space-1) var(--space-3); }
+.objects label:has(:checked) { background: var(--surface-2); }
+.objects span:last-child { color: var(--text-muted); text-align: right; }
 .shots { display: flex; flex-wrap: wrap; gap: var(--space-3); list-style: none; }
 .shots li { width: 120px; }
 .shots p { overflow-wrap: anywhere; }
@@ -91,5 +98,5 @@ figcaption { display: flex; align-items: center; justify-content: space-between;
   #stop { position: absolute; right: var(--space-4); top: var(--space-2); }
   .pad { grid-template: "a up b" 64px "left c right" 64px "d down e" 64px / 80px 80px 80px; }
   .pad button { height: 64px; }
-  .speed label { min-height: 44px; }
+  .speed label, .objects label { min-height: 44px; }
 }
