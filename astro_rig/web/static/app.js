@@ -298,7 +298,7 @@ function renderAlign(a, why, up) {
   const current = a.points.find(p => !["solved", "skipped", "waiting"].includes(p.state));
   show("align-text", [
     failed ? `Point ${failed.n} was not solved: ${failed.reason}`
-      : a.state === "running" ? (current ? `Point ${current.n} of ${a.points.length}: ${STATES[current.state]}.` : "Finishing.")
+      : a.state === "running" ? (current ? `Point ${current.n} of ${a.points.length}: ${STATES[current.state]}.` : a.points.length ? "Finishing." : "Choosing the points.")
       : a.state === "done" ? `Aligned with ${a.points.filter(p => p.state === "solved").length} of ${a.points.length} photos. `
         + `They agree to ${a.error_deg < 0.01 ? "better than 0.01" : a.error_deg.toFixed(2)}° (the full Moon is 0.5° wide).`
       : a.state === "failed" ? `Not aligned: ${a.message}`

@@ -84,8 +84,8 @@ figcaption { display: flex; align-items: center; justify-content: space-between;
 
 @media (max-width: 860px) {
   main { grid-template-columns: minmax(0, 1fr); }
-  .top { flex-wrap: wrap; position: relative; }
-  .version { width: 100%; padding-right: 128px; }
+  .top { flex-wrap: wrap; position: relative; padding-right: 136px; }
+  .version { width: 100%; }
   #camera-line { flex: none; }
   #stop { position: absolute; right: var(--space-4); top: var(--space-2); }
   .pad { grid-template: "a up b" 64px "left c right" 64px "d down e" 64px / 80px 80px 80px; }

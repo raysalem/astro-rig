@@ -12,7 +12,7 @@ from typing import Callable, Mapping
 
 from astro_rig.mount import MountError, MountStopped
 
-from .ports import CameraPort, MountPort, Shot
+from .ports import CameraPort, MountPort, MountStatus, Shot
 from .runs import Alignment, Clock, FitModel, Label, PhotoSequence, Plan, Solve
 from .storage import PhotoStore, SetupFiles, Setups
 from .worker import Cancelled, DeviceWorker, SessionError
@@ -49,12 +49,9 @@ class Parts:
     settle_s: float = 1.0
 
 
-def _keep_alive(port: MountPort, token: object) -> None:
-    """Extend one press only. A mount whose jog() returns no token knows a single, unnamed press."""
-    if token is None:
-        port.keep_alive()
-    else:
-        port.keep_alive(token)
+def _must_connect_again(status: MountStatus) -> bool:
+    """The mount no longer trusts its position (it jumped while standing still). Only the note says so."""
+    return "connect again" in status.note.lower()
 
 
 @dataclass
@@ -65,7 +62,7 @@ class _Hold:
     direction: int
     beat: float
     started: bool = False      # the mount took the jog
-    token: object = None       # what jog() returned
+    token: str = ""            # the press as the mount calls it
 
 
 class Session:
@@ -281,7 +278,7 @@ class Session:
                 self._keep_alive_queued = False
                 if self._hold is not hold or time.monotonic() - hold.beat > HOLD_TIMEOUT_S:
                     return
-            _keep_alive(port, hold.token)
+            port.keep_alive(hold.token)
 
         def done(f: Future) -> None:
             with self._lock:
@@ -354,12 +351,13 @@ class Session:
         self._mount_view = {"az_deg": s.az_deg, "alt_deg": s.alt_deg, "moving": s.moving,
                             "link": s.link, "firmware": dict(s.firmware),
                             "note": s.note}
-        idle = getattr(s, "activity", "jog" if s.moving else "idle") == "idle"
         with self._lock:
-            if idle and not self._gotos and not self._stops_running:
+            if s.activity == "idle" and not self._gotos and not self._stops_running:
                 self._after_goto = False
         if s.stop_unconfirmed and not self.stop_unconfirmed:
             self.mount_unconfirmed()
+        if _must_connect_again(s):
+            raise SessionError(s.note)           # the owner thread marks the mount as lost: Connect is offered
         return self._mount_view
 
     def _new_zero(self) -> None:

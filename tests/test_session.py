@@ -78,15 +78,7 @@ def test_hold_keeps_alive_only_on_heartbeats_and_stops_without_them(make):
 
 
 def test_a_heartbeat_extends_only_its_own_press(make):
-    """Works with a mount that names each press; the plain interface is covered above."""
-    class Naming(FakeMount):
-        def jog(self, *a):
-            super().jog(*a)
-            return f"token{self.count('jog')}"
-
-        def keep_alive(self, token):
-            self.log.append(token)
-    s = make(mount=Naming())
+    s = make()
     s.hold(PAGE, 1, "az", 1, "slow")
     wait_until(lambda: s.fm.moving)
     s.release(PAGE).result(1)
@@ -94,8 +86,21 @@ def test_a_heartbeat_extends_only_its_own_press(make):
     wait_until(lambda: s.fm.moving)
     s.held(PAGE, 1)                               # late, from the first press
     s.held(PAGE, 2)
-    wait_until(lambda: "token2" in s.fm.log)
-    assert "token1" not in s.fm.log
+    wait_until(lambda: s.fm.count("keep_alive"))
+    assert [x for x in s.fm.log if x[0] == "keep_alive"] == [("keep_alive", "press2")]
+
+
+def test_a_position_jump_asks_to_connect_and_level_again(make):
+    s = make()
+    s.fm.note = "the position jumped, was the mount switched off? Connect again"
+    s.mount.wake()
+    wait_until(lambda: s.mount.state == "lost")
+    snap = s.snapshot()
+    assert "position jumped" in snap["mount"]["error"] and snap["reasons"]["jog"] == "Connect the mount first."
+    s.fm.note = ""
+    s.connect("mount").result(3)
+    assert "close" in s.fm.log                    # a new connection, not the old one coming back
+    assert "confirm how the mount stood" in s.snapshot()["reasons"]["jog"]
 
 
 def test_motion_waits_for_the_level_question_after_every_connection(make):
