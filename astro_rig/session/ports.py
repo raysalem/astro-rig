@@ -16,10 +16,14 @@ class MountStatus(Protocol):
     moving: bool
     link: str                      # e.g. "COM5, hand control"
     firmware: Mapping[str, str]
+    stop_unconfirmed: bool         # True: tell the person to switch the mount off
+    note: str                      # why the last move ended, in plain words; "" if as asked
 
 
 class MountPort(Protocol):
-    """mount.Mount and sim.SimMount. Blocking; called from one thread, except stop()."""
+    """mount.Mount and sim.mount.SimMount. Any thread; one command at a time, stop() goes first.
+
+    A jog or goto refused or ended by a stop raises MountStopped (a MountError)."""
 
     def status(self) -> MountStatus: ...
     def jog(self, axis: str, direction: int, speed: str) -> None:
@@ -30,7 +34,8 @@ class MountPort(Protocol):
         """Move both axes and return when settled. Refuses below the altitude floor or above the
         ceiling, stops on cancel or timeout, raises MountError."""
     def stop(self) -> bool:
-        """Any thread, any time, goes before everything else. True only if every stop was acknowledged."""
+        """Any thread, any time, goes before everything else. True only if every stop was acknowledged
+        and both axes stand still. False: motion is refused until a later stop() returns True."""
     def close(self) -> None: ...
 
 
