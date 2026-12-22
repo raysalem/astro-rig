@@ -448,11 +448,13 @@ def test_stop_while_waiting_for_the_user_and_while_solving(make):
     s.stop()
     wait_until(lambda: s.alignment.state == "cancelled")
     never = threading.Event()
-    s.alignment._solve = lambda jpeg, shot, cancel: never.wait(3)
+    told = []                                     # the solver's own cancel event, so its program ends too
+    s.alignment._solve = lambda jpeg, shot, cancel: told.append(cancel) or never.wait(3)
     s.start_alignment()
     wait_until(lambda: "solving" in points(s))
     s.stop()
     wait_until(lambda: s.alignment.state == "cancelled", timeout=1)
+    assert told[0].is_set()
     never.set()
 
 
