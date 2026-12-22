@@ -62,7 +62,8 @@ class SimSky:
         """`light`: 1 for 2 s at ISO 1600 and f/2.8. The top of the picture is up on the mount."""
         w, h = size
         az, alt = self._angles()
-        frame = self._horizon()
+        u, _, vt = np.linalg.svd(self._horizon())
+        frame = u @ vt             # aberration bends the axes by up to 20"; the picture needs exact right angles
         centre, above = frame @ self.truth.look(az, alt), frame @ self.truth.look(az, alt + 1.0)
         top = above - (above @ centre) * centre
         top /= np.linalg.norm(top)

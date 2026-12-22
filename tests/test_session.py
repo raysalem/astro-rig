@@ -205,6 +205,18 @@ def test_arrows_are_frozen_during_a_goto_and_until_the_mount_is_idle(make):
     wait_until(lambda: s.fm.count("jog") == 1)
 
 
+def test_goto_asks_the_sun_check_and_is_refused_without_one(make):
+    way = []
+    s = make(sun_check=lambda *w: way.append(w) or "Not moved: the Sun.")
+    with pytest.raises(SessionError, match="the Sun"):
+        s.goto(10, 20, threading.Event()).result(1)
+    assert way == [(0.0, 0.0, 10, 20)] and not s.fm.count("goto")
+    s = make(sun_check=None)
+    with pytest.raises(SessionError, match="site is not known"):
+        s.goto(10, 20, threading.Event()).result(1)
+    assert not s.fm.count("goto")
+
+
 def test_goto_is_refused_while_an_arrow_is_held(make):
     s = make()
     s.hold(PAGE, 1, "az", 1, "slow")
@@ -361,8 +373,8 @@ def aligner(make, answers=(), **kw):
 
     def fit(points):
         fitted.extend(points)
-        return type("Model", (), {"error_deg": 0.12})()
-    s = make(solve=lambda jpeg, shot: next(answers, solved()), fit_model=fit, **kw)
+        return type("Model", (), {"error_deg": 0.12, "notes": ()})()
+    s = make(solve=lambda jpeg, shot, cancel: next(answers, solved()), fit_model=fit, **kw)
     s.fitted = fitted
     return s
 
@@ -407,7 +419,7 @@ def test_too_few_solved_points_is_a_failure(make):
     s = aligner(make, [solved(False, "cloud")] * 5)
     s.start_alignment()
     for n in range(5):
-        wait_until(lambda: points(s)[n] == "failed" and s.alignment.state == "waiting")
+        wait_until(lambda: points(s)[n:n + 1] == ["failed"] and s.alignment.state == "waiting")
         s.alignment.answer("skip")
     wait_until(lambda: s.alignment.state == "failed")
     assert "3 are needed" in s.alignment.message and s.fc.now["size"] == "L"
@@ -431,7 +443,7 @@ def test_stop_while_waiting_for_the_user_and_while_solving(make):
     s.stop()
     wait_until(lambda: s.alignment.state == "cancelled")
     never = threading.Event()
-    s.alignment._solve = lambda jpeg, shot: never.wait(3)
+    s.alignment._solve = lambda jpeg, shot, cancel: never.wait(3)
     s.start_alignment()
     wait_until(lambda: "solving" in points(s))
     s.stop()
