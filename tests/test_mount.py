@@ -282,7 +282,7 @@ def test_goto_stops_when_the_altitude_leaves_the_limits(rig):
     t, box = in_thread(m.goto, 10, -4, NEVER)
     wait_for(lambda: hc.speed[Dev.ALT] < 0)
     with hc.lock:
-        hc.target.clear()
+        hc.target[Dev.ALT] = aux.deg_to_steps(-60)
         hc.speed[Dev.ALT] = -10.0
     t.join(4)
     assert "floor" in str(box["error"]) and not hc.moving() and hc.deg(Dev.ALT) > -15
