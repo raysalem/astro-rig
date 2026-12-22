@@ -1,0 +1,163 @@
+"""What needs stars, a site and a clock: solving, planning, the Sun, and finding objects."""
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Sequence
+
+from .place import Place
+from .ports import Shot
+from .runs import Position, SolvedPoint
+from .worker import SessionError, plain
+
+ALIGN_LOW, ALIGN_HIGH = 30.0, 75.0     # heights of the alignment photos: a wide lens must not look at the ground
+OBJECT_LOW = 10.0                      # lower than this is trees, houses and haze
+MOUNT_LOW, MOUNT_HIGH = -5.0, 80.0     # the limits mount.Mount has by default
+CABLE_LIMIT_DEG = 270.0
+SUN_DOWN_ALT_DEG = -1.0                # as in pointing: the whole disc is gone
+SUN_MARGIN_DEG = 1.0                   # on top of the 20 degrees, once aligned
+SUN_TEXT = "Not moved: the way there may come too close to the Sun."
+
+
+@dataclass(frozen=True)
+class FittedModel:
+    """pointing.AlignmentModel as the session sees it."""
+    model: object
+    error_deg: float
+    notes: tuple[str, ...]
+
+
+class Sky:
+    """Everything the session asks about the sky. Raises ImportError if a package is missing."""
+
+    def __init__(self, place: Place):
+        from astro_rig import annotate, pointing
+        from astro_rig.solving import Solver
+        self._place, self._pointing, self._annotate, self._solver = place, pointing, annotate, Solver()
+
+    def parts(self) -> dict:
+        """As keyword arguments for session.Parts."""
+        return {"solve": self.solve, "plan": self.plan, "sun_check": self.sun_check,
+                "fit_model": self.fit_model, "label": self.label, "objects": self}
+
+    def _site(self):
+        site = self._place.site
+        if site is None:
+            raise SessionError("Enter the site first.")
+        return self._pointing.Site(site.lat_deg, site.lon_deg, site.height_m)
+
+    # -- alignment --------------------------------------------------------------------------------
+
+    def solve(self, jpeg: bytes, shot: Shot, cancel: threading.Event):
+        return self._solver.solve(jpeg, shot, cancel=cancel)
+
+    def plan(self, now: Position) -> list[tuple[float, float]]:
+        sun = self._pointing.sun_position(self._site(), self._place.clock())
+        try:
+            found = self._pointing.choose_points(*sun, ALIGN_LOW, ALIGN_HIGH, current_az_deg=now.az_deg,
+                                                 current_alt_deg=now.alt_deg, current_travel_deg=now.travel_deg)
+        except self._pointing.PlanError as exc:
+            raise SessionError(plain(exc, "alignment")) from exc
+        return [(p.mount_az, p.mount_alt) for p in found]
+
+    def fit_model(self, points: Sequence[SolvedPoint]) -> FittedModel:
+        try:
+            model = self._pointing.fit([self._pointing.Point(p.az_deg, p.alt_deg, *self._looked_at(p)) for p in points])
+        except self._pointing.FitError as exc:
+            raise SessionError(plain(exc, "alignment")) from exc
+        return FittedModel(model, model.rms_deg, tuple(plain(SessionError(n), "alignment") for n in model.notes))
+
+    def _looked_at(self, p: SolvedPoint) -> tuple[float, float]:
+        return self._pointing.radec_to_altaz(p.solved.ra_deg, p.solved.dec_deg, self._site(), p.when)
+
+    def label(self, p: SolvedPoint) -> bytes:
+        site = self._site()
+        found = self._annotate.annotate(p.solved.solution, p.when,
+                                        self._annotate.Site(site.lat_deg, site.lon_deg, site.height_m),
+                                        jpeg=p.shot.jpeg, clock_confirmed=self._place.time_ok)
+        return self._annotate.draw(p.shot.jpeg, found, width=1600)
+
+    def sun_check(self, now: Position, to_az: float, to_alt: float, fitted: FittedModel | None) -> str:
+        """ "" or why the slew is not allowed."""
+        pointing = self._pointing
+        sun = pointing.sun_position(self._site(), self._place.clock())
+        if fitted is None:               # nobody knows which way the mount's zero points: any direction
+            safe = pointing.slew_sun_safe(now.az_deg, now.alt_deg, to_az, to_alt, *sun, az_uncertainty_deg=180.0)
+            return "" if safe else SUN_TEXT
+        if sun.alt_deg < SUN_DOWN_ALT_DEG:
+            return ""
+        # In the mount's own frame, where both axes move along the grid that slew_sun_safe checks.
+        model = fitted.model
+        there, up = model.sky_to_mount(*sun, near_az=now.az_deg), model.alt_offset_deg
+        margin = SUN_MARGIN_DEG + model.tilt_deg + abs(model.cone_deg) + fitted.error_deg
+        for way in self._ways(now, to_az):
+            if not pointing.slew_sun_safe(now.az_deg, now.alt_deg + up, to_az, to_alt + up,
+                                          there.az_deg, max(there.alt_deg + up, 0.0), az_travel_deg=way,
+                                          az_uncertainty_deg=margin, alt_uncertainty_deg=margin):
+                return SUN_TEXT
+        return ""
+
+    def _ways(self, now: Position, to_az: float) -> list[float]:
+        """The azimuth moves the mount may choose: the short way, or the other at the cable limit; both when close."""
+        short = self._pointing.wrap180(to_az - now.az_deg)
+        other = short - 360.0 if short > 0 else short + 360.0
+        turned = abs(now.travel_deg + short)
+        if turned > CABLE_LIMIT_DEG + 1:
+            return [other]
+        return [short] if turned < CABLE_LIMIT_DEG - 1 and abs(short) < 179 else [short, other]
+
+    # -- objects ----------------------------------------------------------------------------------
+
+    def listing(self, text: str, fitted: FittedModel | None) -> list[dict]:
+        """What the text finds, or what is well placed now when it is empty."""
+        pointing, site, now = self._pointing, self._site(), self._place.clock()
+        if text.strip():
+            soon, placed = now + timedelta(minutes=1), []
+            for o in pointing.search(text):
+                here, later = (pointing.radec_to_altaz(*o.position(site, t), site, t) for t in (now, soon))
+                placed.append(pointing.Placed(o, *here, later.alt_deg > here.alt_deg))
+        else:
+            placed = pointing.well_placed(site, now)
+        sun = pointing.sun_position(site, now)
+        return [{"name": p.obj.name, "common": p.obj.common, "kind": p.obj.kind, "magnitude": p.obj.magnitude,
+                 "alt_deg": p.alt_deg, "rising": p.rising,
+                 "why": self._out_of_reach(p.az_deg, p.alt_deg, sun, fitted)} for p in placed]
+
+    def _out_of_reach(self, az: float, alt: float, sun, fitted: FittedModel | None) -> str:
+        if alt < 0:
+            return "Below the horizon now."
+        mount_alt = fitted.model.sky_to_mount(az, alt).alt_deg if fitted else alt
+        if alt < OBJECT_LOW or mount_alt < MOUNT_LOW:
+            return f"Too low now: {alt:.0f}° up."
+        if mount_alt > MOUNT_HIGH:
+            return f"Too high now: {alt:.0f}° up, and the mount stops at {MOUNT_HIGH:.0f}°."
+        if not self._pointing.sun_safe(az, alt, *sun):
+            return "Too near the Sun."
+        return ""
+
+    def _find(self, name: str):
+        for o in (*self._pointing.PLANET_OBJECTS, *self._pointing.CATALOGUE):
+            if o.name == name:
+                return o
+        raise SessionError("That object is not in the list.")
+
+    def aim(self, name: str, fitted: FittedModel, now: Position, seen: SolvedPoint | None) -> tuple[float, float]:
+        """Mount angles that centre the object now. `seen`, the last photo, corrects the model near there."""
+        site, when, model = self._site(), self._place.clock(), fitted.model
+        az, alt = self._pointing.radec_to_altaz(*self._find(name).position(site, when), site, when)
+        why = self._out_of_reach(az, alt, self._pointing.sun_position(site, when), fitted)
+        if why:
+            raise SessionError(why)
+        to = model.sky_to_mount(az, alt, near_az=now.az_deg)
+        to_az, to_alt = to.az_deg, to.alt_deg
+        if seen:
+            thought = model.sky_to_mount(*self._looked_at(seen), near_az=seen.az_deg)
+            to_az += self._pointing.wrap180(seen.az_deg - thought.az_deg)
+            to_alt += self._pointing.wrap180(seen.alt_deg - thought.alt_deg)
+        return self._pointing.wrap360(to_az), to_alt
+
+    def off_centre(self, name: str, seen: SolvedPoint) -> float:
+        """Degrees between the object and the middle of the photo."""
+        ra, dec = self._find(name).position(self._site(), seen.when)
+        return self._pointing.separation_deg(ra, dec, seen.solved.ra_deg, seen.solved.dec_deg)

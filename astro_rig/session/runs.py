@@ -7,21 +7,31 @@ from concurrent.futures import Future
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Mapping, Protocol, Sequence
+from typing import Any, Callable, Mapping, NamedTuple, Protocol, Sequence
 
+from .place import Clock
 from .ports import Shot, Solved
-from .storage import PhotoStore, save_photo
+from .storage import PhotoStore, photo_folder, save_photo
 from .worker import Cancelled, SessionError
 
 log = logging.getLogger("astro_rig.session")
 
 MIN_SOLVED = 3
+CENTRED_DEG, CENTRE_TRIES = 0.1, 3
+LOST_DEG = 5.0            # farther off than this is no pointing error: the mount was turned
 ALIGN_SIZE = "S"          # 4752x3168 solves as well as 61 MP and downloads in 0.2 s
+
+
+class Position(NamedTuple):
+    """Mount angles, and how far the cable is turned (signed azimuth degrees since connecting)."""
+    az_deg: float
+    alt_deg: float
+    travel_deg: float
 
 
 class Rig(Protocol):
     def goto(self, az_deg: float, alt_deg: float, cancel: threading.Event) -> Future: ...
-    def position(self) -> Future: ...                      # (az_deg, alt_deg), mount angles
+    def position(self) -> Future: ...                      # Position
     def shoot(self) -> Future: ...                         # Shot
     def read_settings(self) -> Future: ...
     def apply_settings(self, changes: Mapping[str, str]) -> Future: ...
@@ -45,8 +55,14 @@ class Fitted(Protocol):
 Solve = Callable[[bytes, Shot, threading.Event], Solved]        # the event cancels
 FitModel = Callable[[Sequence[SolvedPoint]], Fitted]
 Label = Callable[[SolvedPoint], bytes]                          # the photo with names drawn in
-Clock = Callable[[], datetime]
-Plan = Callable[[float, float], Sequence[tuple[float, float]]]  # mount angles now -> where to take the photos
+Plan = Callable[[Position], Sequence[tuple[float, float]]]      # mount angles now -> where to take the photos
+
+
+class Objects(Protocol):
+    """session.sky.Sky: what to point at. All raise SessionError with a reason for the screen."""
+    def listing(self, text: str, fitted: Fitted | None) -> list[dict]: ...
+    def aim(self, name: str, fitted: Fitted, now: Position, seen: SolvedPoint | None) -> tuple[float, float]: ...
+    def off_centre(self, name: str, seen: SolvedPoint) -> float: ...
 
 
 def wait_for(fut: Future, cancel: threading.Event) -> Any:
@@ -70,6 +86,8 @@ class _Run:
         self.state = "idle"       # idle, running, waiting (for the user), done, cancelled, failed
         self.message = ""
         self.settings_error = ""
+        self.changed: dict[str, str] = {}        # the user's camera settings that must be put back
+        self._cancel_text = ""
         self.cancel_event = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -77,7 +95,13 @@ class _Run:
     def running(self) -> bool:
         return self.state in ("running", "waiting")
 
+    @property
+    def busy(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
     def _launch(self) -> None:
+        self._cancel_text = "Stopped."
+        self.changed = {}
         self.cancel_event = threading.Event()
         self.message = self.settings_error = ""
         self.state = "running"
@@ -94,11 +118,11 @@ class _Run:
 
     def _guard(self) -> None:
         """Run, put the settings back, and only then leave the running state."""
-        original: dict[str, str] = {}
+        original = self.changed
         try:
             end, message = self._work(original)
         except Cancelled:
-            end, message = "cancelled", "Stopped."
+            end, message = "cancelled", self._cancel_text
         except SessionError as exc:
             end, message = "failed", str(exc)
         except Exception as exc:
@@ -136,92 +160,28 @@ class _Point:
     reason: str = ""
     photo: int | None = None
     labelled: int | None = None        # the same photo with names, a little later
+    off_deg: float | None = None       # object to the middle of the photo
     result: SolvedPoint | None = field(default=None, repr=False)
 
     def view(self) -> dict:
         return {"n": self.n, "az_deg": self.az_deg, "alt_deg": self.alt_deg,
                 "state": self.state, "reason": self.reason, "photo": self.photo,
-                "labelled": self.labelled}
+                "labelled": self.labelled, "off_deg": self.off_deg}
 
 
-class Alignment(_Run):
-    def __init__(self, rig: Rig, photos: PhotoStore, solve: Solve | None, fit_model: FitModel | None,
-                 label: Label | None, plan: Plan, clock: Clock, blocked: str, settle_s: float):
+class _SkyRun(_Run):
+    """A run that goes somewhere, takes a photo and finds out where it looked."""
+
+    def __init__(self, rig: Rig, photos: PhotoStore, solve: Solve | None, label: Label | None, clock: Clock,
+                 settle_s: float):
         super().__init__(rig, photos)
-        self._solve, self._fit, self._label, self._clock = solve, fit_model, label, clock
-        self._plan, self._blocked, self._settle_s = plan, blocked, settle_s
+        self._solve, self._label, self._clock, self._settle_s = solve, label, clock, settle_s
         self._labelling = threading.Lock()       # one at a time: it is heavy work next to a moving mount
         self.label_problem = ""
-        self._choice: str | None = None
-        self._cond = threading.Condition()
         self.points: list[_Point] = []
-        self.model: Fitted | None = None
 
-    def missing(self) -> str:
-        """Why alignment cannot work in this build, or ""."""
-        if self._blocked:
-            return self._blocked
-        if self._solve is None:
-            return "Star solving is not in this build yet."
-        if self._fit is None:
-            return "The pointing model is not in this build yet."
-        return ""
-
-    def start(self) -> None:
-        self.points, self.model, self._choice, self.label_problem = [], None, None, ""
-        self._launch()
-
-    def forget(self) -> None:
-        """The mount's angles may count from a new zero."""
-        if not self.running and self.state != "idle":
-            self.points, self.model, self.state = [], None, "idle"
-            self.message = "The connection to the mount was new or lost, so it needs a new alignment."
-
-    def answer(self, choice: str) -> None:
-        with self._cond:
-            if self.state != "waiting":
-                raise SessionError("No point is waiting for an answer.")
-            self._choice, self.state = choice, "running"
-            self._cond.notify_all()
-
-    def cancel(self) -> None:
-        super().cancel()
-        with self._cond:
-            self._cond.notify_all()
-
-    def view(self) -> dict:
-        return {"state": self.state, "message": self.message, "settings_error": self.settings_error,
-                "points": [p.view() for p in list(self.points)],
-                "error_deg": self.model.error_deg if self.model else None,
-                "notes": [*(self.model.notes if self.model else ()), *filter(None, [self.label_problem])]}
-
-    def _work(self, original):
-        az, alt = wait_for(self.rig.position(), self.cancel_event)
-        self.points = [_Point(i, *target) for i, target in enumerate(self._plan(az, alt), 1)]
-        self._change(original, "size", ALIGN_SIZE, must=False)
-        for point in self.points:
-            while not self._try(point):
-                if self._ask() == "skip":
-                    point.state = "skipped"
-                    break
-        good = [p.result for p in self.points if p.result]
-        if len(good) < MIN_SOLVED:
-            return "failed", f"{len(good)} of {len(self.points)} points solved; {MIN_SOLVED} are needed."
-        self.model = self._fit(good)
-        return "done", ""
-
-    def _ask(self) -> str:
-        with self._cond:
-            self._choice = None
-            if not self.cancel_event.is_set():
-                self.state = "waiting"
-            self._cond.wait_for(lambda: self._choice or self.cancel_event.is_set())
-            self.state = "running"
-            if self.cancel_event.is_set():
-                raise Cancelled("Stopped.")
-            return self._choice
-
-    def _try(self, p: _Point) -> bool:
+    def _observe(self, p: _Point) -> SolvedPoint:
+        """Go, settle, photo, solve. Raises SessionError; the point then says what went wrong."""
         cancel = self.cancel_event
         p.reason, p.photo, p.labelled, p.result = "", None, None, None
         try:
@@ -230,7 +190,7 @@ class Alignment(_Run):
             p.state = "settling"
             if cancel.wait(self._settle_s):
                 raise Cancelled("Stopped.")
-            az, alt = wait_for(self.rig.position(), cancel)
+            az, alt, _ = wait_for(self.rig.position(), cancel)
             p.state = "photo"
             when = self._clock()
             shot = wait_for(self.rig.shoot(), cancel)
@@ -244,17 +204,19 @@ class Alignment(_Run):
             raise
         except Exception as exc:
             if not isinstance(exc, SessionError):
-                log.exception("alignment point %d", p.n)
+                log.exception("%s point %d", type(self).__name__, p.n)
             p.state, p.reason = "failed", str(exc) or type(exc).__name__
-            return False
+            raise SessionError(p.reason) from exc
         p.result = SolvedPoint(az, alt, when, shot, solved)
         p.state = "solved"
+        return p.result
+
+    def _name_things(self, p: _Point) -> None:
         if self._label:
             threading.Thread(target=self._add_labels, args=(p, p.result), name="label", daemon=True).start()
-        return True
 
     def _add_labels(self, p: _Point, result: SolvedPoint) -> None:
-        """Beside the run: a photo without names must not hold up or fail the alignment."""
+        """Beside the run: a photo without names must not hold up or fail the run."""
         with self._labelling:
             try:
                 p.labelled = self.photos.add(self._label(result))
@@ -277,6 +239,134 @@ class Alignment(_Run):
         return fut
 
 
+class Alignment(_SkyRun):
+    def __init__(self, rig: Rig, photos: PhotoStore, solve: Solve | None, fit_model: FitModel | None,
+                 label: Label | None, plan: Plan, clock: Clock, blocked: str, settle_s: float):
+        super().__init__(rig, photos, solve, label, clock, settle_s)
+        self._fit, self._plan, self._blocked = fit_model, plan, blocked
+        self._choice: str | None = None
+        self._cond = threading.Condition()
+        self.model: Fitted | None = None
+
+    def missing(self) -> str:
+        """Why alignment cannot work in this build, or ""."""
+        if self._blocked:
+            return self._blocked
+        if self._solve is None:
+            return "Star solving is not in this build yet."
+        if self._fit is None:
+            return "The pointing model is not in this build yet."
+        return ""
+
+    def start(self) -> None:
+        self.points, self.model, self._choice, self.label_problem = [], None, None, ""
+        self._launch()
+
+    def forget(self, why: str) -> None:
+        """What was measured no longer counts, for example because the mount has a new zero."""
+        if self.running:
+            self._cancel_text = why
+            self.cancel()                        # points from before and after must never be mixed
+        if not self.running and self.state != "idle":
+            self.points, self.model, self.state = [], None, "idle"
+            self.message = why
+
+    def answer(self, choice: str) -> None:
+        with self._cond:
+            if self.state != "waiting":
+                raise SessionError("No point is waiting for an answer.")
+            self._choice, self.state = choice, "running"
+            self._cond.notify_all()
+
+    def cancel(self) -> None:
+        super().cancel()
+        with self._cond:
+            self._cond.notify_all()
+
+    def view(self) -> dict:
+        return {"state": self.state, "message": self.message, "settings_error": self.settings_error,
+                "points": [p.view() for p in list(self.points)],
+                "error_deg": self.model.error_deg if self.model else None,
+                "notes": [*(self.model.notes if self.model else ()), *filter(None, [self.label_problem])]}
+
+    def _work(self, original):
+        now = wait_for(self.rig.position(), self.cancel_event)
+        self.points = [_Point(i, *target) for i, target in enumerate(self._plan(now), 1)]
+        self._change(original, "size", ALIGN_SIZE, must=False)
+        for point in self.points:
+            while not self._try(point):
+                if self._ask() == "skip":
+                    point.state = "skipped"
+                    break
+        good = [p.result for p in self.points if p.result]
+        if len(good) < MIN_SOLVED:
+            return "failed", f"{len(good)} of {len(self.points)} points solved; {MIN_SOLVED} are needed."
+        model = self._fit(good)
+        if self.cancel_event.is_set():
+            raise Cancelled("Stopped.")
+        self.model = model
+        return "done", ""
+
+    def _ask(self) -> str:
+        with self._cond:
+            self._choice = None
+            if not self.cancel_event.is_set():
+                self.state = "waiting"
+            self._cond.wait_for(lambda: self._choice or self.cancel_event.is_set())
+            self.state = "running"
+            if self.cancel_event.is_set():
+                raise Cancelled("Stopped.")
+            return self._choice
+
+    def _try(self, p: _Point) -> bool:
+        try:
+            self._observe(p)
+        except Cancelled:
+            raise
+        except SessionError:
+            return False                         # the point says why
+        self._name_things(p)
+        return True
+
+
+class Centring(_SkyRun):
+    """Go to an object, look where the mount really points, and correct until it is in the middle."""
+
+    def __init__(self, rig: Rig, photos: PhotoStore, solve: Solve | None, label: Label | None, clock: Clock,
+                 objects: Objects | None, settle_s: float):
+        super().__init__(rig, photos, solve, label, clock, settle_s)
+        self._objects = objects
+        self.name = ""
+        self._fitted: Fitted | None = None
+
+    def start(self, name: str, fitted: Fitted) -> None:
+        self.name, self._fitted, self.points, self.label_problem = name, fitted, [], ""
+        self._launch()
+
+    def view(self) -> dict:
+        off = self.points[-1].off_deg if self.points else None
+        return {"state": self.state, "message": self.message, "settings_error": self.settings_error,
+                "name": self.name, "points": [p.view() for p in list(self.points)], "off_deg": off,
+                "centred": off is not None and off <= CENTRED_DEG, "notes": [*filter(None, [self.label_problem])]}
+
+    def _work(self, original):
+        self._change(original, "size", ALIGN_SIZE, must=False)
+        seen = None
+        for n in range(1, CENTRE_TRIES + 1):
+            now = wait_for(self.rig.position(), self.cancel_event)
+            p = _Point(n, *self._objects.aim(self.name, self._fitted, now, seen))
+            self.points = [*self.points, p]
+            seen = self._observe(p)
+            p.off_deg = self._objects.off_centre(self.name, seen)
+            if p.off_deg > LOST_DEG:
+                raise SessionError(f"The mount looks {p.off_deg:.0f}\u00b0 away from {self.name}. "
+                                   "Was it turned by hand? Align again.")
+            if p.off_deg <= CENTRED_DEG:
+                break
+        self._name_things(p)
+        return "done", ""
+
+
 class PhotoSequence(_Run):
     """N photos with one exposure, each saved on this machine as it arrives."""
 
@@ -286,14 +376,16 @@ class PhotoSequence(_Run):
         self.shutter: str | None = None
         self.count = self.taken = 0
         self.items: list[dict] = []
+        self._saved_in: Path | None = None
 
     def start(self, shutter: str | None, count: int) -> None:
         self.shutter, self.count, self.taken, self.items = shutter, count, 0, []
+        self._saved_in = None
         self._launch()
 
     def view(self) -> dict:
         return {"state": self.state, "message": self.message, "settings_error": self.settings_error,
-                "count": self.count, "taken": self.taken, "folder": str(self.folder),
+                "count": self.count, "taken": self.taken, "folder": str(self._saved_in or photo_folder(self.folder)),
                 "photos": list(self.items[-50:])}
 
     def _work(self, original):
@@ -308,6 +400,7 @@ class PhotoSequence(_Run):
                 path = save_photo(self.folder, shot.name, shot.jpeg)
             except (SessionError, OSError) as exc:
                 raise SessionError(f"Photo {n} of {self.count} failed: {exc}") from exc
+            self._saved_in = path.parent
             self.items = [*self.items, {"id": self.photos.add(shot.jpeg), "name": path.name}]
             self.taken = n
         return "done", ""

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 from PIL import Image
 
+from astro_rig.session.place import Place, Site
 from astro_rig.session.session import Parts, Session
 from astro_rig.session.worker import SessionError
 
@@ -32,6 +33,7 @@ class FakeMount:
         self.log, self.threads = [], set()
         self.az, self.alt, self.moving, self.note = 0.0, 0.0, False, ""
         self.stop_ok, self.stop_unconfirmed = True, False
+        self.needs_reconnect = False
         self.gate = threading.Event()
         self.gate.set()
         self.in_status = threading.Event()
@@ -43,7 +45,8 @@ class FakeMount:
         self.threads.add(threading.get_ident())
         self.in_status.set()
         self.gate.wait(5)
-        return SimpleNamespace(az_deg=self.az, alt_deg=self.alt, moving=self.moving, link="fake",
+        return SimpleNamespace(az_deg=self.az, alt_deg=self.alt, cable_travel_deg=0.0,
+                               needs_reconnect=self.needs_reconnect, moving=self.moving, link="fake",
                                activity="jog" if self.moving else "idle",
                                firmware={"AZM": "5.20"}, stop_unconfirmed=self.stop_unconfirmed, note=self.note)
 
@@ -151,7 +154,8 @@ def make_session(tmp_path, mount=None, camera=None, connect=True, level=True, **
         return mount
     parts.setdefault("setups", FakeSetups())
     parts.setdefault("settle_s", 0.0)
-    parts.setdefault("plan", lambda az, alt: [(270, 35), (0, 35), (90, 35), (180, 35), (180, 60)])
+    parts.setdefault("plan", lambda now: [(270, 35), (0, 35), (90, 35), (180, 35), (180, 60)])
+    parts.setdefault("place", Place(site=Site(40.0, 0.0)))
     parts.setdefault("sun_check", lambda *way: "")
     s = Session(Parts(open_mount, lambda: camera, simulated=True, **parts), tmp_path)
     s.fm, s.fc = mount, camera

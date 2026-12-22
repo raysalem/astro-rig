@@ -1,10 +1,12 @@
 import threading
 import time
+from pathlib import Path
 
 import pytest
 from fake_ports import FakeMount, make_session, solved, wait_until
 
-from astro_rig.session.session import HOLD_TIMEOUT_S
+from astro_rig.session.place import Place, Site
+from astro_rig.session.session import HOLD_TIMEOUT_S, sharp_stars_s
 from astro_rig.session.worker import SessionError
 
 PAGE = object()
@@ -92,12 +94,19 @@ def test_a_heartbeat_extends_only_its_own_press(make):
 
 def test_a_position_jump_asks_to_connect_and_level_again(make):
     s = make()
-    s.fm.note = "the position jumped, was the mount switched off? Connect again"
+    s.fm.note, s.fm.needs_reconnect = "The position jumped. Check the cables, then connect again.", True
     s.mount.wake()
     wait_until(lambda: s.mount.state == "lost")
     snap = s.snapshot()
     assert "position jumped" in snap["mount"]["error"] and snap["reasons"]["jog"] == "Connect the mount first."
-    s.fm.note = ""
+    s.fm.note, s.fm.needs_reconnect = "", False    # whatever it says later, this connection is over
+    s.mount.wake()
+    time.sleep(0.05)
+    with pytest.raises(SessionError, match="not connected"):
+        s.mount.submit(lambda port: None).result(1)
+    assert s.mount.state == "lost" and "position jumped" in s.mount.error
+    with pytest.raises(SessionError):
+        s.confirm_level()
     s.connect("mount").result(3)
     assert "close" in s.fm.log                    # a new connection, not the old one coming back
     assert "confirm how the mount stood" in s.snapshot()["reasons"]["jog"]
@@ -215,7 +224,7 @@ def test_goto_asks_the_sun_check_and_is_refused_without_one(make):
     s = make(sun_check=lambda *w: way.append(w) or "Not moved: the Sun.")
     with pytest.raises(SessionError, match="the Sun"):
         s.goto(10, 20, threading.Event()).result(1)
-    assert way == [(0.0, 0.0, 10, 20)] and not s.fm.count("goto")
+    assert way == [((0.0, 0.0, 0.0), 10, 20, None)] and not s.fm.count("goto")
     s = make(sun_check=None)
     with pytest.raises(SessionError, match="site is not known"):
         s.goto(10, 20, threading.Event()).result(1)
@@ -481,6 +490,254 @@ def test_connecting_the_mount_again_forgets_the_alignment(make):
     s = aligner(make)
     s.start_alignment()
     wait_until(lambda: s.alignment.state == "done")
-    s.mount.state = "lost"
+    s.mount.state = "lost"                       # a poll may bring it back first: that counts as new too
     s.connect("mount").result(2)
     assert s.alignment.state == "idle" and "new alignment" in s.alignment.message
+    assert "confirm how the mount stood" in s.reasons()["jog"]
+
+
+def test_site_is_saved_in_the_data_folder_only_and_time_needs_a_yes(tmp_path, make, caplog):
+    s = make(place=Place(tmp_path / "site.json"))
+    assert s.reasons()["align"] != "" and s.place.view()["site"] is None
+    s.set_site(Site(12.345678, -45.678901, 7))
+    assert Place(tmp_path / "site.json").site == Site(12.345678, -45.678901, 7)      # read again after a restart
+    assert not Place(tmp_path / "site.json").time_ok                                 # but the time is asked every time
+    assert s.place.missing() == "Confirm the time first."
+    s.confirm_time()
+    assert s.place.missing() == "" and "12.34" not in caplog.text and "45.67" not in caplog.text
+
+
+@pytest.mark.parametrize("bad", [(91, 0, 0), (0, 181, 0), (0, 0, 99999), (float("nan"), 0, 0)])
+def test_impossible_sites_are_refused(bad):
+    with pytest.raises(SessionError):
+        Site(*bad)
+
+
+def test_unreadable_site_file_asks_again_and_the_simulated_site_is_fixed(tmp_path):
+    (tmp_path / "site.json").write_text("{")
+    place = Place(tmp_path / "site.json")
+    assert place.site is None and "Enter it again" in place.problem
+    with pytest.raises(SessionError, match="fixed"):
+        Place(site=Site(40, 0)).change(Site(1, 2))
+
+
+def test_a_new_site_needs_a_new_alignment(tmp_path, make):
+    place = Place(tmp_path / "site.json")
+    place.change(Site(1, 2))
+    place.time_ok = True
+    s = aligner(make, place=place)
+    s.start_alignment()
+    wait_until(lambda: s.alignment.state == "done")
+    s.set_site(Site(1, 2))
+    assert s.alignment.state == "done"
+    s.set_site(Site(1, 3))
+    assert s.alignment.model is None and "site was changed" in s.alignment.message
+
+
+def test_longest_exposure_without_trails():
+    assert sharp_stars_s(20, 1.8) == pytest.approx(8.8, abs=0.1) and sharp_stars_s(200, 2.8) < 1.1
+    assert sharp_stars_s(None, 2.8) is None
+
+
+class FakeObjects:
+    """The object sits at mount angles (50, 40); `off` is what each photo in turn shows."""
+
+    def __init__(self, *off):
+        self.off, self.aims = iter(off), []
+
+    def listing(self, text, fitted):
+        return [{"name": "M1", "why": ""}]
+
+    def aim(self, name, fitted, now, seen):
+        if name != "M1":
+            raise SessionError("Too low now.")
+        self.aims.append(seen)
+        return 50.0, 40.0
+
+    def off_centre(self, name, seen):
+        return next(self.off)
+
+
+def pointed(make, *off, answers=(), **kw):
+    s = aligner(make, [solved()] * 5 + list(answers), objects=FakeObjects(*off), **kw)
+    assert s.reasons()["object"] == "Align first."
+    s.start_alignment()
+    wait_until(lambda: s.alignment.state == "done" and not s.reasons()["object"])
+    return s
+
+
+def test_centring_corrects_until_it_is_close_enough(make):
+    s = pointed(make, 0.4, 0.05)
+    s.start_centring("M1")
+    assert s.reasons()["jog"] and s.reasons()["align"] and s.reasons()["shoot"]
+    wait_until(lambda: not s.centring.running)
+    view = s.snapshot()["centring"]
+    assert view["state"] == "done" and view["centred"] and [p["off_deg"] for p in view["points"]] == [0.4, 0.05]
+    assert s.parts.objects.aims[-2] is None and s.parts.objects.aims[-1] is s.centring.points[0].result
+    assert s.fc.now["size"] == "L"
+
+
+def test_centring_gives_up_after_three_photos_and_says_how_far_it_is(make):
+    s = pointed(make, 0.4, 0.3, 0.2, 0.0)
+    s.start_centring("M1")
+    wait_until(lambda: not s.centring.running)
+    view = s.snapshot()["centring"]
+    assert view["state"] == "done" and not view["centred"] and view["off_deg"] == 0.2 and len(view["points"]) == 3
+
+
+def test_centring_failure_and_stop_end_the_run_and_restore_the_camera(make):
+    s = pointed(make, 0.0, answers=[solved(False, "cloud")])
+    s.start_centring("M1")
+    wait_until(lambda: not s.centring.running)
+    assert (s.centring.state, s.centring.message, s.fc.now["size"]) == ("failed", "cloud", "L")
+    wait_until(lambda: not s.reasons()["object"])
+    s.fm.goto_waits = True
+    s.start_centring("M1")
+    before = s.fm.count("goto")
+    wait_until(lambda: s.fm.count("goto") > before - 1 and s.centring.points and s.centring.points[-1].state == "moving")
+    s.stop()
+    wait_until(lambda: s.centring.state == "cancelled", timeout=1)
+    wait_until(lambda: s.fc.now["size"] == "L")
+
+
+def test_every_centring_slew_asks_the_sun_check_with_the_model(make):
+    asked = []
+    s = pointed(make, 0.4, 0.05, sun_check=lambda now, az, alt, fitted: asked.append(fitted) or "")
+    s.start_centring("M1")
+    wait_until(lambda: not s.centring.running)
+    assert asked == [None] * 5 + [s.alignment.model] * 2
+
+
+# ---- from the review of the first two parts
+
+def test_watchdog_survives_every_error_and_motion_needs_it(make, monkeypatch):
+    s = make()
+    monkeypatch.setattr(s, "_read_mount", lambda port: 1 / 0)
+    s._going = True
+    time.sleep(0.2)
+    s._going = False
+    monkeypatch.undo()
+    assert s._watchdog.is_alive()
+    s.hold(PAGE, 1, "az", 1, "slow")
+    wait_until(lambda: s.fm.moving)
+    wait_until(lambda: not s.fm.moving, timeout=HOLD_TIMEOUT_S + 0.5)       # and still does its work
+    dead = threading.Thread(target=lambda: None)
+    dead.start()
+    dead.join()
+    s._watchdog = dead
+    with pytest.raises(SessionError, match="safety watch"):
+        s.hold(PAGE, 2, "az", 1, "slow")
+    wait_until(lambda: not s._stops_running)
+    with pytest.raises(SessionError, match="safety watch"):
+        s.goto(1, 1, threading.Event()).result(2)
+
+
+def test_jump_during_a_goto_ends_the_connection_and_not_the_watchdog(make):
+    class Jumps(FakeMount):
+        def goto(self, az, alt, cancel):
+            self.note, self.needs_reconnect = "the position jumped: check the cables, then connect again", True
+            time.sleep(0.6)
+            self.note, self.needs_reconnect = "", False
+            raise SessionError("position jumped")
+    s = make(mount=Jumps())
+    with pytest.raises(SessionError):
+        s.goto(10, 10, threading.Event()).result(3)
+    assert s._watchdog.is_alive() and s.mount.state == "lost" and "check the cables" in s.mount.error
+
+
+def test_a_short_loss_cancels_an_alignment_that_waits(make):
+    s = aligner(make, [solved()] * 3 + [solved(False, "cloud")])
+    s.start_alignment()
+    wait_until(lambda: s.alignment.state == "waiting")
+    good, s.fm.status = s.fm.status, lambda: (_ for _ in ()).throw(OSError("gone"))
+    s.mount.wake()
+    wait_until(lambda: s.mount.state == "lost")
+    s.fm.status = good
+    s.mount.wake()
+    wait_until(lambda: s.mount.state == "ready")
+    wait_until(lambda: not s.alignment.running)
+    assert "new alignment" in s.alignment.message and not s.fitted
+    with pytest.raises(SessionError):
+        s.alignment.answer("retry")
+
+
+def test_connect_on_a_lost_link_opens_a_new_port_even_when_the_old_one_answers_again(make):
+    s = make()
+    good, s.fm.status = s.fm.status, lambda: (_ for _ in ()).throw(OSError("gone"))
+    s.mount.wake()
+    wait_until(lambda: s.mount.state == "lost")
+    slow_stop = s.fm.stop
+
+    def stop():
+        s.fm.status = good                       # it answers again while the old link is being stopped
+        s.mount.wake()
+        time.sleep(0.2)
+        return slow_stop()
+    s.fm.stop = stop
+    s.connect("mount").result(3)
+    assert s.fm.count("close") == 1 and s.mount.state == "ready"
+
+
+def test_a_failed_reconnect_shows_the_new_reason(make):
+    s = make()
+    s.fm.status = lambda: (_ for _ in ()).throw(OSError("gone"))
+    s.mount.wake()
+    wait_until(lambda: s.mount.error == "Gone.")
+    s.mount._opener = lambda: (_ for _ in ()).throw(OSError("no hand control found"))
+    with pytest.raises(SessionError):
+        s.connect("mount").result(3)
+    assert s.snapshot()["mount"]["error"] == "No hand control found."
+
+
+def test_close_waits_for_the_photo_and_puts_the_shutter_back(make):
+    s = make()
+    s.fc.shutter_open.clear()
+    s.start_photos("30", 3)
+    assert s.fc.shooting.wait(2)
+    threading.Timer(1.5, s.fc.shutter_open.set).start()
+    s.close()
+    assert s.fc.now["shutter"] == "2" and s.sequence.taken == 1 and s.fc.log[-1] == "close"
+
+
+def test_close_gives_up_at_the_limit_and_says_what_stays_changed(make, monkeypatch, caplog):
+    monkeypatch.setattr("astro_rig.session.session.CLOSE_WAIT_S", 0.2)
+    s = make()
+    s.fc.shutter_open.clear()
+    s.start_photos("30", 1)
+    assert s.fc.shooting.wait(2)
+    threading.Timer(2.0, s.fc.shutter_open.set).start()
+    s.close()
+    assert "shutter" in caplog.text and "not set back" in caplog.text
+
+
+def test_sun_warning_follows_site_and_time(make, tmp_path):
+    height = [20.0]
+    s = make(place=Place(tmp_path / "site.json"), sun_alt=lambda site, when: height[0])
+    assert s.snapshot()["sun"] == "unknown"
+    s.set_site(Site(1, 2))
+    time.sleep(0.05)
+    assert s.snapshot()["sun"] == "unknown"      # the time is not confirmed yet
+    s.confirm_time()
+    wait_until(lambda: s.snapshot()["sun"] == "up")
+    height[0] = -5.0
+    s.confirm_time()
+    wait_until(lambda: s.snapshot()["sun"] == "down")
+
+
+def test_the_photo_folder_shown_is_where_the_files_are(make):
+    s = make()
+    before = s.sequence.view()["folder"]
+    s.start_photos(None, 1)
+    wait_until(lambda: s.sequence.state == "done")
+    view = s.sequence.view()
+    assert (Path(view["folder"]) / view["photos"][0]["name"]).exists() and before == view["folder"]
+
+
+def test_simulated_runs_have_their_own_folder_and_say_so(monkeypatch, capsys):
+    from astro_rig import cli, web
+    seen = {}
+    monkeypatch.setattr("astro_rig.session.compose.installed_parts", lambda sim, data: seen.setdefault(sim, data))
+    monkeypatch.setattr("astro_rig.session.compose.build_session", lambda parts, data: None)
+    monkeypatch.setattr(web, "serve", lambda *a: 0)
+    assert cli.main(["serve", "--sim"]) == cli.main(["serve"]) == 0
+    assert seen[True].name == "astro-rig-simulated" and seen[False].name == "astro-rig"

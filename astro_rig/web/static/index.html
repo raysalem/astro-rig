@@ -62,13 +62,37 @@
         <span class="why" id="align-why"></span>
       </div>
       <p class="why">If you turn the mount by hand, align again: it cannot feel that.</p>
+      <div class="actions">
+        <span id="site-text"></span>
+        <button id="site-change">Change site</button>
+      </div>
+      <form id="site-form" class="actions" hidden>
+        <label>Latitude (north +) <input id="site-lat" type="number" min="-90" max="90" step="any" required></label>
+        <label>Longitude (east +, west -) <input id="site-lon" type="number" min="-180" max="180" step="any" required></label>
+        <label>Height in m <input id="site-height" type="number" min="-500" max="9000" step="any" value="0" required></label>
+        <button type="submit">Save site</button>
+        <button type="button" id="site-cancel">Cancel</button>
+      </form>
+      <div class="actions">
+        <span id="time-text"></span>
+        <button id="time-ok">The time is right</button>
+      </div>
+      <p class="problem" id="site-error" hidden></p>
     </div>
 
     <div class="pane" role="tabpanel" id="panel-object" aria-labelledby="tab-object" hidden>
+      <label class="search">Search <input id="object-search" type="search" maxlength="100" autocomplete="off" placeholder="M42, Orion, Jupiter"></label>
+      <p class="why" id="object-title"></p>
+      <ol id="objects" class="objects"></ol>
       <div class="actions">
-        <button id="object-pick" disabled>Choose object</button>
+        <button id="object-go">Go there</button>
+        <button id="object-stop" hidden>Stop</button>
+        <button id="object-photos" hidden>Take photos</button>
         <span class="why" id="object-why"></span>
       </div>
+      <p id="object-text"></p>
+      <ol id="tries" class="shots"></ol>
+      <p class="why" id="trails"></p>
     </div>
 
     <div class="pane" role="tabpanel" id="panel-photos" aria-labelledby="tab-photos" hidden>
@@ -80,6 +104,7 @@
         <span class="why" id="photo-why"></span>
       </div>
       <p id="photo-text"></p>
+      <p class="why" id="photo-trails"></p>
       <ol id="photos" class="shots"></ol>
     </div>
   </section>
@@ -107,7 +132,7 @@
         <button tabindex="-1" data-arrow="ArrowDown" class="down" aria-label="Down" title="Down"><svg viewBox="0 0 16 16"><path d="M3 6l5 5 5-5"/></svg></button>
       </div>
       <p class="why" id="jog-why"></p>
-      <p class="small">The arrows do not protect the camera from the Sun.</p>
+      <p id="sun"></p>
       <p class="small">If it keeps moving after you let go, switch the mount off.</p>
       <fieldset class="speed">
         <legend>Speed</legend>

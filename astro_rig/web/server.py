@@ -15,6 +15,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from astro_rig.session.place import Site
 from astro_rig.session.session import Session
 from astro_rig.session.storage import SetupExists
 from astro_rig.session.worker import SessionError
@@ -38,6 +39,16 @@ class Settings(BaseModel):
 class SetupName(BaseModel):
     name: str = Field(max_length=100)
     replace: bool = False
+
+
+class Where(BaseModel):
+    lat_deg: float
+    lon_deg: float
+    height_m: float = 0.0
+
+
+class Target(BaseModel):
+    name: str = Field(max_length=100)
 
 
 class Photos(BaseModel):
@@ -93,6 +104,11 @@ def create_app(session: Session, version: str, port: int = PORT) -> FastAPI:
         jpeg = session.photos.get(pid)
         return Response(jpeg, media_type="image/jpeg") if jpeg else Response(status_code=404)
 
+    @app.get("/api/objects")
+    async def objects(q: str = ""):
+        """What the text finds; without one, what is well placed now."""
+        return {"objects": await asyncio.to_thread(session.list_objects, q[:100])}
+
     # -- acting -----------------------------------------------------------------------------------
 
     @app.post("/api/stop")
@@ -130,6 +146,21 @@ def create_app(session: Session, version: str, port: int = PORT) -> FastAPI:
             session.stop("Alignment was stopped.")
         else:
             session.alignment.answer(action)
+        return {}
+
+    @app.post("/api/site")
+    async def site(body: Where):
+        await asyncio.to_thread(session.set_site, Site(body.lat_deg, body.lon_deg, body.height_m))
+        return {}
+
+    @app.post("/api/time/confirm")
+    async def confirm_time():
+        session.confirm_time()
+        return {}
+
+    @app.post("/api/object/start", status_code=202)
+    async def start_object(body: Target):
+        await asyncio.to_thread(session.start_centring, body.name)
         return {}
 
     @app.post("/api/photos/start", status_code=202)
@@ -226,6 +257,8 @@ def serve(session: Session, version: str, port: int = PORT) -> int:
         print("The Python package 'websockets' is missing, and the page cannot work without it.")
         session.close()
         return 1
+    if session.parts.simulated:
+        print("SIMULATED: no real mount or camera is used.")
     print(f"{version}\nOpen http://localhost:{port}  (Ctrl+C ends the program and stops the mount)", flush=True)
 
     class Server(uvicorn.Server):

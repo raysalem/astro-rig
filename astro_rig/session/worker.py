@@ -34,7 +34,9 @@ class DeviceWorker:
     """Opens, uses and closes one device on a single thread (the camera's COM objects need that).
 
     `poll(port)` runs whenever the queue is empty and its time has come; it returns the seconds until
-    the next poll. `opened(port)` runs once after opening, before the state becomes "ready".
+    the next poll. `opened(port)` runs before the state becomes "ready": after opening, and when a lost
+    device answers again by itself. A failed poll may recover like that; after lose() only a new
+    connection helps.
     """
 
     def __init__(self, name: str, opener: Callable[[], Any],
@@ -46,7 +48,7 @@ class DeviceWorker:
         self._link_error = self._command_error = ""
         self._queue: deque[tuple[Future, Callable[[Any], Any]]] = deque()
         self._cond = threading.Condition()
-        self._closing = False
+        self._closing = self._over = False
         self._next_poll = 0.0
         self._thread = threading.Thread(target=self._run, name=f"{name}-owner", daemon=True)
         self._thread.start()
@@ -55,15 +57,33 @@ class DeviceWorker:
     def error(self) -> str:
         return self._link_error or self._command_error
 
-    def connect(self) -> Future:
-        """Open the device, or close and open it again after the link was lost."""
+    def connect(self, first: Callable[[], None] = lambda: None) -> Future:
+        """Open the device; after a loss, close it and open it again. `first` runs in between, when no
+        poll can bring the old connection back any more."""
         with self._cond:
             if self.state in ("connecting", "ready"):
                 done: Future = Future()
                 done.set_result(None)
                 return done
             self.state = "connecting"
-            return self._put(lambda _port: self._open())
+        try:
+            first()
+        finally:
+            with self._cond:
+                fut = self._put(lambda _port: self._open())
+        return fut
+
+    def lose(self, why: str) -> None:
+        """This connection is over for good. Any thread."""
+        with self._cond:
+            if self._over or self.state == "connecting":
+                return
+            self._over, self.state, self._link_error = True, "lost", why
+            waiting = list(self._queue)
+            self._queue.clear()
+        for fut, _ in waiting:                   # outside the lock: the callbacks take others
+            if fut.set_running_or_notify_cancel():
+                fut.set_exception(SessionError(why))
 
     def submit(self, fn: Callable[[Any], Any]) -> Future:
         """Queue fn(port). The future fails with SessionError when the device is not usable."""
@@ -135,6 +155,8 @@ class DeviceWorker:
 
     def _open(self) -> None:
         self._shut()
+        self._over = False
+        self._link_error = self._command_error = ""      # an old reason must not hide a new one
         try:
             port = self._opener()
             self.port = port
@@ -143,7 +165,6 @@ class DeviceWorker:
             self._shut()
             self.state = "off"
             raise
-        self._link_error = ""
         self._next_poll = 0.0
         self.state = "ready"
 
@@ -156,17 +177,23 @@ class DeviceWorker:
                 log.warning("closing the %s failed: %s", self.name, exc)
 
     def _do_poll(self) -> None:
+        wait = 1.0
         try:
-            wait = self._poll(self.port)
+            if not self._over:
+                wait = self._poll(self.port)
+                if self.state == "lost" and not self._over:
+                    self._opened(self.port)
         except Exception as exc:
-            self._link_error = plain(exc, self.name)
+            text = plain(exc, self.name)
             with self._cond:
-                if self.state == "ready":
-                    self.state = "lost"
-            wait = 1.0
+                if not self._over:
+                    self._link_error = text
+                    if self.state == "ready":
+                        self.state = "lost"
         else:
-            self._link_error = ""
             with self._cond:
-                if self.state == "lost":
-                    self.state = "ready"
+                if not self._over:
+                    self._link_error = ""
+                    if self.state == "lost":
+                        self.state = "ready"
         self._next_poll = time.monotonic() + wait
