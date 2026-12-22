@@ -43,11 +43,13 @@ class _Axis:
 
 
 class SimPort:
-    """The hand control's serial port. Set `silent` to see what an unanswered stop looks like."""
+    """The hand control's serial port. Set `silent` to see what an unanswered stop looks like, or put
+    an axis into `dead`: that motor neither obeys nor answers, the hand control reports it as it does."""
 
     def __init__(self, az_deg: float = 0.0, alt_deg: float = 0.0, goto_deg_s: float = 4.0):
         self.name = "simulated"
         self.silent = False
+        self.dead: set[Dev] = set()
         self.axes = {Dev.AZM: _Axis(az_deg), Dev.ALT: _Axis(alt_deg)}
         self.goto_deg_s = goto_deg_s
         self._t = time.monotonic()
@@ -58,6 +60,8 @@ class SimPort:
             reply = raw[1:2] + b"#"
         elif raw[:1] == b"V":
             reply = b"\x05\x1f#"
+        elif raw[2] in self.dead:
+            reply = b"\x00" * (raw[7] + 1) + b"#"      # one byte too many = the motor did not answer
         else:
             data = self._apply(Packet(Dev.APP, raw[2], raw[3], raw[4:3 + raw[1]]))
             reply = data.ljust(raw[7], b"\x00")[:raw[7]] + b"#"

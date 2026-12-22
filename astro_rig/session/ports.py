@@ -31,10 +31,12 @@ class MountPort(Protocol):
     by a fault, a watchdog or a limit raises a plain MountError with the reason."""
 
     def status(self) -> MountStatus: ...
-    def jog(self, axis: str, direction: int, speed: str) -> str:
-        """Start moving "az"/"alt", +1/-1, "slow"/"medium"/"fast". Returns the press: the caller must
-        keep calling keep_alive(press); without it for 0.6 s the mount stops itself. While a GoTo runs
-        or is being stopped: MountError "A GoTo is running. Press STOP first.", the GoTo goes on."""
+    def jog(self, az: int, alt: int, speed: str) -> str:
+        """Start moving: `az` and `alt` are -1, 0 or +1, not both 0 (both set = diagonal, both motors
+        at once), speed "slow"/"medium"/"fast". Whatever ends the move stops both axes. The same move
+        again takes it over, a different one stops first. Returns the press: the caller must keep
+        calling keep_alive(press); without it for 0.6 s the mount stops itself. While a GoTo runs or is
+        being stopped: MountError "A GoTo is running. Press STOP first.", the GoTo goes on."""
     def keep_alive(self, press: str | None = None) -> None:
         """Extends only the jog that returned `press`; an older press, or none, extends nothing."""
     def goto(self, az_deg: float, alt_deg: float, cancel: Event) -> None:

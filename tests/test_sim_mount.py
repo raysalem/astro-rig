@@ -40,7 +40,7 @@ def test_goto_takes_real_time_and_can_be_cancelled():
 
 
 def test_jog_speeds_up_and_the_watchdog_stops_it(sim):
-    sim.jog("az", 1, "fast")
+    sim.jog(1, 0, "fast")
     time.sleep(1.8)
     s = sim.status()
     assert not s.moving and 0.7 < s.az_deg < 2.2
@@ -53,6 +53,6 @@ def test_unconfirmed_stop(sim, monkeypatch):
     sim.port.silent = True
     assert sim.stop() is False and sim.status().stop_unconfirmed
     with pytest.raises(MountError, match="switch the mount off"):
-        sim.jog("az", 1, "slow")
+        sim.jog(1, 0, "slow")
     sim.port.silent = False
     assert sim.stop() is True and not sim.status().stop_unconfirmed
