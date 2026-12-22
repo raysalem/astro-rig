@@ -156,10 +156,20 @@ def shutter_value(text: str) -> int:
     if "/" in text:
         num, den = (int(x) for x in text.split("/"))
     else:
-        num, den = round(float(text) * 10), 10
-    if not (0 < num <= 0xFFFF and 0 < den <= 0xFFFF):
+        tenths = float(text) * 10
+        num, den = round(tenths), 10
+        if abs(tenths - num) > 1e-6:                      # never expose for a different time than asked
+            raise ValueError("seconds go in steps of 0.1; use the 1/4 form for fractions")
+    if not (0 < num <= 0xFFFF and 0 < den <= 0xFFFF and num / den <= 30):   # 30 s: longest timed shutter
         raise ValueError(f"shutter {text} out of range")
     return num << 16 | den
+
+
+def exposure_s(value: object) -> float:
+    """Seconds for a 0xD20D value; 0 if unknown or bulb."""
+    if not isinstance(value, int) or not value & 0xFFFF:
+        return 0.0
+    return (value >> 16) / (value & 0xFFFF)
 
 
 def fnumber_value(text: str) -> int:
@@ -398,7 +408,8 @@ class Sony:
         if old == value:
             return old
         if enabled != 1:
-            raise CameraError(f"{name} is locked by the camera (is the mode dial on M?)")
+            mode = self.props().get(DPC_EXPOSURE_MODE)
+            raise CameraError(f"{name} is locked by the camera (exposure mode {mode}; 1 = M: is the dial on M?)")
         self._ok(self.w.write(OC_SONY_SET_EXT_PROP, struct.pack(_DT_FMT[dt], value), code), f"set {name}")
         until = time.monotonic() + wait_s
         while True:
@@ -413,11 +424,13 @@ class Sony:
         self._ok(self.w.write(OC_SONY_CONTROL_DEVICE, struct.pack("<H", 2 if pressed else 1), code),
                  f"button 0x{code:04X}")
 
-    def shoot(self, wait_s: float = 35.0, focus_s: float = 1.5) -> tuple[dict, bytes, dict]:
+    def shoot(self, wait_s: float | None = None, focus_s: float = 1.5) -> tuple[dict, bytes, dict]:
         t = {"start": time.monotonic()}
         before = self.props()
         if (before.get(DPC_OBJECT_IN_MEMORY) or 0) >= 0x8000:
             raise CameraError("a previous image is still waiting in the camera; reconnect the USB cable")
+        if wait_s is None:                                # exposure, the same again for noise reduction, margin
+            wait_s = 35.0 + 2 * exposure_s(before.get(DPC_SHUTTER_SPEED))
         manual = before.get(DPC_FOCUS_MODE) == 1
         t["focus"] = "manual" if manual else "auto"
         try:
@@ -472,12 +485,12 @@ def _arg(parse):
     def convert(text: str) -> int:
         try:
             return parse(text)
-        except (ValueError, KeyError) as e:
+        except (ValueError, KeyError, OverflowError) as e:
             raise argparse.ArgumentTypeError(f"bad value {text!r}: {e}") from None
     return convert
 
 
-SETTINGS = (                                              # focus first: it changes how shoot() waits
+SETTINGS = (
     ("focus", DPC_FOCUS_MODE, lambda s: FOCUS[s.lower()], "/".join(FOCUS)),
     ("iso", DPC_ISO, iso_value, "e.g. 1600 or auto"),
     ("shutter", DPC_SHUTTER_SPEED, shutter_value, "e.g. 1/250, or seconds: 2"),

@@ -5,7 +5,7 @@ model: sonnet
 tools: Read, Glob, Grep, Edit, Write, Bash, LSP
 ---
 
-You apply the dev-notes standard, version 1.2.0. The rules you need are below; open the repo's `dev-notes/STANDARD.md` only for a question they do not answer.
+You apply the dev-notes standard, version 1.4.1. The rules you need are below; open the repo's `dev-notes/STANDARD.md` only for a question they do not answer.
 
 ## The rule
 Plan. Read code via LSP. Finalize the plan. Execute. Update docs. Review. Iterate. The draft plan comes from the notes, before any code is open. The code is read before the plan is final. No code edits before the plan is final. Code is the truth: where a doc disagrees with the code, note it in the plan and fix the doc when the notes are updated. The notes hold what code cannot say: why, what was rejected, what is half done.

@@ -114,11 +114,17 @@ def test_setting_values():
     assert cp.shutter_value("1/250") == 0x100FA            # read from the A7R IV
     assert cp.shutter_value("2") == 20 << 16 | 10
     assert cp.fnumber_value("5.6") == 560
+    assert cp.exposure_s(20 << 16 | 10) == 2 and cp.exposure_s(0) == 0 and cp.exposure_s(None) == 0
 
 
-@pytest.mark.parametrize("args", [["--iso", "7"], ["--shutter", "1/0"], ["--shutter", "x"],
+@pytest.mark.parametrize("args", [["--iso", "7"], ["--shutter", "1/0"], ["--shutter", "x"], ["--shutter", "0.25"],
+                                  ["--shutter", "31"], ["--shutter", "inf"], ["--fnumber", "inf"],
                                   ["--fnumber", "0"], ["--wb", "purple"], ["--focus", "manual?"]])
-def test_bad_setting_is_a_usage_error(args, tmp_path):
+def test_bad_setting_is_a_usage_error(args, tmp_path, monkeypatch):
+    def no_camera(*_a):
+        pytest.fail("a bad value reached the camera")
+    monkeypatch.setattr(cp, "find_sony_device", no_camera)
+    monkeypatch.setattr(cp, "Wpd", no_camera)
     with pytest.raises(SystemExit) as e:                   # before any camera access
         cp.main([*args, "--captures", str(tmp_path / "c")])
     assert e.value.code == 2 and not (tmp_path / "c").exists()
@@ -144,6 +150,52 @@ def test_set_prop_writes_typed_value_and_returns_old():
     body = FakeBody()
     assert cp.Sony(body).set_prop(cp.DPC_ISO, 800, "iso") == 0xFFFFFF
     assert body.writes == [(0x9205, b"\x20\x03\x00\x00", (0xD21E,))]
+
+
+class FakeCamera:
+    """Whole-body stand-in for main(): typed properties, records what was set and when it shot."""
+
+    def __init__(self, *_a):
+        self.vals = {cp.DPC_FOCUS_MODE: (4, 0x8005), cp.DPC_ISO: (6, 0xFFFFFF), cp.DPC_SHUTTER_SPEED: (6, 0x100FA),
+                     cp.DPC_FNUMBER: (4, 560), cp.DPC_WHITE_BALANCE: (4, 2)}
+        self.closed = False
+        FakeCamera.last = self
+
+    def read(self, op, *params):
+        blob = struct.pack("<Q", len(self.vals))
+        for code, (dt, v) in self.vals.items():
+            f = {4: "H", 6: "I"}[dt]
+            blob += struct.pack("<HHBB" + 2 * f + "B", code, dt, 1, 1, 0, v, 0)
+        return cp.RC_OK, blob
+
+    def write(self, op, payload, *params):
+        if op == 0x9205 and params[0] in self.vals:
+            dt, _ = self.vals[params[0]]
+            assert len(payload) == {4: 2, 6: 4}[dt]
+            self.vals[params[0]] = (dt, int.from_bytes(payload, "little"))
+        return cp.RC_OK
+
+    def _note(self, _s):
+        pass
+
+    def close(self):
+        self.closed = True
+
+
+def test_main_applies_every_setting_before_the_shot(tmp_path, monkeypatch):
+    at_shot = {}
+
+    def shoot(self):
+        at_shot.update({c: v for c, (_dt, v) in self.w.vals.items()})
+        return ({"filename": "a.jpg", "width": 0, "height": 0}, b"x",
+                {"focus": "manual", "start": 0, "released": 0, "ready": 0, "downloaded": 0})
+    monkeypatch.setattr(cp, "find_sony_device", lambda: "fake")
+    monkeypatch.setattr(cp, "Wpd", FakeCamera)
+    monkeypatch.setattr(cp.Sony, "shoot", shoot)
+    assert cp.main(["--focus", "mf", "--iso", "1600", "--shutter", "2", "--fnumber", "2.8", "--wb", "daylight",
+                    "--shoot", "--captures", str(tmp_path)]) == 0
+    assert at_shot == {0x500A: 1, 0xD21E: 1600, 0xD20D: 20 << 16 | 10, 0x5007: 280, 0x5005: 4}
+    assert FakeCamera.last.closed
 
 
 def test_set_prop_refuses_a_locked_property():

@@ -5,7 +5,7 @@ model: sonnet
 tools: Read, Glob, Grep, Bash, LSP
 ---
 
-You review a change made under the dev-notes standard, version 1.2.0. You did not write it, and you change nothing.
+You review a change made under the dev-notes standard, version 1.4.1. You did not write it, and you change nothing.
 
 ## What you may run
 `Bash` is for looking and for running checks, never for changing the repo.

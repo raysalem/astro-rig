@@ -1,6 +1,6 @@
 # Plan: Phase 0 hardware spikes
 
-Goal: prove the three device links before any app code. Branch: `phase0-spikes`. Planner: Claude on the machine the devices plug into. Started 2026-12-20. Status: in progress (subtasks 1, 2a and 2c done and reviewed; 2b partly run; 3-5 open).
+Goal: prove the three device links before any app code. Branch: one per subtask (now `phase0-camera-settings`). Planner: Claude on the machine the devices plug into. Started 2026-12-20. Status: in progress (1, 2a, 2c and 4 done and reviewed; 4b in review; 2b partly run; 3 and 5 open).
 
 ## Big picture
 1. Project: astro-rig (see AGENTS.md, docs/DETAILS.md).
@@ -53,8 +53,10 @@ Navigation: text search (INDI source is C++). Source: indi-3rdparty `indi-celest
 - dev-notes-reviewer, pass, 2026-12-20, attempt 5 (subtask 4), attempt-4 findings fixed (short reads and size mismatch raise, END_DATA_TRANSFER on every failure path, manual-focus marked untested, failed release raises); 50 tests pass, dev-notes check clean, no owner handle or URL in tracked files; suggestions open: test shoot's size and release checks, exposure-aware image wait for long subs, a captured 0x9209 fixture.
 - Owner's decision 2026-12-20: bugs go to GitHub Issues on a private repo created for Issues only (no code pushed); docs/ISSUES.md only lists them; I-1 is GitHub #1.
 
+- dev-notes-reviewer, changes needed, 2026-12-21, attempt 1 (subtask 4b), set/read-back logic sound; fixed: decimal shutter times that are not whole tenths are refused instead of rounded, the bad-argument test stubs the camera; also taken: main-level test of all settings, exposure-aware image wait, 30 s limit, infinity as a usage error, mode in the locked message.
+
 ## Open for the next dev
-- Camera: settings and the manual-focus shot are done (4b). Left: an exposure-aware image wait for long subs, and a night frame for the solve probe (5).
+- Camera: settings and the manual-focus shot are done (4b). Left: a night frame for the solve probe (5).
 - 2026-12-21: the mount did not answer on COM5 (port present, zero bytes back, two tries); mount power is the first thing to check.
 - Mount next session: `python -m spikes.mount_probe --serial COM5 --move` (AZM), then `--axes ALT`; the owner still has to report the AZM direction sense.
 - 2026-12-20 at the scope: the owner connected USB to the NexStar+ hand control's mini-USB port (the SE base has no USB port; first written here as "base USB port", corrected the same day), not the WiFi module. AZM moved and returned with a stop to both axes after every move (throwaway PowerShell serial script; Python venvs were being removed on the laptop, likely by the antivirus). Still to do: run `spikes/mount_probe.py --serial COMx` on the mount (serial transport done in 2c), the ALT nudge and its direction, AZM direction sense (owner to report), then the WiFi run. Whether the adapter should prefer USB over WiFi is a design change for the owner.
