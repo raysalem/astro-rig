@@ -35,13 +35,27 @@ def page(tmp_path_factory):
         browser.session = session
         wait_until(lambda: browser.js(f"document.querySelector('{UP}')?.disabled") is False, 15)
         yield browser
-        assert not browser.errors
+        assert not browser.errors, [e.get("exception", e).get("description") for e in browser.errors]
     finally:
         if browser:
             browser.close()
         server.should_exit = True
         thread.join(10)
         session.close()
+
+
+def press_arrow(page):
+    """Wait until the arrow can be used and stands still (the panel fills in after loading), then press it."""
+    seen = [None]
+
+    def still():
+        was, seen[0] = seen[0], page.js(f"(() => {{ const b = document.querySelector('{UP}'); return b.disabled ? null"
+                                        " : JSON.stringify(b.getBoundingClientRect()); })()")
+        time.sleep(0.15)
+        return seen[0] and seen[0] == was
+    wait_until(still, 10)
+    page.mouse("mouseMoved", UP)
+    page.mouse("mousePressed", UP)
 
 
 ENDS = {
@@ -62,9 +76,7 @@ ENDS = {
 def test_everything_that_must_end_a_hold_does(page, end):
     m = page.session.fm
     page.js(f"document.querySelector('{UP}').addEventListener('pointerdown', e => {{ window.pointer = e.pointerId; }})")
-    wait_until(lambda: page.js(f"document.querySelector('{UP}').disabled") is False)
-    page.mouse("mouseMoved", UP)
-    page.mouse("mousePressed", UP)
+    press_arrow(page)
     try:
         wait_until(lambda: m.moving)
         time.sleep(0.9)                          # longer than the heartbeat limit: the page is keeping it alive
