@@ -45,7 +45,12 @@ def _real_parts(data_dir: Path) -> Parts:
         except ImportError as exc:
             raise SessionError(f"The camera part cannot be loaded: {exc}") from exc
         return SonyCamera()
-    return Parts(open_mount, open_camera, setups=_setups(data_dir), align_blocked=NOT_CHECKED)
+    return Parts(open_mount, open_camera, setups=_setups(data_dir), sun_alt=_sun_alt, align_blocked=NOT_CHECKED)
+
+
+def _sun_alt(site: Site, when: datetime) -> float:
+    from astro_rig import pointing
+    return pointing.sun_position(pointing.Site(site.lat_deg, site.lon_deg, site.height_m), when).alt_deg
 
 
 def _setups(data_dir: Path):
@@ -85,7 +90,7 @@ def simulated_parts(data_dir: Path, **mount_options) -> Parts:
             solving = Sky(place).parts()
     except ImportError as exc:
         blocked = f"Star solving cannot be loaded: {exc}"
-    return Parts(open_mount, open_camera, **solving, place=place, align_blocked=blocked,
+    return Parts(open_mount, open_camera, **solving, sun_alt=_sun_alt, place=place, align_blocked=blocked,
                  setups=_setups(data_dir), simulated=True)
 
 

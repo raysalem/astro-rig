@@ -257,6 +257,8 @@ def serve(session: Session, version: str, port: int = PORT) -> int:
         print("The Python package 'websockets' is missing, and the page cannot work without it.")
         session.close()
         return 1
+    if session.parts.simulated:
+        print("SIMULATED: no real mount or camera is used.")
     print(f"{version}\nOpen http://localhost:{port}  (Ctrl+C ends the program and stops the mount)", flush=True)
 
     class Server(uvicorn.Server):

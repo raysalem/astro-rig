@@ -11,7 +11,7 @@ from typing import Any, Callable, Mapping, NamedTuple, Protocol, Sequence
 
 from .place import Clock
 from .ports import Shot, Solved
-from .storage import PhotoStore, save_photo
+from .storage import PhotoStore, photo_folder, save_photo
 from .worker import Cancelled, SessionError
 
 log = logging.getLogger("astro_rig.session")
@@ -86,6 +86,8 @@ class _Run:
         self.state = "idle"       # idle, running, waiting (for the user), done, cancelled, failed
         self.message = ""
         self.settings_error = ""
+        self.changed: dict[str, str] = {}        # the user's camera settings that must be put back
+        self._cancel_text = ""
         self.cancel_event = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -93,7 +95,13 @@ class _Run:
     def running(self) -> bool:
         return self.state in ("running", "waiting")
 
+    @property
+    def busy(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
     def _launch(self) -> None:
+        self._cancel_text = "Stopped."
+        self.changed = {}
         self.cancel_event = threading.Event()
         self.message = self.settings_error = ""
         self.state = "running"
@@ -110,11 +118,11 @@ class _Run:
 
     def _guard(self) -> None:
         """Run, put the settings back, and only then leave the running state."""
-        original: dict[str, str] = {}
+        original = self.changed
         try:
             end, message = self._work(original)
         except Cancelled:
-            end, message = "cancelled", "Stopped."
+            end, message = "cancelled", self._cancel_text
         except SessionError as exc:
             end, message = "failed", str(exc)
         except Exception as exc:
@@ -257,6 +265,7 @@ class Alignment(_SkyRun):
     def forget(self, why: str) -> None:
         """What was measured no longer counts, for example because the mount has a new zero."""
         if self.running:
+            self._cancel_text = why
             self.cancel()                        # points from before and after must never be mixed
         if not self.running and self.state != "idle":
             self.points, self.model, self.state = [], None, "idle"
@@ -367,14 +376,16 @@ class PhotoSequence(_Run):
         self.shutter: str | None = None
         self.count = self.taken = 0
         self.items: list[dict] = []
+        self._saved_in: Path | None = None
 
     def start(self, shutter: str | None, count: int) -> None:
         self.shutter, self.count, self.taken, self.items = shutter, count, 0, []
+        self._saved_in = None
         self._launch()
 
     def view(self) -> dict:
         return {"state": self.state, "message": self.message, "settings_error": self.settings_error,
-                "count": self.count, "taken": self.taken, "folder": str(self.folder),
+                "count": self.count, "taken": self.taken, "folder": str(self._saved_in or photo_folder(self.folder)),
                 "photos": list(self.items[-50:])}
 
     def _work(self, original):
@@ -389,6 +400,7 @@ class PhotoSequence(_Run):
                 path = save_photo(self.folder, shot.name, shot.jpeg)
             except (SessionError, OSError) as exc:
                 raise SessionError(f"Photo {n} of {self.count} failed: {exc}") from exc
+            self._saved_in = path.parent
             self.items = [*self.items, {"id": self.photos.add(shot.jpeg), "name": path.name}]
             self.taken = n
         return "done", ""

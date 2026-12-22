@@ -6,6 +6,7 @@ import threading
 import time
 from concurrent.futures import Future
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Callable, Mapping
 
@@ -15,15 +16,18 @@ from .place import Place, Site
 from .ports import CameraPort, MountPort, Shot
 from .runs import Alignment, Centring, Fitted, FitModel, Label, Objects, PhotoSequence, Plan, Position, Solve
 from .storage import PhotoStore, SetupFiles, Setups
-from .worker import Cancelled, DeviceWorker, SessionError
+from .worker import Cancelled, DeviceWorker, SessionError, plain
 
 log = logging.getLogger("astro_rig.session")
 
 HOLD_TIMEOUT_S = 0.6        # an arrow counts as released after this long without "held"
 STOP_ANSWER_S = 4.0         # a stop without an answer for this long counts as not confirmed; 1.5 s is usual
 POLL_MOUNT_S = 0.4          # reading both axes takes about 0.16 s through the hand control
+CLOSE_WAIT_S = 45           # the longest exposure is 30 s; then download and put the settings back
+SUN_DOWN_ALT_DEG = -1.0     # the whole disc is below the horizon
 AXES, SPEEDS = ("az", "alt"), ("slow", "medium", "fast")
 GOTO_RUNS = "GoTo running: press STOP to take over."
+NO_WATCHDOG = "The safety watch of this program has ended. Restart the program."
 NOT_LEVEL = "First confirm how the mount stood when it was switched on."
 PIXEL_UM = 3.76             # full-frame sensor with 61 million pixels
 SETTINGS = ("shutter", "iso", "fnumber", "wb", "focus", "size")
@@ -45,6 +49,7 @@ class Parts:
     # Asked before every GoTo.
     sun_check: Callable[[Position, float, float, Fitted | None], str] | None = None
     objects: Objects | None = None
+    sun_alt: Callable[[Site, datetime], float] | None = None     # the Sun's true altitude
     place: Place | None = None     # None: the site saved in the data folder and the PC clock
     align_blocked: str = ""        # a reason to keep alignment and objects off although their parts are there
     setups: SetupFiles | None = None
@@ -89,7 +94,6 @@ class Session:
         self._going = False
         self._gotos = 0            # asked for and not finished
         self._after_goto = False   # until the mount reports idle after the last one
-        self._jumped = ""           # why this connection is over for good; only a new one clears it
         self._level_ok = False      # the user confirmed how the mount stood when it was switched on
         self._mount_view: dict = {}
         self._camera_view: dict = {}
@@ -113,7 +117,12 @@ class Session:
         self.centring = Centring(self, self.photos, parts.solve, parts.label, self.place.clock, parts.objects,
                                  parts.settle_s)
         self.sequence = PhotoSequence(self, self.photos, data_dir / "photos")
-        threading.Thread(target=self._watch_hold, name="hold-watchdog", daemon=True).start()
+        self._watchdog = threading.Thread(target=self._watch_hold, name="hold-watchdog", daemon=True)
+        self._watchdog.start()
+        self.sun = "unknown"        # "up", "down"
+        self._look_at_sun = threading.Event()
+        if parts.sun_alt:
+            threading.Thread(target=self._watch_sun, name="sun", daemon=True).start()
 
     @staticmethod
     def _opener(opener, name):
@@ -125,26 +134,43 @@ class Session:
 
     def connect(self, device: str) -> Future:
         worker = {"mount": self.mount, "camera": self.camera}[device]
-        if worker is self.mount and worker.state == "lost":
+        if worker is self.camera or worker.port is None:
+            return worker.connect()
+
+        def stop_first() -> None:                # never drop a link in motion
             try:
-                self.stop("Connecting again").result(STOP_ANSWER_S)      # never drop a link in motion
+                self.stop("Connecting again").result(STOP_ANSWER_S)
             except TimeoutError:
                 pass                             # stays "not confirmed"; opening tries once more
-        return worker.connect()
+        return worker.connect(stop_first)
 
     def close(self) -> None:
-        """Stop the mount, then let go of both devices. Safe to call twice."""
+        """Stop the mount, let a photo in progress end and put the camera's settings back, then let go.
+
+        Safe to call twice.
+        """
         with self._lock:
             if self._closed:
                 return
             self._closed = True
+        self._look_at_sun.set()
         try:
             if self.stop("The program is closing").result(5) is False:
                 log.error("THE MOUNT DID NOT CONFIRM THE STOP. Switch the mount off now.")
         except TimeoutError:
             log.error("THE MOUNT DID NOT ANSWER THE STOP. Switch the mount off now.")
-        for run in (self.alignment, self.centring, self.sequence):
-            run.join(5)
+        runs = (self.alignment, self.centring, self.sequence)
+        for run in runs:
+            run.join(1)
+        if any(run.busy for run in runs):
+            log.warning("Waiting up to %d s for the photo to end and the camera settings to be put back.", CLOSE_WAIT_S)
+        until = time.monotonic() + CLOSE_WAIT_S
+        for run in runs:
+            run.join(max(0.0, until - time.monotonic()))
+            left = run.settings_error or (run.busy and run.changed and
+                                          f"The camera was not set back to {run.changed}.")
+            if left:
+                log.error("%s", left)
         self.camera.close()
         self.mount.close()
 
@@ -234,8 +260,8 @@ class Session:
                     raise Cancelled("Stopped.")
                 if self.stop_unconfirmed:
                     raise SessionError("The last stop was not confirmed. Press STOP again.")
-                if self._jumped:
-                    raise SessionError(self._jumped)
+                if not self._watchdog.is_alive():
+                    raise SessionError(NO_WATCHDOG)
                 if not self._level_ok:
                     raise SessionError(NOT_LEVEL)
             check(port)
@@ -306,19 +332,35 @@ class Session:
         return None
 
     def _watch_hold(self) -> None:
+        """Ends holds without a heartbeat. Nothing may end this thread, so it survives every error."""
         looked = 0.0
         while not self._closed:
             time.sleep(0.05)
-            port = self.mount.port
-            if self._going and port and time.monotonic() - looked > POLL_MOUNT_S:
-                looked = time.monotonic()        # the owner thread is inside goto(); status() may be read here
-                try:
+            try:
+                with self._lock:
+                    if self._hold and time.monotonic() - self._hold.beat > HOLD_TIMEOUT_S:
+                        self.stop("The page went quiet, so the mount was stopped.")
+                port = self.mount.port
+                if self._going and port and time.monotonic() - looked > POLL_MOUNT_S:
+                    looked = time.monotonic()    # the owner thread is inside goto(); status() may be read here
                     self._read_mount(port)
-                except MountError:
-                    pass                         # goto() reports it
-            with self._lock:
-                if self._hold and time.monotonic() - self._hold.beat > HOLD_TIMEOUT_S:
-                    self.stop("The page went quiet, so the mount was stopped.")
+            except (MountError, SessionError):
+                pass                             # goto() or the next poll reports it
+            except Exception:
+                log.exception("the hold watchdog goes on after")
+
+    def _watch_sun(self) -> None:
+        """On its own thread: the first look loads a lot, and nothing may delay the hold watchdog."""
+        while not self._closed:
+            self._look_at_sun.clear()
+            sun, place = "unknown", self.place
+            if not place.missing():
+                try:
+                    sun = "up" if self.parts.sun_alt(place.site, place.clock()) > SUN_DOWN_ALT_DEG else "down"
+                except Exception:
+                    log.exception("the Sun's height could not be found")
+            self.sun = sun
+            self._look_at_sun.wait(30)
 
     def goto(self, az_deg: float, alt_deg: float, cancel: threading.Event) -> Future:
         def check(port: MountPort) -> None:
@@ -371,11 +413,11 @@ class Session:
                 self._after_goto = False
         if s.stop_unconfirmed and not self.stop_unconfirmed:
             self.mount_unconfirmed()
-        if s.needs_reconnect and not self._jumped:
-            self._jumped = s.note or "The position jumped. Connect again."
-            self.mount.wake()
-        if self._jumped:
-            raise SessionError(self._jumped)     # every poll fails from here on: the mount counts as lost
+        if s.needs_reconnect:
+            self._new_zero()
+            why = plain(SessionError(s.note or "The position jumped. Connect again."), "mount")
+            self.mount.lose(why)
+            raise SessionError(why)
         return self._mount_view
 
     def _new_zero(self) -> None:
@@ -386,12 +428,11 @@ class Session:
 
     def confirm_level(self) -> None:
         """The user says the tube was level when the mount was switched on; motion is allowed from here."""
-        if self.mount.state != "ready" or self._jumped:
+        if self.mount.state != "ready":
             raise SessionError("Connect the mount first.")
         self._level_ok = True
 
     def _mount_opened(self, port: MountPort) -> None:
-        self._jumped = ""
         self._read_mount(port)
         self._new_zero()
         if self.stop_unconfirmed:
@@ -511,9 +552,12 @@ class Session:
         if changed:
             self.centring.cancel()
             self.alignment.forget("The site was changed, so the mount needs a new alignment.")
+            self.sun = "unknown"
+            self._look_at_sun.set()
 
     def confirm_time(self) -> None:
         self.place.time_ok = True
+        self._look_at_sun.set()
 
     def list_objects(self, text: str) -> list[dict]:
         if self.parts.objects is None:
@@ -559,7 +603,9 @@ class Session:
 
     def reasons(self) -> dict[str, str]:
         """Per action: why it cannot be done now, or "" when it can."""
-        mount = "" if self.mount.state == "ready" and not self._jumped else "Connect the mount first."
+        mount = "" if self.mount.state == "ready" else "Connect the mount first."
+        if not mount and not self._watchdog.is_alive():
+            mount = NO_WATCHDOG
         if not mount and self.stop_unconfirmed:
             mount = "The last stop was not confirmed. Press STOP again."
         if not mount and not self._level_ok:
@@ -599,7 +645,7 @@ class Session:
                                "frame": live[0] if live else None, "error": self._live_error}}
             return {"simulated": self.parts.simulated, "stop": stop, "mount": mount, "camera": camera,
                     "alignment": self.alignment.view(), "centring": self.centring.view(),
-                    "place": self.place.view(), "sequence": self.sequence.view(),
+                    "place": self.place.view(), "sun": self.sun, "sequence": self.sequence.view(),
                     "setups": {"names": sorted(self.setups.known, key=str.lower), "problems": self.setups.problems,
                                "current": self.setups.matching(settings) if settings else None},
                     "reasons": self.reasons()}

@@ -200,6 +200,11 @@ const WORDS = {
 };
 const STATES = { waiting: "to do", moving: "moving", settling: "settling", photo: "taking photo",
   solving: "solving", solved: "solved", failed: "not solved", skipped: "skipped" };
+const SUN = {
+  up: "The Sun is up. The arrows do not keep the camera away from it: cap the lens, or stay far from the Sun.",
+  down: "The Sun is down.",
+  unknown: "The arrows do not protect the camera from the Sun. Enter the site and confirm the time to see whether it is up.",
+};
 const DEVICE = { off: "not connected", connecting: "connecting", ready: "ready", lost: "not answering" };
 
 function render() {
@@ -236,6 +241,9 @@ function render() {
   if (why("jog")) release();
   show("jog-why", why("jog") || (hold ? "" : refusal || status.stop.reason));
   for (const b of [...arrows, ...document.querySelectorAll("[name=speed]")]) b.disabled = !!why("jog");
+
+  show("sun", SUN[status.sun]);
+  $("sun").className = status.sun === "up" ? "warning" : "small";
 
   renderSettings(camera, why("settings"));
   renderAlign(status.alignment, why("align"), up);
@@ -302,7 +310,7 @@ function renderAlign(a, why, up) {
       : a.state === "done" ? `Aligned with ${a.points.filter(p => p.state === "solved").length} of ${a.points.length} photos. `
         + `They agree to ${a.error_deg < 0.01 ? "better than 0.01" : a.error_deg.toFixed(2)}° (the full Moon is 0.5° wide).`
       : a.state === "failed" ? `Not aligned: ${a.message}`
-      : a.state === "cancelled" ? "Not aligned: alignment was stopped."
+      : a.state === "cancelled" ? `Not aligned: ${a.message === "Stopped." ? "alignment was stopped." : a.message}`
       : a.message || "Not aligned.",
     a.settings_error].filter(Boolean).join(" "));
   show("align-notes", a.notes.join(" "));

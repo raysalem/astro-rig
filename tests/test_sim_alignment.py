@@ -97,14 +97,14 @@ def test_alignment_and_objects_with_a_perfect_solver(ideal):
     assert true_aim_error("Regulus", s.centring.points[-1], TRUTH) < 0.1
 
     # the mount now points 0.8 and 0.5 degrees off its model: seen in the photo and corrected
-    s.truth[0] = dataclasses.replace(TRUTH, az_zero=TRUTH.az_zero + 0.8, alt_zero=TRUTH.alt_zero - 0.5)
+    s.truth[0] = dataclasses.replace(TRUTH, az_zero_deg=TRUTH.az_zero_deg + 0.8, alt_zero_deg=TRUTH.alt_zero_deg - 0.5)
     view = go(s, "Jupiter", 30)
     assert view["state"] == "done" and view["centred"] and len(view["points"]) == 2
     assert view["points"][0]["off_deg"] > 0.5
     assert true_aim_error("Jupiter", s.centring.points[-1], s.truth[0]) < 0.1
 
     # turned by hand: no correction can be trusted
-    s.truth[0] = dataclasses.replace(TRUTH, az_zero=TRUTH.az_zero + 25)
+    s.truth[0] = dataclasses.replace(TRUTH, az_zero_deg=TRUTH.az_zero_deg + 25)
     view = go(s, "Regulus", 30)
     assert view["state"] == "failed" and "Align again" in view["message"]
 
