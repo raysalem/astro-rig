@@ -13,18 +13,22 @@ from typing import Mapping, Protocol, Sequence
 class MountStatus(Protocol):
     az_deg: float                  # mount angles
     alt_deg: float
+    cable_travel_deg: float        # signed azimuth degrees turned since the connection was made
     moving: bool
     link: str                      # e.g. "COM5, hand control"
     firmware: Mapping[str, str]
     activity: str                  # "idle", "jog", "goto" or "stopping"
     stop_unconfirmed: bool         # True: tell the person to switch the mount off
     note: str                      # why the last move ended, in plain words; "" if as asked
+    needs_reconnect: bool          # True: the position jumped (power cycle); motion is refused until a new
+                                   # connection is made, whatever happens to `note`
 
 
 class MountPort(Protocol):
     """mount.Mount and sim.mount.SimMount. Any thread; one command at a time, stop() goes first.
 
-    A jog or goto refused or ended by a stop raises MountStopped (a MountError)."""
+    A jog or goto refused or ended by stop() or cancel raises MountStopped (a MountError); one ended
+    by a fault, a watchdog or a limit raises a plain MountError with the reason."""
 
     def status(self) -> MountStatus: ...
     def jog(self, axis: str, direction: int, speed: str) -> str:
@@ -35,7 +39,9 @@ class MountPort(Protocol):
         """Extends only the jog that returned `press`; an older press, or none, extends nothing."""
     def goto(self, az_deg: float, alt_deg: float, cancel: Event) -> None:
         """Move both axes and return when settled. Refuses below the altitude floor or above the
-        ceiling and while an arrow move runs, stops on cancel or timeout, raises MountError."""
+        ceiling and while an arrow move runs, stops on cancel or timeout, raises MountError.
+        Azimuth goes the short way (exactly 180: the negative way), unless cable_travel_deg would
+        then pass 270 either side: then it goes the other way round."""
     def stop(self) -> bool:
         """Any thread, any time, goes before everything else. True only if every stop was acknowledged
         and both axes stand still. False: motion is refused until a later stop() returns True."""
