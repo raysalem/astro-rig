@@ -12,6 +12,8 @@ from astro_rig.mount import Endpoint, Mount, MountError, MountStopped, connect, 
 from astro_rig.mount import link as links
 from astro_rig.mount import protocol as aux
 from astro_rig.mount.protocol import Cmd, Dev
+from astro_rig.pointing import choose_points
+from astro_rig.sim.mount import SimMount
 from tests.fake_aux import FakeMount
 from tests.fake_goto import FakeGotoControl
 
@@ -235,8 +237,10 @@ def test_stop_waits_only_for_the_command_in_flight(rig):
 
     def ask():
         while not busy.is_set():
-            with suppress(MountError):
+            try:
                 m._read_position()
+            except MountError:
+                time.sleep(0.005)                          # refused: do not spin and starve the stop
     asking = [in_thread(ask)[0] for _ in range(6)] + [in_thread(hold, m, press, 1.5)[0]]
     time.sleep(0.3)
     t0 = time.monotonic()
@@ -570,7 +574,25 @@ def test_goto_with_a_stuck_line_is_reported(rig, monkeypatch):
     wait_for(lambda: m.stop_unconfirmed)
     gate.set()
     t.join(5)
-    assert "error" in box and not hc.moving()
+    assert type(box["error"]) is MountError and "could not be checked" in str(box["error"]) and not hc.moving()
+
+
+def test_goto_ended_by_a_watchdog_is_a_fault_not_a_stop(rig, monkeypatch):
+    m, hc, _ = rig(goto_deg_s=5.0)
+    t, box = in_thread(m.goto, 90, 40, NEVER)
+    wait_for(hc.moving)
+    monkeypatch.setattr(driver, "GOTO_STALE_S", -1.0)      # the watchdog finds the position too old at once
+    t.join(5)
+    assert type(box["error"]) is MountError and "could not be checked" in str(box["error"])
+    assert not hc.moving() and "could not be checked" in m.status().note
+
+
+def test_jog_ended_by_the_watchdog_while_starting_is_a_fault(rig, monkeypatch):
+    monkeypatch.setattr(driver, "KEEP_ALIVE_S", 0.05)
+    m, hc, _ = rig(reply_delay=0.2)
+    with pytest.raises(MountError, match="holds the button") as e:
+        m.jog("az", 1, "medium")
+    assert e.type is MountError and not hc.moving()
 
 
 def test_serial_write_waits_a_bounded_time(monkeypatch):
@@ -705,7 +727,7 @@ def test_power_cycle_while_idle_refuses_motion(rig):
     hc.place(0, 0)
     assert "switched off" in m.status().note
     for motion in (lambda: m.jog("az", 1, "slow"), lambda: m.goto(20, 20, NEVER)):
-        with pytest.raises(MountError, match="Connect again"):
+        with pytest.raises(MountError, match="cables are not wound"):
             motion()
     assert motions(hc) == [] and m.stop() is True          # stopping still works
     assert "switched off" in m.status().note
@@ -834,3 +856,79 @@ def test_jog_right_after_stop_while_others_waited_for_the_same_stop(rig):
         for t in waiting:
             t.join(5)
         assert hc.moving() and m.stop()
+
+
+# ---- the way a GoTo turns can be told beforehand from status() (the Sun check depends on it) ----
+
+def goto_watched(m, az, alt, end):
+    """GoTo; the cable travel must run from where it is to `end` and never leave that range."""
+    before = m.status().cable_travel_deg
+    seen, (t, box) = [], in_thread(m.goto, az, alt, NEVER)
+    while t.is_alive():
+        seen.append(m.status().cable_travel_deg)
+        time.sleep(0.02)
+    assert "error" not in box
+    low, high = sorted((before, end))
+    assert low - 0.5 <= min(seen) and max(seen) <= high + 0.5
+    s = m.status()
+    assert s.cable_travel_deg == pytest.approx(end, abs=0.1)
+    assert (s.az_deg - az + 180) % 360 - 180 == pytest.approx(0, abs=0.05)
+
+
+@pytest.fixture(params=["hand control", "SimMount"])
+def turning(request, rig):
+    m = SimMount(goto_deg_s=100.0) if request.param == "SimMount" else rig(az=0.0, goto_deg_s=100.0)[0]
+    yield m
+    m.close()
+
+
+def test_goto_turns_the_way_ports_promises(turning):
+    assert turning.status().cable_travel_deg == 0
+    # short, across north, exactly 180 (negative first, here past -180), short, past the limit so round, back
+    for az, end in ((100, 100), (340, -20), (160, -200), (260, -100), (60, 60), (240, 240), (300, -60), (0, 0)):
+        goto_watched(turning, az, 20, end)
+
+
+def test_goto_turns_the_way_the_alignment_planner_expects(turning):
+    goto_watched(turning, 170, 20, 170)
+    goto_watched(turning, 250, 20, 250)                    # near the cable limit: the count matters now
+    s = turning.status()
+    plan = choose_points(0, -30, -5, 80, current_az_deg=s.az_deg, current_alt_deg=s.alt_deg,
+                         current_travel_deg=s.cable_travel_deg)
+    for point in plan:
+        goto_watched(turning, point.mount_az, point.mount_alt, point.travel_deg)
+
+
+@pytest.mark.parametrize("make", ["hand control", "SimMount"])
+def test_needs_reconnect_stays_until_a_new_mount(rig, make):
+    if make == "SimMount":
+        m = SimMount(az_deg=50, alt_deg=20)
+        port = m.port
+
+        def power_cycle():
+            for axis in port.axes.values():
+                axis.deg = 0.0
+    else:
+        m, hc, _ = rig(goto_deg_s=5.0)
+
+        def power_cycle():
+            hc.place(0, 0)
+    assert m.status().needs_reconnect is False
+    power_cycle()
+    assert m.status().needs_reconnect is True
+    assert m.stop() is True
+    assert m.status().needs_reconnect is True
+    m._note = "a later note"
+    assert m.status().needs_reconnect is True
+    with pytest.raises(MountError, match="connect again"):
+        m.jog("az", 1, "slow")
+    assert m.stop() is True and m.status().needs_reconnect is True
+    m.close()
+    if make == "SimMount":
+        new = SimMount()
+        assert new.status().needs_reconnect is False
+        new.close()
+    else:
+        new = Mount(m._endpoint)
+        assert new.status().needs_reconnect is False
+        new.close()
