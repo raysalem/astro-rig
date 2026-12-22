@@ -21,7 +21,8 @@ let stopFailed = null;             // a STOP request nobody confirmed: the count
 let pinned = null;                 // photo the user chose to look at
 let refusal = "";                  // why the last arrow press did nothing
 
-const online = () => socket?.readyState === WebSocket.OPEN && performance.now() - lastMessage < SILENT_MS;
+// False until the first status: before it nothing is known, so nothing may be done except STOP.
+const online = () => status !== null && socket?.readyState === WebSocket.OPEN && performance.now() - lastMessage < SILENT_MS;
 const send = message => { if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message)); };
 
 async function post(path, body, signal) {
@@ -46,7 +47,7 @@ async function post(path, body, signal) {
 function connect() {
   takenOver = false;
   socket = new WebSocket(`ws://${location.host}/ws`, ["astro-rig", `token.${TOKEN}`]);
-  socket.onopen = () => { lastMessage = performance.now(); sendLive(); listObjects(); };
+  socket.onopen = () => { lastMessage = performance.now(); sendLive(); };
   socket.onmessage = event => {
     lastMessage = performance.now();
     const message = JSON.parse(event.data);
@@ -58,6 +59,7 @@ function connect() {
       if (status?.centring.state === "running" && message.centring.state !== "running")
         pinned = message.centring.points.findLast(p => p.photo != null)?.photo ?? null;
       if (status?.alignment.state !== message.alignment.state) setTimeout(listObjects);   // what is in reach may change
+      if (!status) setTimeout(listObjects);
       status = message;
       endLostHold();
       render();
@@ -396,7 +398,7 @@ function renderObject(c, why, up) {
       : c.state === "done" ? `${c.name} is ${off} from the middle of the photo (the full Moon is 0.5° wide). `
         + (c.centred ? "" : "That is as close as three tries came. Press Go there to try again.")
       : c.state === "failed" ? `Did not reach ${c.name}: ${c.message}`
-      : c.state === "cancelled" ? `Stopped on the way to ${c.name}.` : "",
+      : c.state === "cancelled" ? `Stopped on the way to ${c.name}.${c.message === "Stopped." ? "" : ` ${c.message}`}` : "",
     c.settings_error, ...c.notes].filter(Boolean).join(" "));
   shots($("tries"), c.points.map(p => ({ id: p.photo, src: p.labelled ?? p.photo,
     text: p.off_deg == null ? `${p.n} ${STATES[p.state]}` : `${p.n}: ${p.off_deg.toFixed(2)}° off` })));
@@ -540,7 +542,7 @@ const connectDevice = device => post("/api/connect", { device }).catch(e => { lo
 $("mount-connect").onclick = () => connectDevice("mount");
 $("level-ok").onclick = () => post("/api/mount/confirm-level").catch(e => { refusal = e.message; render(); });
 $("camera-connect").onclick = () => connectDevice("camera");
-$("connect-all").onclick = () => { for (const d of ["mount", "camera"]) if (status[d].state !== "ready") connectDevice(d); };
+$("connect-all").onclick = () => { if (online()) for (const d of ["mount", "camera"]) if (status[d].state !== "ready") connectDevice(d); };
 $("back-live").onclick = () => { pinned = null; render(); };
 $("take-over").onclick = connect;
 
@@ -556,6 +558,7 @@ $("align-skip").onclick = () => align("skip");
 $("align-stop").onclick = () => align("cancel");
 
 $("site-change").onclick = () => {
+  if (!online()) return;
   const { site } = status.place;
   if (site) { $("site-lat").value = site.lat_deg; $("site-lon").value = site.lon_deg; $("site-height").value = site.height_m; }
   toggle("site-form", true);
@@ -587,6 +590,7 @@ $("object-go").onclick = async () => {
 };
 $("object-stop").onclick = stop;
 $("object-photos").onclick = () => {
+  if (!online()) return;
   openTab("photos");
   const longest = status.camera.lens?.sharp_s;
   const fits = [...$("photo-shutter").options].map(o => o.value).filter(v => /^[\d./]+$/.test(v) && seconds(v) <= longest);
@@ -610,6 +614,7 @@ $("photo-stop").onclick = async () => {
 };
 
 async function change(select, path, body) {
+  if (!online()) return;
   saving = select;
   localError = "";
   render();

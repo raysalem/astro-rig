@@ -423,8 +423,8 @@ class Session:
     def _new_zero(self) -> None:
         """The mount may have been switched off and on: its angles and limits count from there."""
         self._level_ok = False
-        self.centring.cancel()
-        self.alignment.forget("The connection to the mount was new or lost, so it needs a new alignment.")
+        for run in (self.centring, self.alignment):
+            run.forget("The connection to the mount was new or lost, so it needs a new alignment.")
 
     def confirm_level(self) -> None:
         """The user says the tube was level when the mount was switched on; motion is allowed from here."""
@@ -550,8 +550,8 @@ class Session:
         changed = site != self.place.site
         self.place.change(site)                  # writes a file, so not under the lock that STOP needs
         if changed:
-            self.centring.cancel()
-            self.alignment.forget("The site was changed, so the mount needs a new alignment.")
+            for run in (self.centring, self.alignment):
+                run.forget("The site was changed, so the mount needs a new alignment.")
             self.sun = "unknown"
             self._look_at_sun.set()
 
@@ -573,8 +573,11 @@ class Session:
         self.parts.objects.aim(name, fitted, here, None)                  # says at once what is out of reach
         with self._lock:
             self._refuse("object")
+            fitted = self.alignment.model
+            if fitted is None:                   # forgotten just now
+                raise SessionError("Align first.")
             self._stop_reason = ""
-            self.centring.start(name, self.alignment.model)
+            self.centring.start(name, fitted)
 
     # -- runs -------------------------------------------------------------------------------------
 
