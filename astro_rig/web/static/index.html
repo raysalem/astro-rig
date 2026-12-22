@@ -44,7 +44,7 @@
         <img id="view" alt="" hidden>
         <div id="view-empty" class="empty">
           <p id="view-empty-text">Loading</p>
-          <button id="connect-all" class="primary" hidden>Connect devices</button>
+          <button id="connect-all" class="primary" hidden disabled>Connect devices</button>
         </div>
       </div>
       <figcaption><span id="view-caption"></span><button id="back-live" hidden>Show live</button></figcaption>
@@ -55,16 +55,16 @@
       <ol id="points" class="shots"></ol>
       <p class="why" id="align-notes"></p>
       <div class="actions">
-        <button id="align-start">Start alignment</button>
-        <button id="align-retry" class="primary" hidden>Retry point</button>
-        <button id="align-skip" hidden>Skip point</button>
-        <button id="align-stop" hidden>Stop alignment</button>
+        <button id="align-start" disabled>Start alignment</button>
+        <button id="align-retry" class="primary" hidden disabled>Retry point</button>
+        <button id="align-skip" hidden disabled>Skip point</button>
+        <button id="align-stop" hidden disabled>Stop alignment</button>
         <span class="why" id="align-why"></span>
       </div>
       <p class="why">If you turn the mount by hand, align again: it cannot feel that.</p>
       <div class="actions">
         <span id="site-text"></span>
-        <button id="site-change">Change site</button>
+        <button id="site-change" disabled>Change site</button>
       </div>
       <form id="site-form" class="actions" hidden>
         <label>Latitude (north +) <input id="site-lat" type="number" min="-90" max="90" step="any" required></label>
@@ -75,7 +75,7 @@
       </form>
       <div class="actions">
         <span id="time-text"></span>
-        <button id="time-ok">The time is right</button>
+        <button id="time-ok" disabled>The time is right</button>
       </div>
       <p class="problem" id="site-error" hidden></p>
     </div>
@@ -85,9 +85,9 @@
       <p class="why" id="object-title"></p>
       <ol id="objects" class="objects"></ol>
       <div class="actions">
-        <button id="object-go">Go there</button>
+        <button id="object-go" disabled>Go there</button>
         <button id="object-stop" hidden>Stop</button>
-        <button id="object-photos" hidden>Take photos</button>
+        <button id="object-photos" hidden disabled>Take photos</button>
         <span class="why" id="object-why"></span>
       </div>
       <p id="object-text"></p>
@@ -97,10 +97,10 @@
 
     <div class="pane" role="tabpanel" id="panel-photos" aria-labelledby="tab-photos" hidden>
       <div class="actions">
-        <label>Exposure <select id="photo-shutter"></select></label>
-        <label>Photos <input id="photo-count" type="number" min="1" max="999" value="1"></label>
-        <button id="photo-start">Take photos</button>
-        <button id="photo-stop" hidden>Stop photos</button>
+        <label>Exposure <select id="photo-shutter" disabled></select></label>
+        <label>Photos <input id="photo-count" type="number" min="1" max="999" value="1" disabled></label>
+        <button id="photo-start" disabled>Take photos</button>
+        <button id="photo-stop" hidden disabled>Stop photos</button>
         <span class="why" id="photo-why"></span>
       </div>
       <p id="photo-text"></p>
@@ -114,31 +114,31 @@
       <h2 id="mount-title">Mount</h2>
       <div id="mount-off" class="off" hidden>
         <p id="mount-check"></p>
-        <button id="mount-connect">Connect mount</button>
+        <button id="mount-connect" disabled>Connect mount</button>
       </div>
       <p class="problem" id="mount-error" hidden></p>
       <div id="mount-level" class="off" hidden>
         <p><strong>Tube level when the mount was switched on?</strong> The mount counts from there and cannot feel being turned by hand. If not: level it, switch it off and on, reconnect.</p>
-        <button id="level-ok">Yes, it was level</button>
+        <button id="level-ok" disabled>Yes, it was level</button>
       </div>
       <dl class="angles">
         <div><dt>Az</dt><dd id="az">-</dd></div>
         <div><dt>Alt</dt><dd id="alt">-</dd></div>
       </dl>
       <div id="pad" class="pad" tabindex="0" role="group" aria-label="Move the mount: hold an arrow key">
-        <button tabindex="-1" data-arrow="ArrowUp" class="up" aria-label="Up" title="Up"><svg viewBox="0 0 16 16"><path d="M3 10l5-5 5 5"/></svg></button>
-        <button tabindex="-1" data-arrow="ArrowLeft" class="left" aria-label="Left" title="Left"><svg viewBox="0 0 16 16"><path d="M10 3L5 8l5 5"/></svg></button>
-        <button tabindex="-1" data-arrow="ArrowRight" class="right" aria-label="Right" title="Right"><svg viewBox="0 0 16 16"><path d="M6 3l5 5-5 5"/></svg></button>
-        <button tabindex="-1" data-arrow="ArrowDown" class="down" aria-label="Down" title="Down"><svg viewBox="0 0 16 16"><path d="M3 6l5 5 5-5"/></svg></button>
+        <button tabindex="-1" data-arrow="ArrowUp" class="up" aria-label="Up" title="Up" disabled><svg viewBox="0 0 16 16"><path d="M3 10l5-5 5 5"/></svg></button>
+        <button tabindex="-1" data-arrow="ArrowLeft" class="left" aria-label="Left" title="Left" disabled><svg viewBox="0 0 16 16"><path d="M10 3L5 8l5 5"/></svg></button>
+        <button tabindex="-1" data-arrow="ArrowRight" class="right" aria-label="Right" title="Right" disabled><svg viewBox="0 0 16 16"><path d="M6 3l5 5-5 5"/></svg></button>
+        <button tabindex="-1" data-arrow="ArrowDown" class="down" aria-label="Down" title="Down" disabled><svg viewBox="0 0 16 16"><path d="M3 6l5 5 5-5"/></svg></button>
       </div>
       <p class="why" id="jog-why"></p>
       <p id="sun"></p>
       <p class="small">If it keeps moving after you let go, switch the mount off.</p>
       <fieldset class="speed">
         <legend>Speed</legend>
-        <label><input type="radio" name="speed" value="slow" checked> Slow</label>
-        <label><input type="radio" name="speed" value="medium"> Medium</label>
-        <label><input type="radio" name="speed" value="fast"> Fast</label>
+        <label><input type="radio" name="speed" value="slow" checked disabled> Slow</label>
+        <label><input type="radio" name="speed" value="medium" disabled> Medium</label>
+        <label><input type="radio" name="speed" value="fast" disabled> Fast</label>
       </fieldset>
     </section>
 
@@ -146,21 +146,21 @@
       <h2 id="camera-title">Camera</h2>
       <div id="camera-off" class="off" hidden>
         <p id="camera-check"></p>
-        <button id="camera-connect">Connect camera</button>
+        <button id="camera-connect" disabled>Connect camera</button>
       </div>
       <p class="problem" id="camera-error" hidden></p>
       <div id="settings" class="settings">
-        <label>Setup <select id="setup"></select></label>
-        <label>Shutter <select data-key="shutter"></select></label>
-        <label>ISO <select data-key="iso"></select></label>
-        <label>F-stop <select data-key="fnumber"></select></label>
-        <label>White balance <select data-key="wb"></select></label>
-        <label>Focus <select data-key="focus"></select></label>
-        <label>Image size <select data-key="size"></select></label>
+        <label>Setup <select id="setup" disabled></select></label>
+        <label>Shutter <select data-key="shutter" disabled></select></label>
+        <label>ISO <select data-key="iso" disabled></select></label>
+        <label>F-stop <select data-key="fnumber" disabled></select></label>
+        <label>White balance <select data-key="wb" disabled></select></label>
+        <label>Focus <select data-key="focus" disabled></select></label>
+        <label>Image size <select data-key="size" disabled></select></label>
       </div>
       <p class="why" id="settings-why"></p>
       <p id="lens"></p>
-      <button id="setup-save">Save setup</button>
+      <button id="setup-save" hidden>Save setup</button>
       <form id="setup-form" hidden>
         <label>Setup name <input id="setup-name" maxlength="40" autocomplete="off"></label>
         <button type="submit" id="setup-ok">Save</button>

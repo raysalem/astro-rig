@@ -3,7 +3,7 @@ import time
 from pathlib import Path
 
 import pytest
-from fake_ports import FakeMount, make_session, solved, wait_until
+from fake_ports import FakeCamera, FakeMount, make_session, solved, wait_until
 
 from astro_rig.session.place import Place, Site
 from astro_rig.session.session import HOLD_TIMEOUT_S, sharp_stars_s
@@ -741,3 +741,56 @@ def test_simulated_runs_have_their_own_folder_and_say_so(monkeypatch, capsys):
     monkeypatch.setattr(web, "serve", lambda *a: 0)
     assert cli.main(["serve", "--sim"]) == cli.main(["serve"]) == 0
     assert seen[True].name == "astro-rig-simulated" and seen[False].name == "astro-rig"
+
+
+# ---- the mount is lost while a finished run is only putting the camera size back
+
+class SlowRestore(FakeCamera):
+    def __init__(self):
+        super().__init__()
+        self.restoring, self.go_on = threading.Event(), threading.Event()
+        self.go_on.set()
+
+    def apply(self, changes):
+        if changes.get("size") == "L":
+            self.restoring.set()
+            self.go_on.wait(5)
+        return super().apply(changes)
+
+
+def lose_and_recover(s):
+    good, s.fm.status = s.fm.status, lambda: (_ for _ in ()).throw(OSError("gone"))
+    s.mount.wake()
+    wait_until(lambda: s.mount.state == "lost")
+    s.fm.status = good
+    s.mount.wake()
+    wait_until(lambda: s.mount.state == "ready")
+
+
+def test_loss_during_the_restore_after_an_alignment_drops_the_model(make):
+    camera = SlowRestore()
+    camera.go_on.clear()
+    s = aligner(make, camera=camera, objects=FakeObjects())
+    s.start_alignment()
+    assert camera.restoring.wait(3) and s.alignment.model is not None
+    lose_and_recover(s)
+    camera.go_on.set()
+    wait_until(lambda: not s.alignment.busy)
+    s.confirm_level()
+    assert s.alignment.model is None and s.alignment.state == "cancelled" and "new alignment" in s.alignment.message
+    assert s.reasons()["object"] == "Align first." and camera.now["size"] == "L"
+
+
+def test_loss_during_the_restore_after_centring_drops_the_result(make):
+    camera = SlowRestore()
+    s = pointed(make, 0.05, camera=camera)
+    camera.restoring.clear()
+    camera.go_on.clear()
+    s.start_centring("M1")
+    assert camera.restoring.wait(3) and s.centring.points
+    lose_and_recover(s)
+    camera.go_on.set()
+    wait_until(lambda: not s.centring.busy)
+    view = s.snapshot()["centring"]
+    assert view["state"] == "cancelled" and view["off_deg"] is None and "new alignment" in view["message"]
+    assert s.alignment.model is None

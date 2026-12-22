@@ -87,7 +87,8 @@ class _Run:
         self.message = ""
         self.settings_error = ""
         self.changed: dict[str, str] = {}        # the user's camera settings that must be put back
-        self._cancel_text = ""
+        self._forgotten = ""                     # why this run no longer counts, however it ends
+        self._end = threading.Lock()             # a run ends or is forgotten, never both at once
         self.cancel_event = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -100,17 +101,36 @@ class _Run:
         return self._thread is not None and self._thread.is_alive()
 
     def _launch(self) -> None:
-        self._cancel_text = "Stopped."
         self.changed = {}
         self.cancel_event = threading.Event()
-        self.message = self.settings_error = ""
-        self.state = "running"
+        with self._end:
+            self.message = self.settings_error = self._forgotten = ""
+            self.state = "running"
         self._thread = threading.Thread(target=self._guard, name=type(self).__name__, daemon=True)
         self._thread.start()
 
     def cancel(self) -> None:
         if self.running:
             self.cancel_event.set()
+
+    def forget(self, why: str) -> None:
+        """What was measured no longer counts, for example because the mount has a new zero.
+
+        A running one is cancelled. It may be past the last look at the cancel event and only be putting
+        camera settings back, so its end looks at `_forgotten` too.
+        """
+        with self._end:
+            running = self.running
+            if running:
+                self._forgotten = why
+            elif self.state != "idle":
+                self._drop()
+                self.message, self.state = why, "idle"
+        if running:
+            self.cancel()
+
+    def _drop(self) -> None:
+        """Throw the results away."""
 
     def join(self, timeout: float) -> None:
         if self._thread:
@@ -122,7 +142,7 @@ class _Run:
         try:
             end, message = self._work(original)
         except Cancelled:
-            end, message = "cancelled", self._cancel_text
+            end, message = "cancelled", "Stopped."
         except SessionError as exc:
             end, message = "failed", str(exc)
         except Exception as exc:
@@ -134,7 +154,11 @@ class _Run:
             except Exception as exc:
                 values = ", ".join(f"{k} {v}" for k, v in original.items())
                 self.settings_error = f"The camera could not be set back to {values}: {exc or 'no answer'}"
-        self.message, self.state = message, end
+        with self._end:
+            if self._forgotten:
+                self._drop()
+                end, message = "cancelled", self._forgotten
+            self.message, self.state = message, end
 
     def _change(self, original: dict[str, str], key: str, value: str, must: bool) -> None:
         """Set one camera setting and note the user's value first, so an error still puts it back.
@@ -179,6 +203,9 @@ class _SkyRun(_Run):
         self._labelling = threading.Lock()       # one at a time: it is heavy work next to a moving mount
         self.label_problem = ""
         self.points: list[_Point] = []
+
+    def _drop(self) -> None:
+        self.points = []
 
     def _observe(self, p: _Point) -> SolvedPoint:
         """Go, settle, photo, solve. Raises SessionError; the point then says what went wrong."""
@@ -262,14 +289,9 @@ class Alignment(_SkyRun):
         self.points, self.model, self._choice, self.label_problem = [], None, None, ""
         self._launch()
 
-    def forget(self, why: str) -> None:
-        """What was measured no longer counts, for example because the mount has a new zero."""
-        if self.running:
-            self._cancel_text = why
-            self.cancel()                        # points from before and after must never be mixed
-        if not self.running and self.state != "idle":
-            self.points, self.model, self.state = [], None, "idle"
-            self.message = why
+    def _drop(self) -> None:
+        super()._drop()
+        self.model = None
 
     def answer(self, choice: str) -> None:
         with self._cond:

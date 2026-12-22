@@ -33,7 +33,7 @@ def page(tmp_path_factory):
         wait_until(lambda: server.started, 10)
         browser = Page(find_browser(), tmp / "profile", f"http://127.0.0.1:{port}/")
         browser.session = session
-        wait_until(lambda: browser.js(f"document.querySelector('{UP}')?.disabled") is False, 15)
+        wait_until(lambda: "ready" in (browser.js("document.querySelector('#mount-line')?.textContent") or ""), 15)
         yield browser
         assert not browser.errors, [e.get("exception", e).get("description") for e in browser.errors]
     finally:
@@ -114,3 +114,30 @@ def test_site_form_and_time_lead_to_the_sun_warning(page):
     page.js("document.querySelector('#time-ok').click()")
     wait_until(lambda: text("sun").startswith("The Sun is up"))
     assert page.js("document.querySelector('#sun').className") == "warning"
+
+
+def test_nothing_can_be_done_or_breaks_before_the_first_status(page):
+    """Last in this file: it loads the page again, with every message held back for 3 s."""
+    page.command("Page.enable")
+    page.command("Page.addScriptToEvaluateOnNewDocument", source="""
+        const plain = Object.getOwnPropertyDescriptor(WebSocket.prototype, 'onmessage'), start = performance.now();
+        Object.defineProperty(WebSocket.prototype, 'onmessage', { set(f) { plain.set.call(this,
+            e => setTimeout(() => f(e), Math.max(0, 3000 - (performance.now() - start)))); } });""")
+    jogs = page.session.fm.count("jog")
+    page.command("Page.reload")
+    wait_until(lambda: page.js("document.readyState === 'complete' && typeof socket !== 'undefined'"
+                               " && socket?.readyState === 1"), 10)
+    free = page.js("""[...document.querySelectorAll('button, select, input')].filter(e => !e.disabled && e.offsetParent)
+        .map(e => e.id)""")
+    assert set(free) == {"night", "stop", "tab-align", "tab-object", "tab-photos"}
+    page.js("document.querySelector('#pad').focus()")
+    page.key("ArrowUp", 38)
+    page.key("ArrowUp", 38, "keyUp")
+    # even a click that gets past `disabled` does nothing; "Use here" only opens a new connection
+    page.js("""for (const b of document.querySelectorAll('button:not(#take-over)')) { b.disabled = false;
+        b.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1 })); b.click(); }""")
+    assert "loading" in page.js("document.querySelector('#mount-line').textContent")      # still before the status
+    assert [e["exception"]["description"] for e in page.errors if "setPointerCapture" not in str(e)] == []
+    page.errors.clear()
+    wait_until(lambda: "ready" in page.js("document.querySelector('#mount-line').textContent"), 10)
+    assert page.session.fm.count("jog") == jogs
