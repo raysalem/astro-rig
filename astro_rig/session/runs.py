@@ -1,0 +1,291 @@
+"""Alignment run and photo sequence. Both work through the few calls of `Rig`, never with a device."""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from concurrent.futures import Future
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Mapping, Protocol, Sequence
+
+from .ports import Shot, Solved
+from .storage import PhotoStore, save_photo
+from .worker import Cancelled, SessionError
+
+log = logging.getLogger("astro_rig.session")
+
+MIN_SOLVED = 3
+ALIGN_SIZE = "S"          # 4752x3168 solves as well as 61 MP and downloads in 0.2 s
+
+
+class Rig(Protocol):
+    def goto(self, az_deg: float, alt_deg: float, cancel: threading.Event) -> Future: ...
+    def position(self) -> Future: ...                      # (az_deg, alt_deg), mount angles
+    def shoot(self) -> Future: ...                         # Shot
+    def read_settings(self) -> Future: ...
+    def apply_settings(self, changes: Mapping[str, str]) -> Future: ...
+
+
+@dataclass(frozen=True)
+class SolvedPoint:
+    """What the pointing model is fitted from."""
+    az_deg: float             # mount angles, read after the mount settled
+    alt_deg: float
+    unix_time: float          # PC clock when the shutter opened
+    shot: Shot
+    solved: Solved
+
+
+class Fitted(Protocol):
+    error_deg: float
+
+
+Solve = Callable[[bytes, Shot], Solved]
+FitModel = Callable[[Sequence[SolvedPoint]], Fitted]
+
+
+def wait_for(fut: Future, cancel: threading.Event) -> Any:
+    """The future's result, or Cancelled as soon as cancel is set. Work already running is left to end."""
+    while True:
+        try:
+            return fut.result(0.05)
+        except TimeoutError:
+            if fut.done():
+                return fut.result()         # it ended just now, or failed with a TimeoutError of its own
+            if cancel.is_set():
+                fut.cancel()
+                raise Cancelled("Stopped.") from None
+
+
+class _Run:
+    """A background job with one cancel event; put_back() returns camera settings it changed."""
+
+    def __init__(self, rig: Rig, photos: PhotoStore):
+        self.rig, self.photos = rig, photos
+        self.state = "idle"       # idle, running, waiting (for the user), done, cancelled, failed
+        self.message = ""
+        self.settings_error = ""
+        self.cancel_event = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    @property
+    def running(self) -> bool:
+        return self.state in ("running", "waiting")
+
+    def _launch(self) -> None:
+        self.cancel_event = threading.Event()
+        self.message = self.settings_error = ""
+        self.state = "running"
+        self._thread = threading.Thread(target=self._guard, name=type(self).__name__, daemon=True)
+        self._thread.start()
+
+    def cancel(self) -> None:
+        if self.running:
+            self.cancel_event.set()
+
+    def join(self, timeout: float) -> None:
+        if self._thread:
+            self._thread.join(timeout)
+
+    def _guard(self) -> None:
+        """Run, put the settings back, and only then leave the running state."""
+        original: dict[str, str] = {}
+        try:
+            end, message = self._work(original)
+        except Cancelled:
+            end, message = "cancelled", "Stopped."
+        except SessionError as exc:
+            end, message = "failed", str(exc)
+        except Exception as exc:
+            log.exception("%s failed", type(self).__name__)
+            end, message = "failed", f"Unexpected problem: {exc or type(exc).__name__}"
+        if original:
+            try:
+                self.rig.apply_settings(original).result(120)
+            except Exception as exc:
+                values = ", ".join(f"{k} {v}" for k, v in original.items())
+                self.settings_error = f"The camera could not be set back to {values}: {exc or 'no answer'}"
+        self.message, self.state = message, end
+
+    def _change(self, original: dict[str, str], key: str, value: str, must: bool) -> None:
+        """Set one camera setting and note the user's value first, so an error still puts it back.
+
+        A value the camera cannot put into text cannot be put back: it is only overwritten when it must.
+        """
+        now = wait_for(self.rig.read_settings(), self.cancel_event).get(key)
+        if now != value and (now is not None or must):
+            if now is not None:
+                original[key] = now
+            wait_for(self.rig.apply_settings({key: value}), self.cancel_event)
+
+    def _work(self, original: dict[str, str]) -> tuple[str, str]:
+        raise NotImplementedError
+
+
+@dataclass
+class _Point:
+    n: int
+    az_deg: float
+    alt_deg: float
+    state: str = "waiting"    # waiting, moving, settling, photo, solving, solved, failed, skipped
+    reason: str = ""
+    photo: int | None = None
+    result: SolvedPoint | None = field(default=None, repr=False)
+
+    def view(self) -> dict:
+        return {"n": self.n, "az_deg": self.az_deg, "alt_deg": self.alt_deg,
+                "state": self.state, "reason": self.reason, "photo": self.photo}
+
+
+class Alignment(_Run):
+    def __init__(self, rig: Rig, photos: PhotoStore, solve: Solve | None, fit_model: FitModel | None,
+                 targets: Sequence[tuple[float, float]], settle_s: float):
+        super().__init__(rig, photos)
+        self._solve, self._fit, self._targets, self._settle_s = solve, fit_model, targets, settle_s
+        self._choice: str | None = None
+        self._cond = threading.Condition()
+        self.points = self._fresh()
+        self.model: Fitted | None = None
+
+    def _fresh(self) -> list[_Point]:
+        return [_Point(i, az, alt) for i, (az, alt) in enumerate(self._targets, 1)]
+
+    def missing(self) -> str:
+        """Why alignment cannot work in this build, or ""."""
+        if self._solve is None:
+            return "Star solving is not in this build yet."
+        if self._fit is None:
+            return "The pointing model is not in this build yet."
+        return ""
+
+    def start(self) -> None:
+        self.points, self.model, self._choice = self._fresh(), None, None
+        self._launch()
+
+    def forget(self) -> None:
+        """The mount's angles may count from a new zero."""
+        if not self.running and self.state != "idle":
+            self.points, self.model, self.state = self._fresh(), None, "idle"
+            self.message = "The connection to the mount was new or lost, so it needs a new alignment."
+
+    def answer(self, choice: str) -> None:
+        with self._cond:
+            if self.state != "waiting":
+                raise SessionError("No point is waiting for an answer.")
+            self._choice, self.state = choice, "running"
+            self._cond.notify_all()
+
+    def cancel(self) -> None:
+        super().cancel()
+        with self._cond:
+            self._cond.notify_all()
+
+    def view(self) -> dict:
+        return {"state": self.state, "message": self.message, "settings_error": self.settings_error,
+                "points": [p.view() for p in list(self.points)],
+                "error_deg": self.model.error_deg if self.model else None}
+
+    def _work(self, original):
+        self._change(original, "size", ALIGN_SIZE, must=False)
+        for point in self.points:
+            while not self._try(point):
+                if self._ask() == "skip":
+                    point.state = "skipped"
+                    break
+        good = [p.result for p in self.points if p.result]
+        if len(good) < MIN_SOLVED:
+            return "failed", f"{len(good)} of {len(self.points)} points solved; {MIN_SOLVED} are needed."
+        self.model = self._fit(good)
+        return "done", ""
+
+    def _ask(self) -> str:
+        with self._cond:
+            self._choice = None
+            if not self.cancel_event.is_set():
+                self.state = "waiting"
+            self._cond.wait_for(lambda: self._choice or self.cancel_event.is_set())
+            self.state = "running"
+            if self.cancel_event.is_set():
+                raise Cancelled("Stopped.")
+            return self._choice
+
+    def _try(self, p: _Point) -> bool:
+        cancel = self.cancel_event
+        p.reason, p.photo, p.result = "", None, None
+        try:
+            p.state = "moving"
+            wait_for(self.rig.goto(p.az_deg, p.alt_deg, cancel), cancel)
+            p.state = "settling"
+            if cancel.wait(self._settle_s):
+                raise Cancelled("Stopped.")
+            az, alt = wait_for(self.rig.position(), cancel)
+            p.state = "photo"
+            when = time.time()
+            shot = wait_for(self.rig.shoot(), cancel)
+            p.photo = self.photos.add(shot.jpeg)
+            p.state = "solving"
+            solved = wait_for(self._solve_aside(shot), cancel)
+            if not solved.ok:
+                raise SessionError(solved.reason or "The photo could not be solved.")
+        except Cancelled:
+            p.state, p.reason = "failed", "Stopped."
+            raise
+        except Exception as exc:
+            if not isinstance(exc, SessionError):
+                log.exception("alignment point %d", p.n)
+            p.state, p.reason = "failed", str(exc) or type(exc).__name__
+            return False
+        p.result = SolvedPoint(az, alt, when, shot, solved)
+        p.state = "solved"
+        return True
+
+    def _solve_aside(self, shot: Shot) -> Future:
+        """Solve on its own thread, so a slow solver never delays a cancel."""
+        fut: Future = Future()
+
+        def work():
+            if not fut.set_running_or_notify_cancel():
+                return
+            try:
+                fut.set_result(self._solve(shot.jpeg, shot))
+            except Exception as exc:
+                fut.set_exception(exc)
+        threading.Thread(target=work, name="solve", daemon=True).start()
+        return fut
+
+
+class PhotoSequence(_Run):
+    """N photos with one exposure, each saved on this machine as it arrives."""
+
+    def __init__(self, rig: Rig, photos: PhotoStore, folder: Path):
+        super().__init__(rig, photos)
+        self.folder = folder
+        self.shutter: str | None = None
+        self.count = self.taken = 0
+        self.items: list[dict] = []
+
+    def start(self, shutter: str | None, count: int) -> None:
+        self.shutter, self.count, self.taken, self.items = shutter, count, 0, []
+        self._launch()
+
+    def view(self) -> dict:
+        return {"state": self.state, "message": self.message, "settings_error": self.settings_error,
+                "count": self.count, "taken": self.taken, "folder": str(self.folder),
+                "photos": list(self.items[-50:])}
+
+    def _work(self, original):
+        if self.shutter:
+            self._change(original, "shutter", self.shutter, must=True)
+        for n in range(1, self.count + 1):
+            if self.cancel_event.is_set():
+                raise Cancelled("Stopped.")
+            try:
+                # Not cut short by cancel: a photo already being taken is still saved.
+                shot = self.rig.shoot().result()
+                path = save_photo(self.folder, shot.name, shot.jpeg)
+            except (SessionError, OSError) as exc:
+                raise SessionError(f"Photo {n} of {self.count} failed: {exc}") from exc
+            self.items = [*self.items, {"id": self.photos.add(shot.jpeg), "name": path.name}]
+            self.taken = n
+        return "done", ""

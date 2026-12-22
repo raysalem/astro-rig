@@ -1,0 +1,539 @@
+"""The session: owns both devices, stops the mount, and says what is possible right now."""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from concurrent.futures import Future
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Mapping, Sequence
+
+from astro_rig.mount import MountError, MountStopped
+
+from .ports import CameraPort, MountPort, Shot
+from .runs import Alignment, FitModel, PhotoSequence, Solve
+from .storage import PhotoStore, SetupFiles, Setups
+from .worker import Cancelled, DeviceWorker, SessionError
+
+log = logging.getLogger("astro_rig.session")
+
+HOLD_TIMEOUT_S = 0.6        # an arrow counts as released after this long without "held"
+STOP_ANSWER_S = 4.0         # a stop without an answer for this long counts as not confirmed; 1.5 s is usual
+POLL_MOUNT_S = 0.4          # reading both axes takes about 0.16 s through the hand control
+AXES, SPEEDS = ("az", "alt"), ("slow", "medium", "fast")
+GOTO_RUNS = "GoTo running: press STOP to take over."
+NOT_LEVEL = "First confirm how the mount stood when it was switched on."
+SETTINGS = ("shutter", "iso", "fnumber", "wb", "focus", "size")
+# Mount angles: four directions at 35 degrees, then one higher up. In this order the mount turns once
+# and stays well inside its cable limit of 270 degrees each way.
+ALIGN_TARGETS = ((270.0, 35.0), (0.0, 35.0), (90.0, 35.0), (180.0, 35.0), (180.0, 60.0))
+
+
+@dataclass(frozen=True)
+class Parts:
+    """The real or simulated parts. None = not in this build. Openers run on the device's own thread.
+
+    open_mount gets a callback to run when a stop the mount made itself was not confirmed.
+    """
+    open_mount: Callable[[Callable[[], None]], MountPort] | None = None
+    open_camera: Callable[[], CameraPort] | None = None
+    solve: Solve | None = None
+    fit_model: FitModel | None = None
+    setups: SetupFiles | None = None
+    simulated: bool = False
+    align_targets: Sequence[tuple[float, float]] = ALIGN_TARGETS
+    settle_s: float = 1.0
+
+
+def _keep_alive(port: MountPort, token: object) -> None:
+    """Extend one press only. A mount whose jog() returns no token knows a single, unnamed press."""
+    if token is None:
+        port.keep_alive()
+    else:
+        port.keep_alive(token)
+
+
+@dataclass
+class _Hold:
+    client: object
+    press: int                 # the page numbers its presses; a heartbeat of an older one is ignored
+    axis: str
+    direction: int
+    beat: float
+    started: bool = False      # the mount took the jog
+    token: object = None       # what jog() returned
+
+
+class Session:
+    def __init__(self, parts: Parts, data_dir: Path):
+        self.parts = parts
+        self.photos = PhotoStore()
+        self.setups = Setups(parts.setups)
+        self._lock = threading.Condition(threading.RLock())
+        self._closed = False
+        # stop bookkeeping: every stop gets a number; a motion belongs to the epoch it was asked in
+        self._epoch = 0
+        self._stop_no = self._confirmed_no = self._failed_no = 0
+        self._stops_running: dict[int, float] = {}
+        self._stop_reason = ""
+        self._hold: _Hold | None = None
+        self._keep_alive_queued = False
+        self._going = False
+        self._gotos = 0            # asked for and not finished
+        self._after_goto = False   # until the mount reports idle after the last one
+        self._level_ok = False      # the user confirmed how the mount stood when it was switched on
+        self._mount_view: dict = {}
+        self._camera_view: dict = {}
+        self._settings: dict[str, str] = {}
+        self._choices: dict[str, list[str]] = {}
+        self._lens: dict | None = None
+        self._shooting = 0
+        self._live_on = False
+        self._live: tuple[int, bytes] | None = None
+        self._live_no = 0
+        self._live_error = ""
+        self._next_camera_read = 0.0
+        open_mount = parts.open_mount and (lambda: parts.open_mount(self.mount_unconfirmed))
+        self.mount = DeviceWorker("mount", self._opener(open_mount, "mount"),
+                                  self._mount_opened, self._poll_mount)
+        self.camera = DeviceWorker("camera", self._opener(parts.open_camera, "camera"),
+                                   self._camera_opened, self._poll_camera)
+        self.alignment = Alignment(self, self.photos, parts.solve, parts.fit_model,
+                                   parts.align_targets, parts.settle_s)
+        self.sequence = PhotoSequence(self, self.photos, data_dir / "photos")
+        threading.Thread(target=self._watch_hold, name="hold-watchdog", daemon=True).start()
+
+    @staticmethod
+    def _opener(opener, name):
+        def missing():
+            raise SessionError(f"The {name} part is not in this build yet.")
+        return opener or missing
+
+    # -- connect and close ------------------------------------------------------------------------
+
+    def connect(self, device: str) -> Future:
+        worker = {"mount": self.mount, "camera": self.camera}[device]
+        if worker is self.mount and worker.state == "lost":
+            try:
+                self.stop("Connecting again").result(STOP_ANSWER_S)      # never drop a link in motion
+            except TimeoutError:
+                pass                             # stays "not confirmed"; opening tries once more
+        return worker.connect()
+
+    def close(self) -> None:
+        """Stop the mount, then let go of both devices. Safe to call twice."""
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+        try:
+            if self.stop("The program is closing").result(5) is False:
+                log.error("THE MOUNT DID NOT CONFIRM THE STOP. Switch the mount off now.")
+        except TimeoutError:
+            log.error("THE MOUNT DID NOT ANSWER THE STOP. Switch the mount off now.")
+        for run in (self.alignment, self.sequence):
+            run.join(5)
+        self.camera.close()
+        self.mount.close()
+
+    # -- stop -------------------------------------------------------------------------------------
+
+    def stop(self, reason: str = "", photos: bool = True) -> Future:
+        """Stop the mount, alignment and (unless photos=False) the photo sequence.
+
+        Never waits for the queue and may be called from any thread.
+
+        The bookkeeping happens before this returns, so no motion asked for earlier can still start.
+        The future gives True (confirmed), False (not confirmed) or None (no mount connected).
+        """
+        with self._lock:
+            self._epoch += 1
+            self._hold = None
+            self._stop_reason = reason
+            port = self.mount.port
+            number = self._begin_stop() if port is not None else 0
+            unconfirmed = self._failed_no > 0
+        self.alignment.cancel()
+        if photos:
+            self.sequence.cancel()
+        fut: Future = Future()
+        if port is None:
+            fut.set_result(False if unconfirmed else None)
+        else:
+            threading.Thread(target=lambda: fut.set_result(self._finish_stop(port, number)),
+                             name="stop", daemon=True).start()
+        return fut
+
+    def _begin_stop(self) -> int:
+        with self._lock:
+            self._stop_no += 1
+            self._stops_running[self._stop_no] = time.monotonic()
+            return self._stop_no
+
+    def _finish_stop(self, port: MountPort, number: int) -> bool:
+        try:
+            ok = port.stop() is True
+        except Exception as exc:
+            log.error("stop failed: %s", exc)
+            ok = False
+        with self._lock:
+            self._stops_running.pop(number, None)
+            if ok:
+                # A confirmed stop also settles older ones that never answered.
+                self._stops_running = {n: t for n, t in self._stops_running.items() if n > number}
+                self._confirmed_no = max(self._confirmed_no, number)
+                if number > self._failed_no:
+                    self._failed_no = 0
+            elif number > self._confirmed_no:
+                self._failed_no = max(self._failed_no, number)
+            self._lock.notify_all()
+        self.mount.wake()
+        return ok
+
+    def mount_unconfirmed(self) -> None:
+        """The mount stopped by itself (limit, lost heartbeat) and got no answer: say so and try again."""
+        with self._lock:
+            self._stop_no += 1
+            self._failed_no = self._stop_no
+        self.stop("The mount did not confirm a stop.")
+
+    def _stop_inline(self, port: MountPort) -> bool:
+        return self._finish_stop(port, self._begin_stop())
+
+    @property
+    def stop_unconfirmed(self) -> bool:
+        with self._lock:
+            late = time.monotonic() - STOP_ANSWER_S
+            return self._failed_no > 0 or any(t < late for t in self._stops_running.values())
+
+    # -- motion -----------------------------------------------------------------------------------
+
+    def _move(self, action: Callable[[MountPort], None]) -> Future:
+        """Queue a motion that a later stop() always beats, even when both reach the mount together."""
+        with self._lock:
+            epoch = self._epoch
+
+        def job(port: MountPort) -> None:
+            with self._lock:
+                self._lock.wait_for(lambda: not self._stops_running, STOP_ANSWER_S)
+                if epoch != self._epoch:
+                    raise Cancelled("Stopped.")
+                if self.stop_unconfirmed:
+                    raise SessionError("The last stop was not confirmed. Press STOP again.")
+                if not self._level_ok:
+                    raise SessionError(NOT_LEVEL)
+            try:
+                action(port)
+            except Exception as exc:
+                self._stop_inline(port)          # it may have started before it failed
+                if epoch != self._epoch or isinstance(exc, MountStopped):
+                    raise Cancelled("Stopped.") from None
+                raise
+            if epoch != self._epoch:             # the stop came while the motion was being started
+                self._stop_inline(port)
+                raise Cancelled("Stopped.")
+        return self.mount.submit(job)
+
+    def hold(self, client: object, press: int, axis: str, direction: int, speed: str) -> None:
+        """Start moving while `client` keeps calling held()."""
+        if axis not in AXES or direction not in (-1, 1) or speed not in SPEEDS:
+            raise SessionError("Unknown direction or speed.")
+        with self._lock:
+            if self._hold:
+                self.stop("Another arrow was pressed")
+            why = self.reasons()["jog"]
+            if why:
+                raise SessionError(why)
+            hold = self._hold = _Hold(client, press, axis, direction, time.monotonic())
+            self._stop_reason = ""
+
+            def jog(port: MountPort) -> None:
+                hold.token = port.jog(axis, direction, speed)
+            fut = self._move(jog)
+
+        def started(f: Future) -> None:
+            with self._lock:
+                if f.cancelled() or f.exception():
+                    if self._hold is hold:
+                        self._hold = None
+                else:
+                    hold.started = True
+        fut.add_done_callback(started)
+
+    def held(self, client: object, press: int) -> None:
+        with self._lock:
+            hold = self._hold
+            if not hold or hold.client is not client or hold.press != press:
+                return
+            hold.beat = time.monotonic()
+            if self._keep_alive_queued:
+                return
+            self._keep_alive_queued = True
+
+        def job(port: MountPort) -> None:
+            with self._lock:
+                self._keep_alive_queued = False
+                if self._hold is not hold or time.monotonic() - hold.beat > HOLD_TIMEOUT_S:
+                    return
+            _keep_alive(port, hold.token)
+
+        def done(f: Future) -> None:
+            with self._lock:
+                self._keep_alive_queued = False
+        self.mount.submit(job).add_done_callback(done)
+
+    def release(self, client: object, reason: str = "") -> Future | None:
+        with self._lock:
+            if self._hold and self._hold.client is client:
+                return self.stop(reason)
+        return None
+
+    def _watch_hold(self) -> None:
+        looked = 0.0
+        while not self._closed:
+            time.sleep(0.05)
+            port = self.mount.port
+            if self._going and port and time.monotonic() - looked > POLL_MOUNT_S:
+                looked = time.monotonic()        # the owner thread is inside goto(); status() may be read here
+                try:
+                    self._read_mount(port)
+                except MountError:
+                    pass                         # goto() reports it
+            with self._lock:
+                if self._hold and time.monotonic() - self._hold.beat > HOLD_TIMEOUT_S:
+                    self.stop("The page went quiet, so the mount was stopped.")
+
+    def goto(self, az_deg: float, alt_deg: float, cancel: threading.Event) -> Future:
+        def action(port: MountPort) -> None:
+            if cancel.is_set():
+                raise Cancelled("Stopped.")
+            self._mount_view = {**self._mount_view, "moving": True}
+            self._going = True
+            try:
+                port.goto(az_deg, alt_deg, cancel)
+            finally:
+                self._going = False
+
+        def done(_f: Future) -> None:
+            with self._lock:
+                self._gotos -= 1
+            self.mount.wake()
+        with self._lock:
+            if self._hold:                       # the person is steering: never take over from them
+                refused: Future = Future()
+                refused.set_exception(SessionError("Release the arrow first."))
+                return refused
+            self._gotos += 1
+            self._after_goto = True
+            fut = self._move(action)
+        fut.add_done_callback(done)
+        return fut
+
+    def position(self) -> Future:
+        def read(port: MountPort):
+            view = self._read_mount(port)
+            return view["az_deg"], view["alt_deg"]
+        return self.mount.submit(read)
+
+    def _read_mount(self, port: MountPort) -> dict:
+        s = port.status()
+        self._mount_view = {"az_deg": s.az_deg, "alt_deg": s.alt_deg, "moving": s.moving,
+                            "link": s.link, "firmware": dict(s.firmware),
+                            "note": s.note}
+        idle = getattr(s, "activity", "jog" if s.moving else "idle") == "idle"
+        with self._lock:
+            if idle and not self._gotos and not self._stops_running:
+                self._after_goto = False
+        if s.stop_unconfirmed and not self.stop_unconfirmed:
+            self.mount_unconfirmed()
+        return self._mount_view
+
+    def _new_zero(self) -> None:
+        """The mount may have been switched off and on: its angles and limits count from there."""
+        self._level_ok = False
+        self.alignment.forget()
+
+    def confirm_level(self) -> None:
+        """The user says the tube was level when the mount was switched on; motion is allowed from here."""
+        if self.mount.state != "ready":
+            raise SessionError("Connect the mount first.")
+        self._level_ok = True
+
+    def _mount_opened(self, port: MountPort) -> None:
+        self._read_mount(port)
+        self._new_zero()
+        if self.stop_unconfirmed:
+            self._stop_inline(port)
+
+    def _poll_mount(self, port: MountPort) -> float:
+        try:
+            self._read_mount(port)
+        except Exception:
+            with self._lock:
+                if self._hold:
+                    self.stop("The mount stopped answering.")
+            self._new_zero()
+            raise
+        with self._lock:
+            if self._hold and self._hold.started and not self._mount_view["moving"]:
+                note = self._mount_view["note"]       # a limit, or the mount's own time-out
+                self.stop(f"The mount stopped{': ' + note if note else ''}.")
+        return POLL_MOUNT_S
+
+    # -- camera -----------------------------------------------------------------------------------
+
+    def _camera_opened(self, port: CameraPort) -> None:
+        self._live = None
+        self._live_error = ""
+        self._read_camera(port)
+        self._read_choices(port)
+
+    def _read_camera(self, port: CameraPort) -> None:
+        self._camera_view = dict(port.status())
+        self._settings = dict(port.settings())
+        self._next_camera_read = time.monotonic() + 3.0
+
+    def _read_choices(self, port: CameraPort) -> None:
+        self._choices = {k: list(v) for k, v in port.choices().items()}
+
+    def _poll_camera(self, port: CameraPort) -> float:
+        if time.monotonic() >= self._next_camera_read:
+            mode = self._camera_view.get("mode")
+            self._read_camera(port)
+            if self._camera_view.get("mode") != mode:
+                self._read_choices(port)
+        if not self._live_on or self._shooting:
+            return max(0.0, self._next_camera_read - time.monotonic())
+        try:
+            frame = port.live_frame()
+        except Exception as exc:
+            self._live_error = f"No live view: {exc or type(exc).__name__}"
+            return 1.0
+        self._live_error = ""
+        if frame:
+            self._live_no += 1
+            self._live = (self._live_no, frame)
+        return 0.04
+
+    def set_live(self, on: bool) -> None:
+        self._live_on = on
+        self.camera.wake()
+
+    def live_frame(self) -> tuple[int, bytes] | None:
+        return self._live
+
+    def shoot(self) -> Future:
+        with self._lock:
+            self._shooting += 1                  # live view pauses from here on
+
+        def job(port: CameraPort) -> Shot:
+            shot = port.shoot()
+            self._lens = {"lens": shot.lens, "focal_mm": shot.focal_mm, "fnumber": shot.fnumber}
+            return shot
+
+        def done(_f: Future) -> None:
+            with self._lock:
+                self._shooting -= 1
+            self.camera.wake()
+        fut = self.camera.submit(job)
+        fut.add_done_callback(done)
+        return fut
+
+    def read_settings(self) -> Future:
+        return self.camera.submit(lambda port: dict(port.settings()))
+
+    def apply_settings(self, changes: Mapping[str, str]) -> Future:
+        """Used by the runs too, so it does not look at reasons(); change_settings() does."""
+        def job(port: CameraPort) -> dict[str, str]:
+            try:
+                self._settings = dict(port.apply(dict(changes)))
+            except Exception:
+                self._settings = dict(port.settings())       # part of it may have been set
+                raise
+            self._read_choices(port)
+            return self._settings
+        return self.camera.submit(job)
+
+    def change_settings(self, changes: Mapping[str, str]) -> Future:
+        self._refuse("settings")
+        unknown = set(changes) - set(SETTINGS)
+        if unknown or not changes:
+            raise SessionError(f"Unknown camera setting: {', '.join(sorted(unknown)) or 'none given'}.")
+        return self.apply_settings(changes)
+
+    def apply_setup(self, name: str) -> Future:
+        return self.change_settings(self.setups.load(name))
+
+    def save_setup(self, name: str, replace: bool) -> str:
+        if not self._settings:
+            raise SessionError("Connect the camera first.")
+        return self.setups.save(name, self._settings, replace)
+
+    # -- runs -------------------------------------------------------------------------------------
+
+    def start_alignment(self) -> None:
+        with self._lock:
+            self._refuse("align")
+            self._stop_reason = ""
+            self.alignment.start()
+
+    def start_photos(self, shutter: str | None, count: int) -> None:
+        with self._lock:
+            self._refuse("shoot")
+            if not 1 <= count <= 999:
+                raise SessionError("The number of photos is 1 to 999.")
+            if shutter and shutter not in self._choices.get("shutter", ()):
+                raise SessionError(f"The camera does not offer the exposure {shutter} now.")
+            self._stop_reason = ""
+            self.sequence.start(shutter or None, count)
+
+    # -- what the page shows ----------------------------------------------------------------------
+
+    def _refuse(self, action: str) -> None:
+        why = self.reasons()[action]
+        if why:
+            raise SessionError(why)
+
+    def reasons(self) -> dict[str, str]:
+        """Per action: why it cannot be done now, or "" when it can."""
+        mount = "" if self.mount.state == "ready" else "Connect the mount first."
+        if not mount and self.stop_unconfirmed:
+            mount = "The last stop was not confirmed. Press STOP again."
+        if not mount and not self._level_ok:
+            mount = NOT_LEVEL
+        camera = "" if self.camera.state == "ready" else "Connect the camera first."
+        steering = GOTO_RUNS if self.alignment.running or self._after_goto else ""
+        busy = ("Alignment is running." if self.alignment.running else
+                "Photos are being taken." if self.sequence.running else "")
+        held = "Release the arrow first." if self._hold else ""
+        if self.alignment.state != "done":
+            target = "Align first."
+        else:
+            target = "Choosing an object is not in this build yet."
+        return {"jog": mount or steering or busy,
+                "settings": camera or busy,
+                "shoot": camera or busy or held,
+                "align": self.alignment.missing() or mount or camera or busy or steering or held,
+                "object": target}
+
+    def snapshot(self) -> dict:
+        """Everything the page shows. Any thread; never touches a device."""
+        with self._lock:
+            hold = self._hold
+            live = self._live
+            stop = {"unconfirmed": self.stop_unconfirmed, "running": bool(self._stops_running),
+                    "confirmed": self._confirmed_no, "reason": self._stop_reason}
+            mount = {"state": self.mount.state, "error": self.mount.error, **self._mount_view,
+                     "level_ok": self._level_ok,
+                     "held": {"axis": hold.axis, "direction": hold.direction} if hold else None}
+            settings = dict(self._settings)
+            camera = {**self._camera_view, "state": self.camera.state, "error": self.camera.error,
+                      "settings": settings, "choices": self._choices, "lens": self._lens,
+                      "live": {"on": self._live_on, "paused": self._shooting > 0,
+                               "frame": live[0] if live else None, "error": self._live_error}}
+            return {"simulated": self.parts.simulated, "stop": stop, "mount": mount, "camera": camera,
+                    "alignment": self.alignment.view(), "sequence": self.sequence.view(),
+                    "setups": {"names": sorted(self.setups.known, key=str.lower), "problems": self.setups.problems,
+                               "current": self.setups.matching(settings) if settings else None},
+                    "reasons": self.reasons()}

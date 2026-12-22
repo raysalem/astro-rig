@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="astro-token" content="%TOKEN%">
+  <meta name="astro-run" content="%RUN%">
+  <title>astro-rig</title>
+  <link rel="icon" href="/static/icon.svg">
+  <link rel="stylesheet" href="/static/tokens.css">
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+<header>
+  <div class="top">
+    <span class="version" id="version">%VERSION%</span>
+    <span id="mount-line">Mount: loading</span>
+    <span id="camera-line">Camera: loading</span>
+    <button id="night">Night mode</button>
+    <button id="stop" title="Stops the mount, alignment and photos (Esc)">STOP</button>
+  </div>
+  <div id="stop-bar" class="bar danger" role="alert" hidden>
+    <span><strong>Switch the mount off now.</strong> The stop was not confirmed.</span>
+    <button id="stop-again">Stop again</button>
+  </div>
+  <div id="link-bar" class="bar" role="alert" hidden>
+    <span id="link-text"></span>
+    <button id="take-over" hidden>Use here</button>
+  </div>
+</header>
+
+<main>
+  <section class="work">
+    <div class="tabs" role="tablist" aria-label="Task">
+      <button role="tab" id="tab-align" aria-controls="panel-align">Align</button>
+      <button role="tab" id="tab-object" aria-controls="panel-object">Object</button>
+      <button role="tab" id="tab-photos" aria-controls="panel-photos">Photos</button>
+    </div>
+
+    <figure class="viewer">
+      <div class="screen">
+        <img id="view" alt="" hidden>
+        <div id="view-empty" class="empty">
+          <p id="view-empty-text">Loading</p>
+          <button id="connect-all" class="primary" hidden>Connect devices</button>
+        </div>
+      </div>
+      <figcaption><span id="view-caption"></span><button id="back-live" hidden>Show live</button></figcaption>
+    </figure>
+
+    <div class="pane" role="tabpanel" id="panel-align" aria-labelledby="tab-align">
+      <p id="align-text"></p>
+      <ol id="points" class="shots"></ol>
+      <div class="actions">
+        <button id="align-start">Start alignment</button>
+        <button id="align-retry" class="primary" hidden>Retry point</button>
+        <button id="align-skip" hidden>Skip point</button>
+        <button id="align-stop" hidden>Stop alignment</button>
+        <span class="why" id="align-why"></span>
+      </div>
+      <p class="why">If you turn the mount by hand, align again: it cannot feel that.</p>
+    </div>
+
+    <div class="pane" role="tabpanel" id="panel-object" aria-labelledby="tab-object" hidden>
+      <div class="actions">
+        <button id="object-pick" disabled>Choose object</button>
+        <span class="why" id="object-why"></span>
+      </div>
+    </div>
+
+    <div class="pane" role="tabpanel" id="panel-photos" aria-labelledby="tab-photos" hidden>
+      <div class="actions">
+        <label>Exposure <select id="photo-shutter"></select></label>
+        <label>Photos <input id="photo-count" type="number" min="1" max="999" value="1"></label>
+        <button id="photo-start">Take photos</button>
+        <button id="photo-stop" hidden>Stop photos</button>
+        <span class="why" id="photo-why"></span>
+      </div>
+      <p id="photo-text"></p>
+      <ol id="photos" class="shots"></ol>
+    </div>
+  </section>
+
+  <aside>
+    <section class="pane" aria-labelledby="mount-title">
+      <h2 id="mount-title">Mount</h2>
+      <div id="mount-off" class="off" hidden>
+        <p id="mount-check"></p>
+        <button id="mount-connect">Connect mount</button>
+      </div>
+      <p class="problem" id="mount-error" hidden></p>
+      <div id="mount-level" class="off" hidden>
+        <p><strong>Tube level when the mount was switched on?</strong> The mount counts from there and cannot feel being turned by hand. If not: level it, switch it off and on, reconnect.</p>
+        <button id="level-ok">Yes, it was level</button>
+      </div>
+      <dl class="angles">
+        <div><dt>Az</dt><dd id="az">-</dd></div>
+        <div><dt>Alt</dt><dd id="alt">-</dd></div>
+      </dl>
+      <div id="pad" class="pad" tabindex="0" role="group" aria-label="Move the mount: hold an arrow key">
+        <button tabindex="-1" data-arrow="ArrowUp" class="up" aria-label="Up" title="Up"><svg viewBox="0 0 16 16"><path d="M3 10l5-5 5 5"/></svg></button>
+        <button tabindex="-1" data-arrow="ArrowLeft" class="left" aria-label="Left" title="Left"><svg viewBox="0 0 16 16"><path d="M10 3L5 8l5 5"/></svg></button>
+        <button tabindex="-1" data-arrow="ArrowRight" class="right" aria-label="Right" title="Right"><svg viewBox="0 0 16 16"><path d="M6 3l5 5-5 5"/></svg></button>
+        <button tabindex="-1" data-arrow="ArrowDown" class="down" aria-label="Down" title="Down"><svg viewBox="0 0 16 16"><path d="M3 6l5 5 5-5"/></svg></button>
+      </div>
+      <p class="why" id="jog-why"></p>
+      <p class="small">The arrows do not protect the camera from the Sun.</p>
+      <p class="small">If it keeps moving after you let go, switch the mount off.</p>
+      <fieldset class="speed">
+        <legend>Speed</legend>
+        <label><input type="radio" name="speed" value="slow" checked> Slow</label>
+        <label><input type="radio" name="speed" value="medium"> Medium</label>
+        <label><input type="radio" name="speed" value="fast"> Fast</label>
+      </fieldset>
+    </section>
+
+    <section class="pane" aria-labelledby="camera-title">
+      <h2 id="camera-title">Camera</h2>
+      <div id="camera-off" class="off" hidden>
+        <p id="camera-check"></p>
+        <button id="camera-connect">Connect camera</button>
+      </div>
+      <p class="problem" id="camera-error" hidden></p>
+      <div id="settings" class="settings">
+        <label>Setup <select id="setup"></select></label>
+        <label>Shutter <select data-key="shutter"></select></label>
+        <label>ISO <select data-key="iso"></select></label>
+        <label>F-stop <select data-key="fnumber"></select></label>
+        <label>White balance <select data-key="wb"></select></label>
+        <label>Focus <select data-key="focus"></select></label>
+        <label>Image size <select data-key="size"></select></label>
+      </div>
+      <p class="why" id="settings-why"></p>
+      <p id="lens"></p>
+      <button id="setup-save">Save setup</button>
+      <form id="setup-form" hidden>
+        <label>Setup name <input id="setup-name" maxlength="40" autocomplete="off"></label>
+        <button type="submit" id="setup-ok">Save</button>
+        <button type="button" id="setup-cancel">Cancel</button>
+      </form>
+    </section>
+  </aside>
+</main>
+</body>
+</html>

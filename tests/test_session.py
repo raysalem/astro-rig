@@ -1,0 +1,467 @@
+import threading
+import time
+
+import pytest
+from fake_ports import FakeMount, make_session, solved, wait_until
+
+from astro_rig.session.session import HOLD_TIMEOUT_S
+from astro_rig.session.worker import SessionError
+
+PAGE = object()
+
+
+@pytest.fixture
+def make(tmp_path):
+    made = []
+
+    def build(**kw):
+        made.append(make_session(tmp_path, **kw))
+        return made[-1]
+    yield build
+    for s in made:
+        s.fm.gate.set()
+        s.fc.shutter_open.set()
+        s.close()
+
+
+# -- stop and hold ------------------------------------------------------------------------------------
+
+def test_stop_does_not_wait_for_a_busy_mount_and_drops_queued_motion(make):
+    s = make()
+    s.fm.in_status.clear()
+    s.fm.gate.clear()
+    s.mount.wake()
+    assert s.fm.in_status.wait(2)                 # the owner thread now hangs in status()
+    s.hold(PAGE, 1, "az", 1, "slow")                 # waits in the queue
+    began = time.monotonic()
+    assert s.stop().result(1) is True
+    assert time.monotonic() - began < 0.3
+    s.fm.gate.set()
+    s.position().result(2)                        # the queue has been worked off
+    assert s.fm.count("jog") == 0
+
+
+def test_stop_that_arrives_while_a_jog_is_starting_is_sent_again(make):
+    class SlowJog(FakeMount):
+        starting, go = threading.Event(), threading.Event()
+
+        def jog(self, *a):
+            self.starting.set()
+            self.go.wait(2)
+            super().jog(*a)
+    m = SlowJog()
+    s = make(mount=m)
+    s.hold(PAGE, 1, "az", 1, "slow")
+    assert m.starting.wait(2)
+    s.stop().result(1)
+    m.go.set()
+    wait_until(lambda: m.count("jog") == 1 and m.log[-1] == "stop")
+    assert not m.moving
+
+
+def test_hold_keeps_alive_only_on_heartbeats_and_stops_without_them(make):
+    s = make()
+    s.hold(PAGE, 1, "alt", -1, "medium")
+    wait_until(lambda: s.fm.count("jog"))
+    time.sleep(0.1)
+    assert s.fm.count("keep_alive") == 0
+    s.held(object(), 1)                              # another page cannot keep it moving
+    s.held(PAGE, 1)
+    wait_until(lambda: s.fm.count("keep_alive") == 1)
+    began = time.monotonic()
+    wait_until(lambda: not s.fm.moving)
+    assert HOLD_TIMEOUT_S - 0.1 < time.monotonic() - began < HOLD_TIMEOUT_S + 0.3
+    assert s.snapshot()["mount"]["held"] is None
+    s.held(PAGE, 1)                                  # a late heartbeat does not start it again
+    time.sleep(0.05)
+    assert s.fm.count("jog") == 1 and s.fm.count("keep_alive") == 1
+
+
+def test_a_heartbeat_extends_only_its_own_press(make):
+    """Works with a mount that names each press; the plain interface is covered above."""
+    class Naming(FakeMount):
+        def jog(self, *a):
+            super().jog(*a)
+            return f"token{self.count('jog')}"
+
+        def keep_alive(self, token):
+            self.log.append(token)
+    s = make(mount=Naming())
+    s.hold(PAGE, 1, "az", 1, "slow")
+    wait_until(lambda: s.fm.moving)
+    s.release(PAGE).result(1)
+    s.hold(PAGE, 2, "az", 1, "slow")
+    wait_until(lambda: s.fm.moving)
+    s.held(PAGE, 1)                               # late, from the first press
+    s.held(PAGE, 2)
+    wait_until(lambda: "token2" in s.fm.log)
+    assert "token1" not in s.fm.log
+
+
+def test_motion_waits_for_the_level_question_after_every_connection(make):
+    s = make(level=False)
+    for ask in (lambda: s.hold(PAGE, 1, "az", 1, "slow"), lambda: s.goto(1, 1, threading.Event()).result(1)):
+        with pytest.raises(SessionError, match="confirm how the mount stood"):
+            ask()
+    assert not s.fm.count("jog") and not s.fm.count("goto")
+    s.confirm_level()
+    assert s.snapshot()["reasons"]["jog"] == ""
+    good, s.fm.status = s.fm.status, lambda: (_ for _ in ()).throw(OSError("gone"))
+    s.mount.wake()
+    wait_until(lambda: s.mount.state == "lost")
+    s.fm.status = good
+    s.mount.wake()
+    wait_until(lambda: s.mount.state == "ready")
+    assert "confirm" in s.snapshot()["reasons"]["jog"]
+
+
+def test_release_stops_and_only_the_holder_can_release(make):
+    s = make()
+    s.hold(PAGE, 1, "az", 1, "fast")
+    wait_until(lambda: s.fm.moving)
+    assert s.release(object()) is None and s.fm.moving
+    assert s.release(PAGE).result(1) is True and not s.fm.moving
+
+
+def test_hold_ends_when_the_mount_stops_by_itself(make):
+    s = make()
+    s.hold(PAGE, 1, "alt", 1, "slow")
+    wait_until(lambda: s.fm.moving)
+    s.fm.moving, s.fm.note = False, "altitude ceiling 80 degrees"
+    s.mount.wake()
+    wait_until(lambda: s.snapshot()["mount"]["held"] is None)
+    assert "altitude ceiling" in s.snapshot()["stop"]["reason"]
+
+
+def test_unconfirmed_stop_blocks_motion_until_a_stop_is_confirmed(make):
+    s = make()
+    s.fm.stop_ok = False
+    assert s.stop().result(1) is False
+    assert s.snapshot()["stop"]["unconfirmed"]
+    with pytest.raises(SessionError, match="not confirmed"):
+        s.hold(PAGE, 1, "az", 1, "slow")
+    s.fm.stop_ok = True
+    assert s.stop().result(1) is True
+    assert not s.snapshot()["stop"]["unconfirmed"]
+
+
+def test_mount_callback_and_flag_raise_the_warning(make):
+    s = make()
+    s.fm.stop_ok = False
+    s.fm.on_stop_unconfirmed()
+    assert s.snapshot()["stop"]["unconfirmed"]
+    s.fm.stop_ok = True
+    assert s.stop().result(1) is True
+    s.fm.stop_ok, s.fm.stop_unconfirmed = False, True
+    s.mount.wake()
+    wait_until(lambda: s.snapshot()["stop"]["unconfirmed"])
+
+
+def test_a_stop_without_an_answer_counts_as_not_confirmed(make, monkeypatch):
+    monkeypatch.setattr("astro_rig.session.session.STOP_ANSWER_S", 0.05)
+    s = make()
+    answer = threading.Event()
+    monkeypatch.setattr(s.fm, "stop", lambda: answer.wait(3))
+    fut = s.stop()
+    wait_until(lambda: s.snapshot()["stop"]["unconfirmed"])
+    answer.set()
+    assert fut.result(1) is True and not s.snapshot()["stop"]["unconfirmed"]
+
+
+def test_mount_calls_come_from_one_thread_and_close_stops_first(make):
+    s = make()
+    s.hold(PAGE, 1, "az", 1, "slow")
+    wait_until(lambda: s.fm.moving)
+    s.close()
+    assert len(s.fm.threads) == 1
+    assert s.fm.log[-2:] == ["stop", "close"]
+
+
+# -- connection and errors ------------------------------------------------------------------------------
+
+def test_arrows_are_frozen_during_a_goto_and_until_the_mount_is_idle(make):
+    s = make()
+    s.fm.goto_waits = True
+    end = threading.Event()
+    move = s.goto(10, 10, end)
+    wait_until(lambda: s.fm.count("goto"))
+    with pytest.raises(SessionError, match="GoTo running: press STOP"):
+        s.hold(PAGE, 1, "az", 1, "slow")
+    s.held(PAGE, 1)                               # the arrow is still held; that must not start anything
+    s.fm.moving = True                            # still slowing down after the GoTo ended
+    s.fm.stop = lambda: True
+    end.set()
+    with pytest.raises(SessionError):
+        move.result(2)
+    s.position().result(2)
+    assert "GoTo running" in s.snapshot()["reasons"]["jog"]
+    s.fm.moving = False
+    s.mount.wake()
+    wait_until(lambda: s.snapshot()["reasons"]["jog"] == "")
+    s.held(PAGE, 1)
+    time.sleep(0.1)
+    assert s.fm.count("jog") == 0 and s.snapshot()["mount"]["held"] is None
+    s.hold(PAGE, 2, "az", 1, "slow")              # a new press works
+    wait_until(lambda: s.fm.count("jog") == 1)
+
+
+def test_goto_is_refused_while_an_arrow_is_held(make):
+    s = make()
+    s.hold(PAGE, 1, "az", 1, "slow")
+    wait_until(lambda: s.fm.moving)
+    with pytest.raises(SessionError, match="Release the arrow first"):
+        s.goto(10, 10, threading.Event()).result(1)
+    assert s.fm.count("goto") == 0 and s.fm.moving
+    assert s.snapshot()["reasons"]["jog"] == ""   # the refused GoTo does not freeze the pad
+
+
+def test_errors_are_kept_per_device_and_a_lost_device_comes_back(make):
+    s = make()
+    good = s.fm.status
+
+    def bad():
+        raise OSError("lost the connection")
+    s.fm.status = bad
+    s.mount.wake()
+    wait_until(lambda: s.snapshot()["mount"]["state"] == "lost")
+    snap = s.snapshot()
+    assert snap["mount"]["error"] == "Lost the connection." and snap["camera"]["error"] == ""
+    assert snap["reasons"]["jog"] == "Connect the mount first."
+    s.fm.status = good
+    s.mount.wake()
+    wait_until(lambda: s.snapshot()["mount"]["state"] == "ready")
+    assert s.snapshot()["mount"]["error"] == ""
+
+
+def test_simulated_parts_move_stop_and_keep_a_setup(tmp_path):
+    """The composition the page is started with by `serve --sim`, on the real mount code."""
+    from astro_rig.session.compose import build_session, installed_parts
+    s = build_session(installed_parts(True, tmp_path), tmp_path)
+    try:
+        s.connect("mount").result(5)
+        s.connect("camera").result(5)
+        s.confirm_level()
+        s.hold(PAGE, 1, "az", 1, "fast")
+        for _ in range(4):
+            time.sleep(0.2)
+            s.held(PAGE, 1)
+        assert s.release(PAGE).result(3) is True
+        assert s.position().result(3)[0] > 0.5
+        gone = threading.Event()
+        move = s.goto(90.0, 35.0, gone)
+        wait_until(lambda: s.snapshot()["mount"]["alt_deg"] > 1)        # position is live during a GoTo
+        assert s.stop().result(3) is True
+        with pytest.raises(SessionError, match="Stopped"):
+            move.result(3)
+        assert s.snapshot()["mount"]["error"] == ""                     # a wanted stop is not an error
+        assert s.snapshot()["camera"]["settings"]["size"] == "L"
+        s.save_setup("Moon", False)
+        assert s.snapshot()["setups"]["current"] == "Moon"
+    finally:
+        s.close()
+
+
+def test_missing_part_is_said_in_words(tmp_path):
+    from astro_rig.session.session import Parts, Session
+    s = Session(Parts(), tmp_path)
+    with pytest.raises(SessionError):
+        s.connect("mount").result(1)
+    assert "not in this build" in s.snapshot()["mount"]["error"]
+    assert s.stop().result(1) is None
+    s.close()
+
+
+# -- camera ---------------------------------------------------------------------------------------------
+
+def test_live_view_pauses_during_a_shot(make):
+    s = make()
+    s.set_live(True)
+    wait_until(lambda: s.live_frame())
+    s.fc.shutter_open.clear()
+    shot = s.shoot()
+    assert s.snapshot()["camera"]["live"]["paused"]
+    assert s.fc.shooting.wait(2)
+    before = s.fc.log.count("live")
+    time.sleep(0.15)
+    assert s.fc.log.count("live") == before
+    s.fc.shutter_open.set()
+    shot.result(2)
+    wait_until(lambda: s.fc.log.count("live") > before)
+    assert s.snapshot()["camera"]["lens"]["lens"] == "Fake 24-70mm"
+
+
+def test_half_applied_settings_are_read_again(make):
+    s = make()
+    s.fc.refuse = "iso"
+    with pytest.raises(SessionError, match="iso is locked"):
+        s.change_settings({"shutter": "30", "iso": "auto"}).result(1)
+    now = s.snapshot()["camera"]["settings"]
+    assert (now["shutter"], now["iso"]) == ("30", "1600")
+
+
+def test_settings_the_camera_leaves_out_do_no_harm(make):
+    s = make()
+    del s.fc.now["wb"]
+    s.read_settings().result(1)
+    s.change_settings({"iso": "auto"}).result(1)
+    assert "wb" not in s.snapshot()["camera"]["settings"]
+    assert s.save_setup("Moon", False) == "Moon"
+
+
+def test_setups_save_replace_apply_and_match(make):
+    s = make()
+    s.save_setup("Moon", False)
+    assert s.snapshot()["setups"] == {"names": ["Moon"], "problems": [], "current": "Moon"}
+    with pytest.raises(SessionError, match="already"):
+        s.save_setup("moon", False)
+    s.change_settings({"shutter": "30"}).result(1)
+    assert s.snapshot()["setups"]["current"] is None
+    s.apply_setup("Moon").result(1)
+    assert s.fc.now["shutter"] == "2"
+
+
+# -- photos ---------------------------------------------------------------------------------------------
+
+def test_photo_sequence_saves_files_and_restores_the_shutter(make, tmp_path):
+    s = make()
+    s.start_photos("30", 2)
+    wait_until(lambda: s.sequence.state == "done")
+    assert sorted(p.name for p in tmp_path.rglob("*.JPG")) == ["DSC001-1.JPG", "DSC001.JPG"]
+    assert s.fc.now["shutter"] == "2"
+    assert s.photos.get(s.snapshot()["sequence"]["photos"][0]["id"])
+
+
+def test_photo_failure_stops_the_sequence_and_restores_the_shutter(make):
+    s = make()
+    s.fc.shoot_error = "no focus"
+    s.start_photos("30", 5)
+    wait_until(lambda: s.sequence.state == "failed")
+    assert "Photo 1 of 5 failed: no focus" in s.sequence.message
+    assert s.fc.now["shutter"] == "2"
+
+
+def test_cancel_keeps_the_photo_being_taken(make):
+    s = make()
+    s.fc.shutter_open.clear()
+    s.start_photos(None, 5)
+    assert s.fc.shooting.wait(2)
+    assert s.snapshot()["reasons"]["jog"] == "Photos are being taken."
+    s.sequence.cancel()
+    s.fc.shutter_open.set()
+    wait_until(lambda: s.sequence.state == "cancelled")
+    assert s.sequence.taken == 1
+
+
+# -- alignment ------------------------------------------------------------------------------------------
+
+def aligner(make, answers=(), **kw):
+    """A session whose solver gives `answers` in turn, then only solved photos."""
+    answers = iter(answers)
+    fitted = []
+
+    def fit(points):
+        fitted.extend(points)
+        return type("Model", (), {"error_deg": 0.12})()
+    s = make(solve=lambda jpeg, shot: next(answers, solved()), fit_model=fit, **kw)
+    s.fitted = fitted
+    return s
+
+
+def points(s):
+    return [p["state"] for p in s.snapshot()["alignment"]["points"]]
+
+
+def test_alignment_needs_a_solver(make):
+    s = make()
+    assert s.snapshot()["reasons"]["align"] == "Star solving is not in this build yet."
+    with pytest.raises(SessionError, match="Star solving"):
+        s.start_alignment()
+
+
+def test_alignment_runs_at_size_s_and_restores_it(make):
+    s = aligner(make)
+    s.start_alignment()
+    wait_until(lambda: s.alignment.state == "done")
+    assert points(s) == ["solved"] * 5 and len(s.fitted) == 5
+    assert s.fc.log[:1] == [{"size": "S"}] and s.fc.now["size"] == "L"
+    assert s.snapshot()["alignment"]["error_deg"] == 0.12
+
+
+def test_failed_solve_waits_then_retry_and_skip(make):
+    bad = solved(False, "too few stars")
+    s = aligner(make, [bad, solved(), bad])
+    s.start_alignment()
+    wait_until(lambda: s.alignment.state == "waiting")
+    first = s.snapshot()["alignment"]["points"][0]
+    assert (first["state"], first["reason"]) == ("failed", "too few stars") and first["photo"]
+    s.alignment.answer("retry")
+    wait_until(lambda: points(s)[1] == "failed" and s.alignment.state == "waiting")
+    s.alignment.answer("skip")
+    wait_until(lambda: s.alignment.state == "done")
+    assert points(s) == ["solved", "skipped", "solved", "solved", "solved"]
+    with pytest.raises(SessionError):
+        s.alignment.answer("retry")
+
+
+def test_too_few_solved_points_is_a_failure(make):
+    s = aligner(make, [solved(False, "cloud")] * 5)
+    s.start_alignment()
+    for n in range(5):
+        wait_until(lambda: points(s)[n] == "failed" and s.alignment.state == "waiting")
+        s.alignment.answer("skip")
+    wait_until(lambda: s.alignment.state == "failed")
+    assert "3 are needed" in s.alignment.message and s.fc.now["size"] == "L"
+
+
+def test_stop_cancels_a_running_alignment_and_restores_settings(make):
+    s = aligner(make)
+    s.fm.goto_waits = True
+    s.start_alignment()
+    wait_until(lambda: s.fm.count("goto"))
+    assert "GoTo running" in s.snapshot()["reasons"]["jog"]
+    assert s.stop().result(1) is True
+    wait_until(lambda: s.alignment.state == "cancelled")
+    assert s.fc.now["size"] == "L" and s.fm.count("goto") == 1
+
+
+def test_stop_while_waiting_for_the_user_and_while_solving(make):
+    s = aligner(make, [solved(False, "cloud")])
+    s.start_alignment()
+    wait_until(lambda: s.alignment.state == "waiting")
+    s.stop()
+    wait_until(lambda: s.alignment.state == "cancelled")
+    never = threading.Event()
+    s.alignment._solve = lambda jpeg, shot: never.wait(3)
+    s.start_alignment()
+    wait_until(lambda: "solving" in points(s))
+    s.stop()
+    wait_until(lambda: s.alignment.state == "cancelled", timeout=1)
+    never.set()
+
+
+def test_failed_goto_is_followed_by_a_confirmed_stop(make):
+    s = aligner(make)
+    s.fm.goto_error = "outside the altitude limits"
+    s.start_alignment()
+    wait_until(lambda: s.alignment.state == "waiting")
+    assert s.fm.log[-1] == "stop"
+    assert "altitude limits" in s.snapshot()["alignment"]["points"][0]["reason"]
+
+
+def test_settings_that_cannot_be_restored_are_reported(make):
+    s = aligner(make, [solved(False, "cloud")])
+    s.start_alignment()
+    wait_until(lambda: s.alignment.state == "waiting")
+    s.fc.refuse = "size"
+    s.stop()
+    wait_until(lambda: s.alignment.state == "cancelled")
+    assert "could not be set back to size L" in s.snapshot()["alignment"]["settings_error"]
+
+
+def test_connecting_the_mount_again_forgets_the_alignment(make):
+    s = aligner(make)
+    s.start_alignment()
+    wait_until(lambda: s.alignment.state == "done")
+    s.mount.state = "lost"
+    s.connect("mount").result(2)
+    assert s.alignment.state == "idle" and "new alignment" in s.alignment.message
