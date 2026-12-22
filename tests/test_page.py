@@ -156,6 +156,23 @@ def test_two_keys_move_diagonally_and_letting_go_of_one_goes_on_with_the_other(p
     wait_until(lambda: not m.moving, timeout=0.5)
 
 
+def send_key(page, kind, key, code):
+    page.js(f"document.querySelector('#pad').dispatchEvent(new KeyboardEvent('{kind}', "
+            f"{{ key: '{key}', code: '{code}', bubbles: true, cancelable: true }}))")
+
+
+def test_a_key_is_let_go_by_its_place_on_the_keyboard_and_the_keypad_moves_nothing(pad):
+    m = pad.session.fm
+    send_key(pad, "keydown", "ArrowUp", "Numpad8")
+    time.sleep(0.3)
+    assert pad.moves() == [] and not m.moving
+    send_key(pad, "keyup", "8", "Numpad8")       # Num Lock pressed meanwhile
+    send_key(pad, "keydown", "ArrowUp", "ArrowUp")
+    wait_until(lambda: m.moving)
+    send_key(pad, "keyup", "Other", "ArrowUp")
+    wait_until(lambda: not m.moving, timeout=0.5)
+
+
 def test_keys_let_go_while_the_direction_changes_do_not_move_again(pad):
     m = pad.session.fm
     pad.down("ArrowUp")

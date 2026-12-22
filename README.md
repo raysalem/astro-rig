@@ -20,6 +20,7 @@ Alignment also needs the free solver [ASTAP](https://www.hnsky.org/astap.htm) wi
 - Level the tube, then switch the mount on: angles and altitude limits count from there, and it cannot feel being turned by hand.
 - Check that the cables are not wound around the mount each time before you connect: the 270 degree cable limit counts from each connection, not from switch-on.
 - Start on slow with short presses. The right arrow turns the mount clockwise, seen from above.
+- A move can end by itself, for example with "the mount did not answer". That is the safe stop: let go, wait a few seconds and press again. After such a fault the mount can turn on for up to about 5 seconds, so stay on slow.
 - The arrows do not protect the camera from the Sun. Keep the lens capped by day.
 - While it moves, do not close the program or let the computer sleep: a stopped program cannot stop the mount.
 

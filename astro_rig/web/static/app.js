@@ -167,14 +167,16 @@ function keysChanged() {
   const arrow = Object.keys(MOVES).find(name => MOVES[name][0] === sum(0) && MOVES[name][1] === sum(1));
   if (arrow && !opposite) press("keys", arrow);
 }
+// By event.code, the physical key: a keypad arrow is let go under another event.key when Num Lock or Shift
+// changed meanwhile, and its move would go on. Keypad arrows do not move the mount.
 pad.addEventListener("keydown", event => {
-  if (!event.key.startsWith("Arrow") || !MOVES[event.key]) return;
+  if (!event.code.startsWith("Arrow") || !MOVES[event.code]) return;
   event.preventDefault();
-  if (event.repeat || keys.has(event.key) || (hold && hold.by !== "keys")) return;
-  keys.add(event.key);
+  if (event.repeat || keys.has(event.code) || (hold && hold.by !== "keys")) return;
+  keys.add(event.code);
   keysChanged();
 });
-addEventListener("keyup", event => { if (keys.delete(event.key)) keysChanged(); });
+addEventListener("keyup", event => { if (keys.delete(event.code)) keysChanged(); });
 pad.addEventListener("focusout", event => { if (!pad.contains(event.relatedTarget)) release(); });
 addEventListener("blur", () => release());
 addEventListener("pagehide", () => release());
