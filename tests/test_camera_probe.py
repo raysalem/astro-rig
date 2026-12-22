@@ -109,6 +109,55 @@ def test_failed_write_still_closes_transfer():
     assert w.ended == [0x9207]
 
 
+def test_setting_values():
+    assert cp.iso_value("auto") == 0xFFFFFF and cp.iso_value("800") == 800
+    assert cp.shutter_value("1/250") == 0x100FA            # read from the A7R IV
+    assert cp.shutter_value("2") == 20 << 16 | 10
+    assert cp.fnumber_value("5.6") == 560
+
+
+@pytest.mark.parametrize("args", [["--iso", "7"], ["--shutter", "1/0"], ["--shutter", "x"],
+                                  ["--fnumber", "0"], ["--wb", "purple"], ["--focus", "manual?"]])
+def test_bad_setting_is_a_usage_error(args, tmp_path):
+    with pytest.raises(SystemExit) as e:                   # before any camera access
+        cp.main([*args, "--captures", str(tmp_path / "c")])
+    assert e.value.code == 2 and not (tmp_path / "c").exists()
+
+
+class FakeBody:
+    """Answers OK to every write, like the real body; applies it only if `obeys`."""
+
+    def __init__(self, enabled=1, obeys=True):
+        self.enabled, self.obeys, self.iso, self.writes = enabled, obeys, 0xFFFFFF, []
+
+    def read(self, op, *params):
+        return cp.RC_OK, struct.pack("<QHHBBIIB", 1, cp.DPC_ISO, 0x6, 1, self.enabled, 0, self.iso, 0)
+
+    def write(self, op, payload, *params):
+        self.writes.append((op, payload, params))
+        if self.obeys:
+            self.iso = struct.unpack("<I", payload)[0]
+        return cp.RC_OK
+
+
+def test_set_prop_writes_typed_value_and_returns_old():
+    body = FakeBody()
+    assert cp.Sony(body).set_prop(cp.DPC_ISO, 800, "iso") == 0xFFFFFF
+    assert body.writes == [(0x9205, b"\x20\x03\x00\x00", (0xD21E,))]
+
+
+def test_set_prop_refuses_a_locked_property():
+    body = FakeBody(enabled=2)
+    with pytest.raises(cp.CameraError, match="locked"):
+        cp.Sony(body).set_prop(cp.DPC_ISO, 800, "iso")
+    assert body.writes == []
+
+
+def test_set_prop_ok_response_without_change_fails():
+    with pytest.raises(cp.CameraError, match="still reports"):
+        cp.Sony(FakeBody(obeys=False)).set_prop(cp.DPC_ISO, 800, "iso", wait_s=0)
+
+
 def test_truncated_value_raises():
     blob = struct.pack("<Q", 1) + struct.pack("<HHBB", 0xD215, 0x6, 1, 1) + b"\x00\x00"
     with pytest.raises(cp.CameraError):

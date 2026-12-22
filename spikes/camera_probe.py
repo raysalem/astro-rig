@@ -2,7 +2,7 @@
 
 Windows only. The camera must be in PC Remote mode over USB (A7R IV: MENU >
 Network > PC Remote Function > PC Remote On, PC Remote Cnct Method USB).
-Set exposure, ISO and image size on the camera itself (M mode).
+Dial on M: ISO, shutter, f-number, white balance and focus mode can then be set from here.
 
 Sony's PTP vendor commands go through the Windows MTP driver's extension
 passthrough (WPD "MTP_EXT" commands). Protocol facts from libgphoto2
@@ -15,6 +15,7 @@ camlibs/ptp2 (LGPL; facts only, no code copied):
 Run from the repo root:
   uv run --offline python -m spikes.camera_probe            (info only, no shot)
   uv run --offline python -m spikes.camera_probe --shoot    (one frame into captures/)
+  uv run --offline python -m spikes.camera_probe --iso 1600 --shutter 2 --fnumber 2.8 --focus mf --shoot
 """
 from __future__ import annotations
 
@@ -34,6 +35,11 @@ OC_SONY_GET_EXT_DEVICE_INFO = 0x9202
 OC_SONY_SET_EXT_PROP = 0x9205
 OC_SONY_CONTROL_DEVICE = 0x9207
 OC_SONY_GET_ALL_EXT_PROPS = 0x9209
+DPC_WHITE_BALANCE = 0x5005
+DPC_FNUMBER = 0x5007             # f-number x 100
+DPC_EXPOSURE_MODE = 0x500E       # 1 = M
+DPC_SHUTTER_SPEED = 0xD20D       # numerator << 16 | denominator
+DPC_ISO = 0xD21E                 # 0xFFFFFF = Auto
 DPC_FOCUS_MODE = 0x500A          # standard PTP; 1 = manual
 DPC_FOCUS_FOUND = 0xD213         # Sony: 2 (or 3) = focus achieved
 DPC_OBJECT_IN_MEMORY = 0xD215
@@ -80,21 +86,26 @@ def _value(buf: bytes, off: int, dt: int):
 
 
 def parse_sony_props(blob: bytes) -> dict[int, object]:
-    """Current values from a 0x9209 reply: u64 header, then Sony property descriptors.
+    """Current values by property code."""
+    return {code: cur for code, (_dt, _enabled, cur) in parse_sony_descs(blob).items()}
+
+
+def parse_sony_descs(blob: bytes) -> dict[int, tuple[int, int, object]]:
+    """(PTP type, enabled flag, current value) by property code, from a 0x9209 reply: u64 header, then Sony property descriptors.
 
     Descriptor: code u16, type u16, getset u8, enabled u8, default, current, form u8,
     form data (range: min,max,step; enum: u16 n + n values), and on newer bodies a
     second enum list. The second list is told apart from the next record by its
     leading u16 being < 0x200 (property codes are 0x5xxx or 0xDxxx).
     """
-    out: dict[int, object] = {}
+    out: dict[int, tuple[int, int, object]] = {}
     off = 8
     while off + 6 <= len(blob):
         code, dt = struct.unpack_from("<HH", blob, off)
         p = off + 6
         _, p = _value(blob, p, dt)                     # default
         cur, p = _value(blob, p, dt)                   # current
-        out[code] = cur
+        out[code] = (dt, blob[off + 5], cur)
         if p >= len(blob):
             break
         form = blob[p]
@@ -122,6 +133,40 @@ def parse_object_info(buf: bytes) -> dict:
      _parent, _assoc, _adesc, _seq) = struct.unpack_from("<IHHIHIIIIIIIHII", buf, 0)
     name, _ = _ptp_string(buf, 52)
     return {"format": fmt, "size": size, "width": w, "height": h, "filename": name}
+
+
+# ---- setting values (pure, unit tested) ---------------------------------------
+
+ISO_AUTO = 0xFFFFFF
+WHITE_BALANCE = {"auto": 2, "daylight": 4, "tungsten": 6}
+FOCUS = {"mf": 1, "af-s": 2, "af-c": 0x8004, "af-a": 0x8005}
+
+
+def iso_value(text: str) -> int:
+    if text.lower() == "auto":
+        return ISO_AUTO
+    n = int(text)
+    if not 50 <= n <= 102400:
+        raise ValueError(f"ISO {n} out of range")
+    return n
+
+
+def shutter_value(text: str) -> int:
+    """'1/250' -> 1<<16 | 250; seconds ('2', '0.5') -> tenths over 10."""
+    if "/" in text:
+        num, den = (int(x) for x in text.split("/"))
+    else:
+        num, den = round(float(text) * 10), 10
+    if not (0 < num <= 0xFFFF and 0 < den <= 0xFFFF):
+        raise ValueError(f"shutter {text} out of range")
+    return num << 16 | den
+
+
+def fnumber_value(text: str) -> int:
+    n = round(float(text) * 100)
+    if not 50 <= n <= 6400:
+        raise ValueError(f"f-number {text} out of range")
+    return n
 
 
 # ---- WPD transport (Windows) -------------------------------------------------
@@ -336,6 +381,34 @@ class Sony:
         self._ok(rc, "GetAllExtDevicePropInfo")
         return parse_sony_props(blob)
 
+    def descs(self) -> dict[int, tuple[int, int, object]]:
+        rc, blob = self.w.read(OC_SONY_GET_ALL_EXT_PROPS)
+        self._ok(rc, "GetAllExtDevicePropInfo")
+        return parse_sony_descs(blob)
+
+    def set_prop(self, code: int, value: int, name: str, wait_s: float = 5.0) -> object:
+        """Set one property and wait until the body reports it; returns the old value.
+
+        The response code is not proof: a locked body answers OK and ignores the write.
+        """
+        desc = self.descs().get(code)
+        if desc is None:
+            raise CameraError(f"{name}: the camera does not report 0x{code:04X}")
+        dt, enabled, old = desc
+        if old == value:
+            return old
+        if enabled != 1:
+            raise CameraError(f"{name} is locked by the camera (is the mode dial on M?)")
+        self._ok(self.w.write(OC_SONY_SET_EXT_PROP, struct.pack(_DT_FMT[dt], value), code), f"set {name}")
+        until = time.monotonic() + wait_s
+        while True:
+            got = self.props().get(code)
+            if got == value:
+                return old
+            if time.monotonic() > until:
+                raise CameraError(f"{name}: asked for {value}, the camera still reports {got}")
+            time.sleep(0.05)
+
     def _button(self, code: int, pressed: bool) -> None:
         self._ok(self.w.write(OC_SONY_CONTROL_DEVICE, struct.pack("<H", 2 if pressed else 1), code),
                  f"button 0x{code:04X}")
@@ -394,9 +467,30 @@ class Sony:
         return info, data, t
 
 
+def _arg(parse):
+    """argparse type: a bad value becomes a usage error, before the camera is touched."""
+    def convert(text: str) -> int:
+        try:
+            return parse(text)
+        except (ValueError, KeyError) as e:
+            raise argparse.ArgumentTypeError(f"bad value {text!r}: {e}") from None
+    return convert
+
+
+SETTINGS = (                                              # focus first: it changes how shoot() waits
+    ("focus", DPC_FOCUS_MODE, lambda s: FOCUS[s.lower()], "/".join(FOCUS)),
+    ("iso", DPC_ISO, iso_value, "e.g. 1600 or auto"),
+    ("shutter", DPC_SHUTTER_SPEED, shutter_value, "e.g. 1/250, or seconds: 2"),
+    ("fnumber", DPC_FNUMBER, fnumber_value, "e.g. 2.8"),
+    ("wb", DPC_WHITE_BALANCE, lambda s: WHITE_BALANCE[s.lower()], "/".join(WHITE_BALANCE)),
+)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="camera_probe", description=__doc__.splitlines()[0])
     ap.add_argument("--shoot", action="store_true", help="take and download one frame")
+    for name, _code, parse, hint in SETTINGS:
+        ap.add_argument(f"--{name}", type=_arg(parse), help=f"set on the camera, {hint}")
     ap.add_argument("--device", help="WPD device path (default: first Sony camera)")
     ap.add_argument("--captures", default="captures")
     a = ap.parse_args(argv)
@@ -418,6 +512,11 @@ def main(argv=None) -> int:
             print(f"connected: Sony protocol 0x{ver:04X}, {len(props)} properties, "
                   f"0xD215 = {props.get(DPC_OBJECT_IN_MEMORY)}, focus mode 0x500A = "
                   f"{fm if fm is not None else 'not reported'}")
+            for name, code, _parse, _hint in SETTINGS:
+                value = getattr(a, name)
+                if value is not None:
+                    old = sony.set_prop(code, value, name)
+                    print(f"set {name}: 0x{old:X} -> 0x{value:X}")
             if a.shoot:
                 info, data, t = sony.shoot()
                 name = info["filename"] or "frame.jpg"
