@@ -550,6 +550,10 @@ def test_stuck_serial_write_is_reported_while_the_stop_waits(rig, monkeypatch):
     t, _ = in_thread(m.stop)
     wait_for(lambda: at)
     assert at[0] - t0 < 0.8 and m.status().stop_unconfirmed and t.is_alive()
+    t1 = time.monotonic()
+    with pytest.raises(MountError, match="switch the mount off"):
+        m.jog("alt", 1, "slow")
+    assert time.monotonic() - t1 < 0.1                     # refused at once, not queued behind the hang
     gate.set()                                             # the stop is still there and gets through
     t.join(5)
     assert not hc.moving() and not m.stop_unconfirmed

@@ -351,6 +351,8 @@ class Mount:
         """The right to start a motion, or MountError without touching the one that has it.
         Yields the caller's stop count, the stop count and the running jog, all from the same moment."""
         with self._cv:
+            if self._unconfirmed:              # at once, not after a stop that may hang
+                raise MountError(SWITCH_OFF)
             if self._claimed == "goto" or (self._motion and not self._motion.jog):
                 raise MountError(GOTO_RUNNING)
             if self._claimed or (self._motion and kind == "goto"):
@@ -467,9 +469,12 @@ class Mount:
 
     def _watch_stops(self) -> None:
         while not self._wake.wait(WATCH_POLL_S):
-            for when, done in list(self._deadlines.values()):
-                if time.monotonic() > when:
-                    self._stop_failed(done)
+            try:
+                for when, done in list(self._deadlines.values()):
+                    if time.monotonic() > when:
+                        self._stop_failed(done)
+            except Exception as e:
+                links.note(self._log, f"_watch_stops: {e!r}")
 
     def _stop_failed(self, done: int | None = None) -> None:
         """With `done`: only if no stop has ended since that count."""
