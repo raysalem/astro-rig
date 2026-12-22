@@ -53,6 +53,8 @@ function connect() {
     if (message.type === "status") {
       if (status?.sequence.state === "running" && message.sequence.state !== "running")
         pinned = message.sequence.photos.at(-1)?.id ?? null;       // the last photo stays until "Show live"
+      if (["running", "waiting"].includes(status?.alignment.state) && message.alignment.state === "done")
+        pinned = message.alignment.points.findLast(p => p.photo != null)?.photo ?? null;
       status = message;
       endLostHold();
       render();
@@ -219,7 +221,8 @@ function render() {
   show("camera-line", camera.state === "ready"
     ? `Camera: ${[camera.mode, camera.settings.focus?.toUpperCase(), battery].filter(Boolean).join(", ")}`
     : `Camera: ${DEVICE[camera.state]}`);
-  if (status.simulated) show("version", `${status.version}, simulated`);
+  toggle("simulated", status.simulated);
+  document.title = status.simulated ? "astro-rig (simulated)" : "astro-rig";
 
   renderDevice("mount", mount, up);
   renderDevice("camera", camera, up);
@@ -296,11 +299,13 @@ function renderAlign(a, why, up) {
   show("align-text", [
     failed ? `Point ${failed.n} was not solved: ${failed.reason}`
       : a.state === "running" ? (current ? `Point ${current.n} of ${a.points.length}: ${STATES[current.state]}.` : "Finishing.")
-      : a.state === "done" ? `Aligned. Pointing error ${a.error_deg.toFixed(2)}°.`
+      : a.state === "done" ? `Aligned with ${a.points.filter(p => p.state === "solved").length} of ${a.points.length} photos. `
+        + `They agree to ${a.error_deg < 0.01 ? "better than 0.01" : a.error_deg.toFixed(2)}° (the full Moon is 0.5° wide).`
       : a.state === "failed" ? `Not aligned: ${a.message}`
       : a.state === "cancelled" ? "Not aligned: alignment was stopped."
       : a.message || "Not aligned.",
     a.settings_error].filter(Boolean).join(" "));
+  show("align-notes", a.notes.join(" "));
   toggle("align-start", !active);
   enable("align-start", why);
   $("align-start").classList.toggle("primary", !why);
@@ -309,7 +314,7 @@ function renderAlign(a, why, up) {
   toggle("align-skip", !!failed);
   toggle("align-stop", active);
   for (const id of ["align-retry", "align-skip", "align-stop"]) $(id).disabled = !up;
-  shots($("points"), a.points.map(p => ({ id: p.photo, text: `${p.n} ${STATES[p.state]}` })));
+  shots($("points"), a.points.map(p => ({ id: p.photo, src: p.labelled ?? p.photo, text: `${p.n} ${STATES[p.state]}` })));
 }
 
 function renderPhotos(q, camera, why, up) {
@@ -333,7 +338,7 @@ function renderPhotos(q, camera, why, up) {
       : q.state === "done" ? `${progress}, saved in ${q.folder}.`
       : q.state === "cancelled" ? `Stopped. ${progress}.` : `${q.message} ${progress}.`,
     q.settings_error].filter(Boolean).join(" "));
-  shots($("photos"), q.photos.map(p => ({ id: p.id, text: p.name })));
+  shots($("photos"), q.photos.map(p => ({ id: p.id, src: p.id, text: p.name })));
 }
 
 function shots(list, items) {
@@ -344,9 +349,9 @@ function shots(list, items) {
   while (list.children.length > items.length) list.lastChild.remove();
   items.forEach((item, i) => {
     let li = list.children[i];
-    if (!li || li.dataset.id !== String(item.id)) {
+    if (!li || li.dataset.id !== String(item.src)) {
       const fresh = document.createElement("li");
-      fresh.dataset.id = item.id;
+      fresh.dataset.id = item.src;
       if (item.id == null) {
         const blank = document.createElement("div");
         blank.className = "blank";
@@ -354,7 +359,7 @@ function shots(list, items) {
       } else {
         const button = document.createElement("button");
         const img = document.createElement("img");
-        img.src = `/api/photos/${item.id}.jpg`;
+        img.src = `/api/photos/${item.src}.jpg`;
         img.alt = "";
         button.append(img);
         button.onclick = () => { pinned = item.id; render(); };
@@ -394,7 +399,8 @@ function renderView() {
   const { camera, mount } = status;
   const id = shownPhoto();
   const live = id == null && camera.state === "ready" && !camera.live.error ? liveUrl : null;
-  const src = id != null ? `/api/photos/${id}.jpg` : live;
+  const labelled = status.alignment.points.find(p => p.photo === id)?.labelled;     // comes a little later
+  const src = id != null ? `/api/photos/${labelled ?? id}.jpg` : live;
   const img = $("view");
   if (!src) img.removeAttribute("src");
   else if (img.getAttribute("src") !== src) img.src = src;

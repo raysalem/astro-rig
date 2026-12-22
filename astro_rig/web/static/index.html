@@ -15,6 +15,7 @@
 <header>
   <div class="top">
     <span class="version" id="version">%VERSION%</span>
+    <strong id="simulated" class="badge" hidden>Simulated: no real mount or camera</strong>
     <span id="mount-line">Mount: loading</span>
     <span id="camera-line">Camera: loading</span>
     <button id="night">Night mode</button>
@@ -52,6 +53,7 @@
     <div class="pane" role="tabpanel" id="panel-align" aria-labelledby="tab-align">
       <p id="align-text"></p>
       <ol id="points" class="shots"></ol>
+      <p class="why" id="align-notes"></p>
       <div class="actions">
         <button id="align-start">Start alignment</button>
         <button id="align-retry" class="primary" hidden>Retry point</button>
