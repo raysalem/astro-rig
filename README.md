@@ -1,4 +1,4 @@
-﻿# astro-rig
+# astro-rig
 
 Drive a GoTo telescope mount and a camera from one program: plate-solve alignment, a fast sky check, GoTo and a live stack.
 
@@ -19,9 +19,6 @@ uv run astro-rig --version
 
 ## Learn more
 [How it works](docs/DETAILS.md) · [Plans](docs/plans/) · [TODO](docs/TODO.md) · [Issues](docs/ISSUES.md)
-
-## License
-Not chosen yet.
 
 ## License
 MIT, see [LICENSE](LICENSE). Credits: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
