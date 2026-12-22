@@ -1,9 +1,9 @@
 # Credits and third-party notices
 
-astro-rig will be free and open source; its own licence is not chosen yet (owner, 2026-12-21). It builds on the work below. Each item keeps its own licence.
+astro-rig's own code is MIT-licensed (see [LICENSE](LICENSE)). It builds on the work below. Each item keeps its own licence.
 
 ## Data in this repository
-- **OpenNGC**, (c) Mattia Verga and contributors, https://github.com/mattiaverga/OpenNGC, CC BY-SA 4.0. Deep-sky positions, sizes and magnitudes in `astro_rig/pointing/objects.py`. That table stays under CC BY-SA 4.0 whatever licence the code gets: keep the credit, and share changes to the table under the same terms.
+- **OpenNGC**, (c) Mattia Verga and contributors, https://github.com/mattiaverga/OpenNGC, CC BY-SA 4.0. Deep-sky positions, sizes and magnitudes in `astro_rig/pointing/objects.py`. That table stays under CC BY-SA 4.0 although the code is MIT: keep the credit, and share changes to the table under the same terms.
 - **d3-celestial**, (c) Olaf Frohn, https://github.com/ofrohn/d3-celestial, BSD-3-Clause. Bright-star data (based on Hipparcos), and the cross-check of the deep-sky positions.
 
 ## Used, not stored here

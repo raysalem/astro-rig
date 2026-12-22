@@ -22,3 +22,6 @@ uv run astro-rig --version
 
 ## License
 Not chosen yet.
+
+## License
+MIT, see [LICENSE](LICENSE). Credits: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
