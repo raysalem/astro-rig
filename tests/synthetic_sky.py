@@ -13,10 +13,10 @@ CENTRE, ROLL = (84.0, 3.0), 30.0
 ROTATION = 210.0                   # "up" in the photo: position angle on the sky, from the matrix below
 
 
-def use_catalogue(monkeypatch, folder, naming=True):
-    """Points astro-id at a folder with 9000 random stars plus the Belt; with ``naming`` the other files too."""
+def use_catalogue(monkeypatch, folder, naming=True, stars=9000):
+    """Points astro-id at a folder with ``stars`` random stars plus the Belt; with ``naming`` the other files too."""
     rng = np.random.default_rng(3)
-    n = 9000
+    n = stars
     ra, dec = rng.uniform(0, 360, n), np.degrees(np.arcsin(rng.uniform(-1, 1, n)))
     mag = np.clip(7.8 + np.log10(np.maximum(rng.random(n), 1e-9)) / 0.5, 1.0, 7.8)
     hips = np.r_[np.arange(200001, 200001 + n), list(BELT)]
@@ -51,13 +51,16 @@ def true_wcs() -> WCS:
     return w
 
 
-def photo(faintest=7.8, sky=12.0) -> bytes:
+def photo(faintest=7.8, sky=12.0, crowd=0) -> bytes:
+    """``crowd``: that many faint stars the catalogue does not have, as every real photo shows."""
     cat = data.hipparcos()
     img = np.full((H, W), sky)
     x, y = solve.safe_world2pix(true_wcs(), cat.ra, cat.dec, W, H)
     ok = np.isfinite(x) & (x > 8) & (y > 8) & (x < W - 9) & (y < H - 9) & (cat.vmag <= faintest)
+    rng = np.random.default_rng(2)
+    xs, ys = np.r_[x[ok], rng.uniform(9, W - 10, crowd)], np.r_[y[ok], rng.uniform(9, H - 10, crowd)]
     g = np.arange(-6, 7)
-    for a, b, m in zip(x[ok], y[ok], cat.vmag[ok]):
+    for a, b, m in zip(xs, ys, np.r_[cat.vmag[ok], rng.uniform(7, 8.5, crowd)]):
         i, j = round(a), round(b)
         img[j - 6:j + 7, i - 6:i + 7] += 60 * 10 ** (-0.4 * (m - 7)) * np.exp(
             -((g[None, :] + i - a) ** 2 + (g[:, None] + j - b) ** 2) / (2 * 1.3 ** 2))

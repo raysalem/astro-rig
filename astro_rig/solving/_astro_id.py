@@ -14,7 +14,7 @@ from astro_id import data
 from astro_id import solve as engine
 from astro_id.imageio import ExifInfo, read_exif
 
-__all__ = ["ExifInfo", "engine", "read_exif"]
+__all__ = ["ExifInfo", "data", "engine", "read_exif"]
 
 
 @dataclass(frozen=True)

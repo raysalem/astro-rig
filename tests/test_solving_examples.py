@@ -3,6 +3,7 @@
 Needs ASTAP with W08. Without the Hipparcos file the solves are checked against ASTAP's own W08 stars instead, and
 the names cannot be checked (that test then says which files are missing)."""
 import json
+from datetime import datetime, timezone
 import os
 import tomllib
 from pathlib import Path
@@ -10,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 import pytest
+from astropy.wcs import WCS
 
 import synthetic_sky as sky
 from astro_id import solve as engine
@@ -65,3 +67,26 @@ def test_names_like_astro_id(name):
                      clock_confirmed=True)
     assert set(expected(name)["tags"]) <= set(out.tags(80))
     assert set(out.tags(85)) <= set(expected(name)["tags"]) | set(expected(name)["borderline"])
+
+
+def test_wrong_clock_draws_no_bodies_that_are_not_there(star_catalogue):
+    """Frame 05 with a clock months off: Sun, Moon, Mercury, Venus and Jupiter were drawn on empty sky."""
+    if A.missing_files():
+        pytest.skip("catalogue files missing: " + ", ".join(f.name for f in A.missing_files()))
+    jpeg = (FOLDER / f"{NAMES[4]}.jpg").read_bytes()
+    r = Solver(limit_s=60).solve(jpeg)
+    out = A.annotate(r.solution, datetime(2027, 8, 30, 13, tzinfo=timezone.utc), jpeg=jpeg)
+    assert {"Sun", "Moon", "Mercury", "Venus", "Jupiter"} <= set(out.left_out)
+    assert not {i["label"] for i in out.payload["items"]} & set(out.left_out)
+
+
+def test_a_wrong_start_on_a_real_photo_is_refused(star_catalogue, monkeypatch):
+    def elsewhere(gray, scale, w, h, *_a, **_k):       # the photo is at RA 67, Dec 11
+        wcs = WCS(naxis=2)
+        wcs.wcs.ctype = ["RA---TAN", "DEC--TAN"]
+        wcs.wcs.crval, wcs.wcs.crpix = [210.0, -20.0], [w / 2, h / 2]
+        wcs.wcs.cd = [[-scale, 0], [0, scale]]
+        return wcs
+    monkeypatch.setattr(engine, "solve_with_astap", elsewhere)
+    r = Solver(limit_s=60).solve((FOLDER / f"{NAMES[3]}.jpg").read_bytes())
+    assert not r.ok and (r.code, r.grade) == ("weak", "C") and r.stars > 100 and r.residual_px > 5
