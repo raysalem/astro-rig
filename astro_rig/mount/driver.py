@@ -27,7 +27,6 @@ from .protocol import Dev, Packet
 
 USB_ID = (0x067B, 0x23D3)          # Prolific PL2303GL in the NexStar+ hand control
 SPEEDS = {"slow": 4, "medium": 6, "fast": 8}       # fixed rates of the motor boards
-AXES = {"az": Dev.AZM, "alt": Dev.ALT}
 
 KEEP_ALIVE_S = 0.6
 JOG_MAX_S = 30.0
@@ -85,7 +84,7 @@ class _Motion:
     gen: int
     alt_low: float                 # measured altitude must stay inside these
     alt_high: float
-    jog: tuple[str, int, str] | None = None            # axis, direction, speed; None = GoTo
+    jog: tuple[int, int, str] | None = None            # az, alt, speed; None = GoTo
     press: str = ""                # which button press may keep the jog alive
     ended: str | None = None       # why it was stopped: the first reason counts; "" = somebody asked
     started: float = field(default_factory=time.monotonic)
@@ -178,14 +177,15 @@ class Mount:
             return "stopping"
         return self._claimed or ("jog" if self._motion else "idle")
 
-    def jog(self, axis: str, direction: int, speed: str) -> str:
-        """Start a move and return once the mount has acknowledged it. The returned press is what
+    def jog(self, az: int, alt: int, speed: str) -> str:
+        """Start a move and return once every motor in it has acknowledged. `az` and `alt` are -1, 0 or
+        +1, not both 0; with both set the motors run together. The returned press is what
         keep_alive() needs. The same jog again takes the running one over (the old press no longer
         counts, the 30 s cap goes on); a different one first stops the running one. Refused during
         a GoTo."""
-        if axis not in AXES or direction not in (1, -1) or speed not in SPEEDS:
-            raise ValueError(f"no such move: {axis!r} {direction!r} {speed!r}")
-        wanted, press = (axis, direction, speed), secrets.token_hex(4)
+        if az not in (-1, 0, 1) or alt not in (-1, 0, 1) or az == alt == 0 or speed not in SPEEDS:
+            raise ValueError(f"no such move: {az!r} {alt!r} {speed!r}")
+        wanted, press = (az, alt, speed), secrets.token_hex(4)
         with self._cv:
             m = self._motion
             if m and m.jog == wanted and not self._unconfirmed:
@@ -200,17 +200,20 @@ class Mount:
             self._start_jog(self._begin(asked), wanted, press)
         return press
 
-    def _start_jog(self, gen: int, wanted: tuple[str, int, str], press: str) -> None:
-        axis, direction, speed = wanted
+    def _start_jog(self, gen: int, wanted: tuple[int, int, str], press: str) -> None:
+        d_az, d_alt, speed = wanted
         self._read_position(gen)
-        why = self._limit_ahead(axis, direction)
+        why = self._limit_ahead(d_az, d_alt)
         if why:
             raise MountError(f"cannot move: {why}")
         alt = self._alt()
         motion = _Motion(gen, min(self.alt_floor, alt) - 0.1, max(self.alt_ceiling, alt) + 0.1, wanted, press)
         self._set_motion(motion)               # outside: a refusal here must not stop anything
         with self._stop_on_error(motion):
-            self._ask(aux.move(AXES[axis], direction * SPEEDS[speed]), gen=gen)
+            # altitude last: the axis that can hit something never runs while azimuth is still to start
+            for axis, direction in ((Dev.AZM, d_az), (Dev.ALT, d_alt)):
+                if direction:
+                    self._ask(aux.move(axis, direction * SPEEDS[speed]), gen=gen)
             self._check_gen(gen)
 
     def keep_alive(self, press: str | None = None) -> None:
@@ -567,12 +570,12 @@ class Mount:
             return f"cable limit, {self.az_travel:g} degrees from the start"
         return None
 
-    def _limit_ahead(self, axis: str, direction: int) -> str | None:
-        if axis == "alt" and direction < 0 and self._alt() <= self.alt_floor:
+    def _limit_ahead(self, d_az: int, d_alt: int) -> str | None:
+        if d_alt < 0 and self._alt() <= self.alt_floor:
             return f"altitude floor {self.alt_floor:g} degrees"
-        if axis == "alt" and direction > 0 and self._alt() >= self.alt_ceiling:
+        if d_alt > 0 and self._alt() >= self.alt_ceiling:
             return f"altitude ceiling {self.alt_ceiling:g} degrees"
-        if axis == "az" and self._travel * direction >= self.az_travel:
+        if self._travel * d_az >= self.az_travel:
             return f"cable limit, {self.az_travel:g} degrees from the start"
         return None
 
