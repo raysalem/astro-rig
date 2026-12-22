@@ -1,0 +1,4 @@
+[submodule "vendor/astro-id"]
+	path = vendor/astro-id
+	url = ../astro-id.git
+	branch = dev

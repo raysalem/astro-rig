@@ -39,6 +39,7 @@ What the code cannot tell you. Do not re-describe code here: an agent reads the 
 | 2026-12-20 | Sky check doubles as alignment | Saves a separate alignment pass; meets the 5 min target | Separate SkyAlign then survey |
 | 2026-12-20 | Sony camera over USB through the Windows MTP driver's vendor-command passthrough (WPD MTP_EXT), Sony PTP ops from libgphoto2 as reference; exposure set from the PC (dial on M) | Works on the A7R IV with no install, licence or form; the owner asked for the simplest route | Sony Camera Remote SDK (application form, C++ wrapper), python-gphoto2 (no Windows wheels; needs a WinUSB driver swap), WIA TakePicture (not implemented by the driver) |
 | 2026-12-20 | Reuse ASTAP solving and stacking from astro-id rather than copying | Already built and tested | New solver wrapper |
+| 2026-12-21 | astro-id as a pinned git submodule in `vendor/`, sparse, used only by `solving/` and `annotate/` | One copy of the solver; updates are a deliberate pin change | Copying its files (fixes would not travel); a shared repo now (later, once its core is separated) |
 
 ## Gotchas
 - The WiFi module likely accepts one TCP client: close the SkyPortal phone app before connecting.
@@ -53,6 +54,8 @@ What the code cannot tell you. Do not re-describe code here: an agent reads the 
 - The hand control's USB port has two modes, and which one is active can change between sessions (cause unknown): raw AUX at 115200 (2026-12-20) or the NexStar protocol at 9600 (2026-12-21, firmware 5.31, no answer at 115200). `--mode auto` sends an echo (`Kx`) at 9600 first. In NexStar mode motor commands go through `P` passthrough: `P, 1+n, device, command, 3 data bytes, reply length`; the reply is that many bytes then `#`. If the motor does not answer, one extra byte comes before the `#`, so a lone `#` check is not an acknowledgement.
 - On that SE (both motor boards firmware 5.20), command acks carry one data byte `01` (INDI expects none), GET_VER answers 2 bytes (`05 14` = 5.20) instead of 4, positions read 0/0 at power-on before any alignment, and the hand control itself did not answer GET_VER at 0x04 or 0x0D.
 - Fixed rate 7 on AZM = 1.04 deg/s (4 s nudges, readback steady after stop, returned within 0.03 deg).
+
+- The astro-id submodule has a relative URL (`../astro-id.git`), so it is found next to wherever astro-rig was cloned from. Sparse settings are not stored in the repo, so a fresh clone needs: `git submodule update --init --no-checkout vendor/astro-id`, then in `vendor/astro-id`: `git sparse-checkout set --no-cone /astro_id/ /pyproject.toml /README.md /LICENSE /THIRD_PARTY_NOTICES.md` and `git checkout <pinned commit>`. A full checkout works too. The first import after install is slow (tens of seconds on the laptop), later ones are not.
 
 ## Sources (checked 2026-12-20)
 - INDI Celestron AUX driver: https://stellarmate.com/devices/mounts/celestron/248-celestron-aux.html

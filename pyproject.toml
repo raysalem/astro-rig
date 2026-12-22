@@ -4,6 +4,7 @@ version = "0.5.0"
 description = "Drive a GoTo mount and a camera: plate-solve alignment, sky check, GoTo, live stack."
 requires-python = ">=3.12"
 dependencies = [
+    "astro-id",
     "astropy>=8.0.3",
     "comtypes>=1.5.0",
     "fastapi>=0.168.4",
@@ -25,6 +26,14 @@ build-backend = "hatchling.build"
 [tool.pytest.ini_options]
 markers = ["hw: needs the real mount or camera connected"]
 pythonpath = ["."]
+
+[tool.uv.workspace]
+members = [
+    "vendor/astro-id",
+]
+
+[tool.uv.sources]
+astro-id = { workspace = true, editable = true }
 
 [dependency-groups]
 dev = [
