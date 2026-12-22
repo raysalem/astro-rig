@@ -2,20 +2,32 @@
 
 Drive a GoTo telescope mount and a camera from one program: plate-solve alignment, a fast sky check, GoTo and a live stack.
 
-Status: planning and Phase 0 hardware spikes. Nothing here drives hardware yet.
+Status: early. The control screen runs a whole alignment, object GoTo and photo sequence on a **simulated** mount and camera. With real devices the camera, live view, photos and the hold-to-move arrows are enabled; alignment and object GoTo stay off until they have been checked on the real mount. Tested hardware: Celestron NexStar 5SE through its NexStar+ hand control (USB), Sony A7R IV (USB), Windows 11.
 
 ## Quick start
-
 ```sh
-uv sync
-uv run astro-rig --version
+git clone --recurse-submodules <this repository>
+cd astro-rig
+uv sync --all-packages
+uv run astro-rig serve --sim
 ```
+Then open http://localhost:8765. `--sim` uses no hardware; leave it out for the real mount and camera.
 
-## What it does (planned)
-- Site and time from phone GPS, the PC, a saved site, or typed in.
-- One pass of about 5 wide-field shots that both aligns the mount and maps clear versus blocked sky, in under 5 minutes.
-- Object GoTo limited to clear sky; imaging sequences with a live stack you can watch from a phone.
-- First target: Celestron NexStar SE with the SkyPortal WiFi module and a Sony A7R IV; then any mount and camera meeting the minimum in [docs/DETAILS.md](docs/DETAILS.md).
+Alignment also needs the free solver [ASTAP](https://www.hnsky.org/astap.htm) with a star database (W08 for lenses up to about 85 mm) and astro-id's star catalogues (`uv run astro-id setup`, once).
+
+## Before you move a real mount
+- Stay at the mount with a hand near its power switch. **If it keeps moving after you let go, switch it off.**
+- Level the tube, leave the cables untwisted, then switch the mount on: it counts its angles and cable turns from there and cannot feel being turned by hand.
+- The arrows do not protect the camera from the Sun. Keep the lens capped by day.
+- While it moves, do not close the program or let the computer sleep: a stopped program cannot stop the mount.
+
+## What it does
+- **Align:** photos in several directions, each solved from its stars, give a pointing model of the mount.
+- **Object:** a list of what is well placed now; GoTo with a Sun check, then photo, solve and correct until the object is centred.
+- **Photos:** exposure and count, saved on this computer. The mount does not follow the sky yet, so the page shows the longest exposure without star trails.
+- **Always there:** STOP, arrows, live view, camera settings and saved setups.
+
+Planned: following the sky, a map of clear and blocked sky, live stacking, use from a phone, more mounts and cameras.
 
 ## Learn more
 [How it works](docs/DETAILS.md) · [Plans](docs/plans/) · [TODO](docs/TODO.md) · [Issues](docs/ISSUES.md)

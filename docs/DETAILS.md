@@ -4,19 +4,21 @@ What the code cannot tell you. Do not re-describe code here: an agent reads the 
 
 ## Architecture
 ```
- browser (laptop / phone)  ──HTTP──►  astro-rig server (Python, FastAPI)
-   GUI, live stack, phone GPS          ├─ site+time : phone GPS | PC location | saved sites | manual
-                                       ├─ mount     : adapter (first: Celestron AUX over TCP, WiFi module 1.2.3.4:2000)
+ browser (this computer)   ──HTTP──►  astro-rig server (Python, FastAPI, 127.0.0.1:8765)
+   control screen                      ├─ site+time : typed in, saved in the data folder; PC clock confirmed by the user
+                                       ├─ mount     : adapter (first: Celestron through the NexStar+ hand control, USB; TCP kept for the WiFi module)
                                        ├─ camera    : adapter (first: Sony PTP vendor ops over USB via the Windows MTP driver, no SDK)
-                                       ├─ solver    : ASTAP (via the astro-id package when available)
+                                       ├─ solver    : ASTAP (via astro-id, submodule)
                                        ├─ pointing  : own alt-az model fit from solved frames (astropy)
-                                       ├─ sky check : survey shots -> clear/blocked mask
-                                       ├─ catalog   : objects above the mask
-                                       └─ stack     : live stacking of solved frames
- Stellarium desktop ──telescope protocol──►  server   (stopgap object picker)
+                                       ├─ sky check : survey shots -> clear/blocked mask (planned)
+                                       ├─ catalog   : objects well placed now (the mask is planned)
+                                       └─ stack     : live stacking of solved frames (planned)
 ```
+Code parts and what each may import: `docs/plans/2026-12-21-gui.md`, held by `tests/test_layers.py`.
 
-## Workflow (one night)
+`astro-rig serve` listens on this computer only. Everything it saves (photos by date, camera setups, `site.json` with the observing location) is in the data folder: `astro-rig` in the home folder, `astro-rig-simulated` with `--sim`. Other web pages are refused (Host, Origin and token checks), but any program or account on this computer can read the site from `/api/status` and use the page.
+
+## Workflow (one night, the target; see the README for what works now)
 1. Site and time: phone GPS through the browser, PC location, a saved site, or typed in. Time from the PC clock; warn if not NTP-synced.
 2. Home: tripod level, mount at its index position, optic level and pointing north.
 3. Sky check + alignment, one pass: 4 shots 90 deg apart in azimuth at about 35 deg altitude, plus the zenith, with a wide lens (reference: 20 mm on full frame, about 84 x 62 deg). Shots are small (JPEG S or downsampled), 2-4 s. A solved frame = clear sky there and one alignment point; an unsolved frame is split into tiles and star counts mark blocked areas. Target under 5 min (about 3 min estimated: 4 slews of 90 deg at 3-4 deg/s, plus 5 x ~10 s shoot/transfer/solve). Option: 8 directions at 45 deg, about 5 min.
@@ -39,6 +41,10 @@ What the code cannot tell you. Do not re-describe code here: an agent reads the 
 | 2026-12-20 | Sky check doubles as alignment | Saves a separate alignment pass; meets the 5 min target | Separate SkyAlign then survey |
 | 2026-12-20 | Sony camera over USB through the Windows MTP driver's vendor-command passthrough (WPD MTP_EXT), Sony PTP ops from libgphoto2 as reference; exposure set from the PC (dial on M) | Works on the A7R IV with no install, licence or form; the owner asked for the simplest route | Sony Camera Remote SDK (application form, C++ wrapper), python-gphoto2 (no Windows wheels; needs a WinUSB driver swap), WIA TakePicture (not implemented by the driver) |
 | 2026-12-20 | Reuse ASTAP solving and stacking from astro-id rather than copying | Already built and tested | New solver wrapper |
+| 2026-12-21 | Mount over USB through the hand control, not WiFi | Works on the owner's rig with one cable, in both of its USB modes | WiFi module (still possible over TCP, not tested) |
+| 2026-12-21 | A stop counts only when the mount acknowledged it and both axes stand still; hold-to-move with a 0.6 s watchdog; arrows frozen during a GoTo | A motor that keeps turning is the main risk; the owner asked for the freeze | Trusting that a stop was sent |
+| 2026-12-21 | Every GoTo keeps 20 deg from the Sun over the whole path, plus margins while the mount is not aligned | Before alignment both angles are guesses | Checking only the end point |
+| 2026-12-21 | Only solver grades A and B count | Grade C can be a wrong position, and it decides where the mount points | Accepting every solve |
 | 2026-12-21 | astro-id as a pinned git submodule in `vendor/`, sparse, used only by `solving/` and `annotate/` | One copy of the solver; updates are a deliberate pin change | Copying its files (fixes would not travel); a shared repo now (later, once its core is separated) |
 
 ## Gotchas
@@ -55,7 +61,7 @@ What the code cannot tell you. Do not re-describe code here: an agent reads the 
 - On that SE (both motor boards firmware 5.20), command acks carry one data byte `01` (INDI expects none), GET_VER answers 2 bytes (`05 14` = 5.20) instead of 4, positions read 0/0 at power-on before any alignment, and the hand control itself did not answer GET_VER at 0x04 or 0x0D.
 - Fixed rate 7 on AZM = 1.04 deg/s (4 s nudges, readback steady after stop, returned within 0.03 deg).
 
-- The astro-id submodule has a relative URL (`../astro-id.git`), so it is found next to wherever astro-rig was cloned from. Sparse settings are not stored in the repo, so a fresh clone needs: `git submodule update --init --no-checkout vendor/astro-id`, then in `vendor/astro-id`: `git sparse-checkout set --no-cone /astro_id/ /pyproject.toml /README.md /LICENSE /THIRD_PARTY_NOTICES.md` and `git checkout <pinned commit>`. A full checkout works too. The first import after install is slow (tens of seconds on the laptop), later ones are not.
+- The astro-id submodule has a relative URL (`../astro-id.git`), so it is found next to wherever astro-rig was cloned from; for a local clone set `git config submodule.vendor/astro-id.url <where astro-id is>` first. A full checkout works. To save space, in `vendor/astro-id`: `git sparse-checkout set --no-cone /astro_id/ /pyproject.toml /README.md /LICENSE /THIRD_PARTY_NOTICES.md` (not stored in the repo). The first import after install is slow (tens of seconds on the laptop), later ones are not.
 
 ## Sources (checked 2026-12-20)
 - INDI Celestron AUX driver: https://stellarmate.com/devices/mounts/celestron/248-celestron-aux.html
