@@ -102,7 +102,8 @@ def test_move_and_stop_builders():
     stops = aux.stop_all()
     assert {p.dst for p in stops} == {Dev.AZM, Dev.ALT}
     assert all(p.data in (b"\x00", b"\x00\x00\x00") for p in stops)
-    assert [p.cmd for p in aux.stop(Dev.AZM)] == [Cmd.SET_POS_GUIDERATE, Cmd.MOVE_POS]
+    assert [p.cmd for p in aux.stop(Dev.AZM)] == [Cmd.MOVE_POS, Cmd.SET_POS_GUIDERATE]
+    assert [(p.dst, p.cmd) for p in stops[:2]] == [(Dev.AZM, Cmd.MOVE_POS), (Dev.ALT, Cmd.MOVE_POS)]
 
 
 def test_goto_wraps_steps():

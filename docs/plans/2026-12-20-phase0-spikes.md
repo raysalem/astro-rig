@@ -34,7 +34,7 @@ Navigation: text search (INDI source is C++). Source: indi-3rdparty `indi-celest
 | 5 | Solve probe: run ASTAP on the downloaded frame (needs a night frame or a saved sample) | `spikes/solve_probe.py` | Claude (laptop) | 4 | open | |
 
 ## Decisions
-- 2026-12-21, subtask 2d: the hand control answers one command at a time and may take 3.5 s, so the link always waits for the full reply before the next command, and after an interrupt it first collects the outstanding reply. A nudge can therefore overrun its cap by one reply wait (3.5 s) if the hand control goes silent; the stop is still sent.
+- 2026-12-21, subtask 2d: the hand control answers one command at a time and may take 3.5 s, but normal replies take milliseconds. No reply within 1 s ends the move: the stop goes out at once without waiting, then the link gets back in step with an echo and repeats the stop until all four packets are acknowledged. Anything less is reported as NOT CONFIRMED: switch the mount off. `MOVE 0` is sent before guide rate 0.
 - 2026-12-21: settings are checked by read-back, never by the response code: a locked body answers 0x2001 (OK) and changes nothing. Settings stay on the body after the probe ends; the probe prints old -> new.
 - 2026-12-20, owner asked for something simpler than the SDK: the camera spike tries plain PTP capture via the Windows built-in driver first, with settings on the camera body; the SDK becomes the fallback.
 - Probe moves AZM only unless `--axes` names ALT: ALT direction is unknown and the camera may be on the arm.
@@ -56,6 +56,8 @@ Navigation: text search (INDI source is C++). Source: indi-3rdparty `indi-celest
 - Owner's decision 2026-12-20: bugs go to GitHub Issues on a private repo created for Issues only (no code pushed); docs/ISSUES.md only lists them; I-1 is GitHub #1.
 
 - dev-notes-reviewer, changes needed, 2026-12-21, attempt 1 (subtask 4b), set/read-back logic sound; fixed: decimal shutter times that are not whole tenths are refused instead of rounded, the bad-argument test stubs the camera; also taken: main-level test of all settings, exposure-aware image wait, 30 s limit, infinity as a usage error, mode in the locked message.
+- dev-notes-reviewer, pass, 2026-12-21, attempt 2 (subtask 4b), attempt-1 findings fixed.
+- dev-notes-reviewer, changes needed, 2026-12-21, attempt 1 (subtask 2d), the hand control's error reply could give a false stop ack, MOVE 0 went out late, Ctrl+C could drop a stop, stop success ignored acks, DETAILS not updated. Fixed: exact-length replies followed by silence, echo resync, 1 s ack limit, MOVE 0 first, stops repeated until acknowledged, Ctrl+C held back while stopping; a test for each.
 
 ## Open for the next dev
 - Camera: settings and the manual-focus shot are done (4b). Left: a night frame for the solve probe (5).

@@ -201,8 +201,20 @@ def test_main_applies_every_setting_before_the_shot(tmp_path, monkeypatch):
 def test_set_prop_refuses_a_locked_property():
     body = FakeBody(enabled=2)
     with pytest.raises(cp.CameraError, match="locked"):
-        cp.Sony(body).set_prop(cp.DPC_ISO, 800, "iso")
+        cp.Sony(body).set_prop(cp.DPC_ISO, 800, "iso", wait_s=0)
     assert body.writes == []
+
+
+def test_set_prop_waits_for_the_lock_after_a_shot():
+    body = FakeBody(enabled=2)
+    real, reads = body.read, []
+
+    def read(op, *params):
+        reads.append(op)
+        body.enabled = 1 if len(reads) > 2 else 2
+        return real(op, *params)
+    body.read = read
+    assert cp.Sony(body).set_prop(cp.DPC_ISO, 800, "iso") == 0xFFFFFF and body.iso == 800
 
 
 def test_set_prop_ok_response_without_change_fails():

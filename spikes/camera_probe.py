@@ -401,12 +401,17 @@ class Sony:
 
         The response code is not proof: a locked body answers OK and ignores the write.
         """
-        desc = self.descs().get(code)
-        if desc is None:
-            raise CameraError(f"{name}: the camera does not report 0x{code:04X}")
-        dt, enabled, old = desc
-        if old == value:
-            return old
+        until = time.monotonic() + wait_s
+        while True:                                       # the body locks everything briefly after a shot
+            desc = self.descs().get(code)
+            if desc is None:
+                raise CameraError(f"{name}: the camera does not report 0x{code:04X}")
+            dt, enabled, old = desc
+            if old == value:
+                return old
+            if enabled == 1 or time.monotonic() > until:
+                break
+            time.sleep(0.1)
         if enabled != 1:
             mode = self.props().get(DPC_EXPOSURE_MODE)
             raise CameraError(f"{name} is locked by the camera (exposure mode {mode}; 1 = M: is the dial on M?)")

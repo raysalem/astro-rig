@@ -131,11 +131,14 @@ class FakeMount:
 class FakeHandControl(FakeMount):
     """The same mount behind the NexStar+ hand control: NexStar commands, "P" passthrough.
 
-    `reply_delay` delays every reply; `mute_moves` swallows the reply to a real move.
+    `reply_delay` delays every reply; `mute_after_move` obeys but never answers again once an axis
+    has moved; `dead_motors` never answers for the motors (one extra byte, then '#').
     """
 
-    def __init__(self, reply_delay=0.0, mute_moves=False, **kw):
-        self.reply_delay, self.mute_moves = reply_delay, mute_moves
+    def __init__(self, reply_delay=0.0, mute_after_move=False, dead_motors=False, **kw):
+        self.reply_delay, self.mute_after_move, self.dead_motors = reply_delay, mute_after_move, dead_motors
+        self.mute = False
+        self.log: list[tuple[float, Packet]] = []
         super().__init__(**kw)
 
     def _handle(self, conn):
@@ -158,16 +161,18 @@ class FakeHandControl(FakeMount):
                         p = Packet(Dev.APP, cmd[2], cmd[3], cmd[4:4 + cmd[1] - 1])
                         with self.lock:
                             self.received.append(p)
+                            self.log.append((time.monotonic(), p))
                         is_move = p.cmd in (Cmd.MOVE_POS, Cmd.MOVE_NEG) and p.data != b"\x00"
-                        r = self._apply(p)
+                        r = None if self.dead_motors else self._apply(p)
                         if is_move and self.die_on_first_move:
                             self.die_on_first_move = False
                             return
-                        if r is None or (is_move and self.mute_moves):
-                            continue
-                        out = r.data[:cmd[7]] + b"#"
+                        self.mute = self.mute or (is_move and self.mute_after_move)
+                        out = b"\x00" * (cmd[7] + 1) + b"#" if r is None else r.data[:cmd[7]] + b"#"
                     else:
                         out = {b"K": cmd[1:] + b"#", b"V": b"\x05\x1f#"}.get(cmd[:1], b"")
+                    if self.mute:
+                        continue
                     time.sleep(self.reply_delay)
                     try:
                         conn.sendall(out)

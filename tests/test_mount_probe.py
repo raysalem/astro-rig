@@ -82,7 +82,7 @@ def test_alt_drop_aborts_and_stops(mount):
 @pytest.mark.parametrize("mount", [{"die_on_first_move": True}], indirect=True)
 def test_link_loss_stops_on_new_link(mount):
     res, log = run(mount, move=True, rate=7, secs=0.4)
-    assert "stop on a new link sent" in res.aborted
+    assert "stop on a new link confirmed" in res.aborted
     assert not mount.moving()
     assert log.count("connected 127.0.0.1") >= 2
 
@@ -147,7 +147,7 @@ def test_serial_path_like_the_hand_control_usb_port(mount):
 @pytest.mark.parametrize("mount", [{"die_on_first_move": True}], indirect=True)
 def test_serial_link_loss_closes_then_stops_on_new_link(mount):
     res, log = run(mount, serial=True, move=True, rate=7, secs=0.4)
-    assert "stop on a new link sent" in res.aborted
+    assert "stop on a new link confirmed" in res.aborted
     assert not mount.moving()
 
 
@@ -229,17 +229,100 @@ def test_hc_nudges_and_stops(hc):
     assert {p.dst for p in hc.received[-4:]} == {Dev.AZM, Dev.ALT}
 
 
-@pytest.mark.parametrize("hc", [{"mute_moves": True}], indirect=True)
-def test_hc_silent_after_move_still_stops(hc, monkeypatch):
-    monkeypatch.setattr(mount_probe, "HC_REPLY_S", 0.5)
-    run_hc(hc, move=True, rate=7, secs=0.2, axes=(Dev.AZM,))
-    assert moves(hc) and not hc.moving()
+def move_to_stop_s(m):
+    """Seconds from the first real move to the first "move at rate 0" on that axis."""
+    t0, first = next((t, p) for t, p in m.log if p.cmd in (Cmd.MOVE_POS, Cmd.MOVE_NEG) and p.data != b"\x00")
+    return next(t for t, p in m.log if t > t0 and p.dst == first.dst and p.cmd == Cmd.MOVE_POS and p.data == b"\x00") - t0
+
+
+@pytest.mark.parametrize("hc", [{"mute_after_move": True}], indirect=True)
+def test_hc_silent_after_move_stops_fast_and_says_unconfirmed(hc, monkeypatch):
+    monkeypatch.setattr(mount_probe, "HC_REPLY_S", 0.2)
+    monkeypatch.setattr(mount_probe, "STOP_ROUNDS", 1)
+    res, _ = run_hc(hc, move=True, rate=7, secs=5, axes=(Dev.AZM,))
+    assert not hc.moving() and move_to_stop_s(hc) < 1.5
+    assert "NOT CONFIRMED: switch the mount off" in res.aborted and res.nudges == []
+
+
+@pytest.mark.parametrize("hc", [{"direction": {Dev.ALT: -1}}], indirect=True)
+def test_hc_slow_replies_stop_within_the_ack_limit(hc):
+    link = mount_probe.HandControlLink(mount_probe.Endpoint(serial=f"socket://127.0.0.1:{hc.port}"), io.StringIO())
+    real = hc._apply
+
+    def slow_from_the_move_on(p):
+        if p.cmd == Cmd.MOVE_POS and p.data != b"\x00":
+            hc.reply_delay = 1.3
+        elif p.cmd == Cmd.MOVE_POS:                        # the stop: answers are quick again
+            hc.reply_delay = 0.0
+        return real(p)
+    hc._apply = slow_from_the_move_on
+    with pytest.raises(mount_probe.ProbeAbort, match="no answer to the ALT move"):
+        mount_probe.nudge(link, Dev.ALT, 9, 5, 3.0)
+    link.close()
+    assert not hc.moving()
+    assert hc.deg(Dev.ALT) > 20 - 4.0 * 1.6               # 4 deg/s for the ack limit plus one reply in progress
+
+
+@pytest.mark.parametrize("hc", [{"dead_motors": True}], indirect=True)
+def test_hc_motor_that_never_answers_is_not_a_confirmed_stop(hc):
+    ep = mount_probe.Endpoint(serial=f"socket://127.0.0.1:{hc.port}", hand_control=True)
+    link = mount_probe.open_link(ep, io.StringIO())
+    assert mount_probe.send_stop_all(link) is False
+    link.close()
+    assert mount_probe.emergency_stop(ep, io.StringIO(), tries=1) is False
+
+
+def test_hc_late_terminator_is_not_the_next_ack():
+    """The motor-did-not-answer form arriving in two pieces: 00, then '#' 2 ms later."""
+    class Port:
+        name, q = "scripted", b""
+
+        def write(self, raw):
+            self.q = (raw[1:] + b"#") if raw[:1] == b"K" else b"\x00#"
+
+        def read(self, timeout):
+            out, self.q = self.q[:1], self.q[1:]
+            return out
+
+        def close(self):
+            pass
+
+    class Ep:
+        def open(self, timeout):
+            return Port()
+    link = mount_probe.HandControlLink(Ep(), io.StringIO())
+    assert [link.request(p) for p in aux.stop_all()] == [None] * 4
+
+
+def test_ctrl_c_twice_on_the_same_stop_packet_still_stops(hc, monkeypatch):
+    real, hits = mount_probe.HandControlLink.request, []
+
+    def request(self, p, timeout=1.0):
+        if p.cmd == Cmd.MOVE_POS and p.data == b"\x00" and len(hits) < 2:
+            hits.append(1)
+            raise KeyboardInterrupt
+        return real(self, p, timeout)
+    link = mount_probe.HandControlLink(mount_probe.Endpoint(serial=f"socket://127.0.0.1:{hc.port}"), io.StringIO())
+    link.request(aux.move(Dev.AZM, 7))
+    monkeypatch.setattr(mount_probe.HandControlLink, "request", request)
+    assert mount_probe.send_stops(link, aux.stop(Dev.AZM)) is True
+    link.close()
+    assert len(hits) == 2 and not hc.moving()
+
+
+def test_real_ctrl_c_is_held_back_while_stopping():
+    import signal
+    with mount_probe.deferred_interrupt() as pressed:
+        signal.raise_signal(signal.SIGINT)
+    assert pressed
+    with pytest.raises(KeyboardInterrupt):
+        signal.raise_signal(signal.SIGINT)
 
 
 @pytest.mark.parametrize("hc", [{"die_on_first_move": True}], indirect=True)
 def test_hc_link_loss_stops_on_new_link(hc):
     res, _ = run_hc(hc, move=True, rate=7, secs=0.3)
-    assert "stop on a new link sent" in res.aborted
+    assert "stop on a new link confirmed" in res.aborted
     assert not hc.moving()
 
 
@@ -263,7 +346,7 @@ def test_hc_ctrl_c_while_waiting_for_the_move_reply(hc, monkeypatch):
     res, log = run_hc(hc, move=True, rate=7, secs=0.5)
     assert fired and res.aborted == "KeyboardInterrupt"
     assert not hc.moving()
-    assert "stale" not in log and "no valid reply" not in log
+    assert "in step again" in log and "NOT CONFIRMED" not in log
 
 
 def test_detect_mode(hc, mount, monkeypatch):

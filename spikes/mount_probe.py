@@ -23,8 +23,11 @@ Run from the repo root:
 from __future__ import annotations
 
 import argparse
+import contextlib
+import signal
 import socket
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -38,6 +41,9 @@ DEFAULT_BAUD = 115200      # NexStar+ hand control mini-USB, AUX passthrough (me
 MAX_SECS = 5.0
 HC_BAUD = 9600             # NexStar protocol, same port (measured 2026-12-21)
 HC_REPLY_S = 3.5           # the hand control may take this long to answer (NexStar protocol document)
+HC_QUIET_S = 0.03          # a good reply is followed by silence (30 byte times at 9600 baud)
+ACK_S = 1.0                # normal answers take milliseconds; later than this = stop the mount
+STOP_ROUNDS = 3
 VERSION_DEVICES = (Dev.MB, Dev.HC, Dev.HCP, Dev.AZM, Dev.ALT, Dev.WIFI, Dev.GPS, Dev.BAT)
 
 
@@ -162,6 +168,9 @@ class Link:
         self._note(f"   no reply to {p} within {timeout}s")
         return None
 
+    def urgent(self, packets: list[Packet]) -> None:
+        """Hook: send stops at once when earlier replies are missing (raw AUX never waits for them)."""
+
     def close(self) -> None:
         try:
             self.io.close()
@@ -173,55 +182,81 @@ class HandControlLink(Link):
     """AUX motor commands wrapped in the hand control's NexStar "P" passthrough.
 
     Request: 'P', 1 + number of data bytes, device, command, 3 data bytes, reply length.
-    Reply: exactly that many bytes, then '#'. Replies carry no address, so only one command
-    may be outstanding: a late reply would otherwise answer the next command.
+    Reply: that many bytes, then '#'. If the motor did not answer, the hand control sends one
+    byte more before the '#' (NexStar protocol document), so length and silence are both checked.
+    Replies carry no address: after any missing or odd reply the link is "dirty" and no later
+    '#' is believed until the hand control has echoed a fresh letter back.
     """
 
     version_devices = (Dev.AZM, Dev.ALT)   # others only cost a 3.5 s wait each
     REPLY_LEN = {Cmd.GET_POSITION: 3, Cmd.GET_VER: 2, Cmd.GET_MODEL: 2, Cmd.SLEW_DONE: 1}
 
     def __init__(self, endpoint: Endpoint, log, timeout: float = 3.0):
-        self._outstanding = 0              # reply bytes still owed after an interrupted command
+        self._dirty = False
+        self._nonce = 0
         super().__init__(endpoint, log, timeout)
+
+    def _write(self, raw: bytes) -> None:
+        self._note(f"TX {raw.hex(' ').upper()}")
+        self._dirty = True                 # until the matching reply is complete
+        self.io.write(raw)
 
     def _collect(self, n: int, timeout: float) -> bytes:
         until = time.monotonic() + timeout
         buf = b""
         while len(buf) < n and (left := until - time.monotonic()) > 0:
-            chunk = self.io.read(left)
-            buf += chunk
-            self._outstanding = max(0, self._outstanding - len(chunk))
+            buf += self.io.read(left)
         return buf
 
-    def command(self, raw: bytes, reply_len: int) -> bytes | None:
-        """Send one NexStar command; the reply without its '#', or None."""
-        if self._outstanding:
-            self._collect(self._outstanding, HC_REPLY_S)
-            self._outstanding = 0
-        while stale := self.io.read(0):
-            self._note(f"RX {stale.hex(' ').upper()}  (stale, dropped)")
-        self._note(f"TX {raw.hex(' ').upper()}")
-        self._outstanding = reply_len + 1
-        self.io.write(raw)
-        got = self._collect(reply_len + 1, HC_REPLY_S)
-        self._outstanding = 0              # answered, or silent past the document's limit
-        self._note(f"RX {got.hex(' ').upper()}")
-        if len(got) != reply_len + 1 or got[-1:] != b"#":
+    def resync(self) -> bool:
+        """Echo a fresh letter; everything before its echo belongs to older commands."""
+        letter = bytes([ord("a") + self._nonce % 26])
+        self._nonce += 1
+        self._write(b"K" + letter)
+        until = time.monotonic() + HC_REPLY_S
+        buf = b""
+        while (left := until - time.monotonic()) > 0:
+            buf += self.io.read(left)
+            if buf.endswith(letter + b"#") and not self.io.read(HC_QUIET_S):
+                self._note(f"RX {buf.hex(' ').upper()}  (in step again)")
+                self._dirty = False
+                return True
+        self._note(f"RX {buf[-64:].hex(' ').upper()}  (hand control does not echo)")
+        return False
+
+    def command(self, raw: bytes, reply_len: int, timeout: float = ACK_S) -> bytes | None:
+        """Send one NexStar command; the reply without its '#', or None if there is no valid one."""
+        if self._dirty and not self.resync():
             return None
+        self._write(raw)
+        got = self._collect(reply_len + 1, timeout)
+        extra = self.io.read(HC_QUIET_S) if len(got) > reply_len else b""
+        self._note(f"RX {(got + extra).hex(' ').upper()}")
+        if len(got) != reply_len + 1 or got[-1:] != b"#" or extra:
+            return None                    # still dirty: the next command resyncs first
+        self._dirty = False
         return got[:-1]
 
-    def request(self, p: Packet, timeout: float = 1.0) -> Packet | None:
-        """`timeout` is ignored: giving up early would mix up replies."""
+    @classmethod
+    def frame(cls, p: Packet) -> bytes:
         if len(p.data) > 3:
             raise aux.AuxError(f"passthrough carries at most 3 data bytes: {p}")
-        n = self.REPLY_LEN.get(p.cmd, 0)
+        return (bytes([ord("P"), 1 + len(p.data), p.dst, p.cmd]) + p.data.ljust(3, b"\x00")
+                + bytes([cls.REPLY_LEN.get(p.cmd, 0)]))
+
+    def request(self, p: Packet, timeout: float = ACK_S) -> Packet | None:
         self._note(f"   {p}")
-        data = self.command(bytes([ord("P"), 1 + len(p.data), p.dst, p.cmd])
-                            + p.data.ljust(3, b"\x00") + bytes([n]), n)
+        data = self.command(self.frame(p), self.REPLY_LEN.get(p.cmd, 0), timeout)
         if data is None:
             self._note(f"   no valid reply to {p}")
             return None
         return Packet(p.dst, p.src, p.cmd, data)
+
+    def urgent(self, packets: list[Packet]) -> None:
+        if self._dirty:
+            for p in packets:
+                self._note(f"   urgent, not waiting for replies: {p}")
+                self._write(self.frame(p))
 
 
 def open_link(endpoint: Endpoint, log, timeout: float = 3.0) -> Link:
@@ -272,31 +307,48 @@ def read_pos(link: Link, axis: int) -> int:
     return aux.parse_position(r)
 
 
-def send_stops(link: Link, packets: list[Packet]) -> int:
-    """Send every stop packet, whatever happens to the ones before it.
+@contextlib.contextmanager
+def deferred_interrupt():
+    """Hold Ctrl+C back while stopping; yields a list that is non-empty if it was pressed."""
+    pressed: list[int] = []
+    if threading.current_thread() is not threading.main_thread():
+        yield pressed
+        return
+    old = signal.signal(signal.SIGINT, lambda *_: pressed.append(1))
+    try:
+        yield pressed
+    finally:
+        signal.signal(signal.SIGINT, old)
 
-    A Ctrl+C during the stop is swallowed (the stop must finish). Returns the
-    number of acks; raises OSError afterwards if any packet could not be sent,
-    so the caller can retry on a new link.
+
+def send_stops(link: Link, packets: list[Packet]) -> bool:
+    """Send every stop packet until the mount has acknowledged each one; True only then.
+
+    False means "not confirmed", never "probably fine". Raises OSError if the link broke.
     """
-    acks, failed = 0, None
-    for p in packets:
-        for _ in range(2):                 # one retry after an interrupt
+    pending = list(packets)
+    for _ in range(STOP_ROUNDS):
+        try:
+            link.urgent(pending)
+        except KeyboardInterrupt:
+            pass                           # the loop below sends them again
+        waiting = []
+        for p in pending:
             try:
-                if link.request(p, timeout=0.5) is not None:
-                    acks += 1
-                break
+                acked = link.request(p, timeout=ACK_S) is not None
             except KeyboardInterrupt:
-                link._note(f"   Ctrl+C during stop; resending {p}")
-            except OSError as e:
-                failed = e
-                break
-    if failed is not None:
-        raise failed
-    return acks
+                link._note(f"   Ctrl+C during stop; {p} goes again")
+                acked = False
+            if not acked:
+                waiting.append(p)
+        pending = waiting
+        if not pending:
+            return True
+    link._note("   stop NOT confirmed: " + ", ".join(str(p) for p in pending))
+    return False
 
 
-def send_stop_all(link: Link) -> int:
+def send_stop_all(link: Link) -> bool:
     return send_stops(link, aux.stop_all())
 
 
@@ -307,7 +359,8 @@ def nudge(link: Link, axis: int, rate: int, secs: float, alt_floor_drop: float,
     alt_start = start if axis == Dev.ALT else None
     t_start = time.monotonic()             # wall-clock cap includes the move's ack wait
     try:
-        link.request(aux.move(axis, rate), timeout=0.5)
+        if link.request(aux.move(axis, rate), timeout=ACK_S) is None:
+            raise ProbeAbort(f"no answer to the {axis.name} move")
         while time.monotonic() - t_start < secs:
             time.sleep(poll)
             if alt_start is not None:
@@ -315,7 +368,12 @@ def nudge(link: Link, axis: int, rate: int, secs: float, alt_floor_drop: float,
                 if drop < -alt_floor_drop:
                     raise ProbeAbort(f"altitude fell {-drop:.2f} deg (limit {alt_floor_drop})")
     finally:
-        send_stops(link, aux.stop(axis))
+        with deferred_interrupt() as pressed:
+            confirmed = send_stops(link, aux.stop(axis))
+    if pressed:
+        raise KeyboardInterrupt
+    if not confirmed:
+        raise ProbeAbort(f"{axis.name} did not confirm the stop")
     elapsed = time.monotonic() - t_start
     time.sleep(0.3)
     a = read_pos(link, axis)
@@ -367,16 +425,21 @@ def probe(endpoint: Endpoint, log, move: bool = False, rate: int = 7,
         res.aborted = f"link error: {e}"
     finally:
         if moved:
-            try:
-                send_stop_all(link)
-            except Exception:              # any failure: retry the stop on a new link
+            with deferred_interrupt() as pressed:
                 try:
-                    link.close()           # a serial port must be closed before it can reopen
-                except Exception:
-                    pass
-                ok = emergency_stop(endpoint, log)
-                res.aborted = ((res.aborted or "link error") + "; stop on a new link "
-                               + ("sent" if ok else "FAILED: switch the mount off"))
+                    ok = send_stop_all(link)
+                except Exception:          # any failure: retry the stop on a new link
+                    ok = False
+                if not ok:
+                    try:
+                        link.close()       # a serial port must be closed before it can reopen
+                    except Exception:
+                        pass
+                    ok = emergency_stop(endpoint, log)
+                    res.aborted = ((res.aborted or "the stop was not confirmed") + "; stop on a new link "
+                                   + ("confirmed" if ok else "NOT CONFIRMED: switch the mount off"))
+            if pressed and not res.aborted:
+                res.aborted = "KeyboardInterrupt"
         res.echoes, res.other_packets = link.echoes, link.other
         res.skipped_bytes, res.bad_packets = link.dec.skipped, link.dec.bad
         try:
@@ -387,16 +450,18 @@ def probe(endpoint: Endpoint, log, move: bool = False, rate: int = 7,
 
 
 def emergency_stop(endpoint: Endpoint, log, tries: int = 3) -> bool:
+    """Stop both axes on a new connection; True only if every stop was acknowledged."""
     for _ in range(tries):
         try:
             link = open_link(endpoint, log, timeout=2.0)
             try:
-                send_stop_all(link)
-                return True
+                if send_stop_all(link):
+                    return True
             finally:
                 link.close()
-        except OSError:
-            time.sleep(0.5)
+        except (OSError, KeyboardInterrupt):
+            pass
+        time.sleep(0.3)
     return False
 
 

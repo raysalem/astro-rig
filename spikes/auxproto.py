@@ -213,13 +213,13 @@ def goto(axis: int, steps: int, fast: bool = True) -> Packet:
 
 
 def stop(axis: int) -> list[Packet]:
-    """Stop one axis: guide rate 0, then move at rate 0 (as INDI stopAxis)."""
-    return [Packet(Dev.APP, _axis(axis), Cmd.SET_POS_GUIDERATE, int_to_bytes(0, 3)),
-            move(axis, 0)]
+    """Stop one axis: move at rate 0 first (it ends the motion), then guide rate 0."""
+    return [move(axis, 0), Packet(Dev.APP, _axis(axis), Cmd.SET_POS_GUIDERATE, int_to_bytes(0, 3))]
 
 
 def stop_all() -> list[Packet]:
-    return [p for axis in AXES for p in stop(axis)]
+    """Both axes; the packets that end motion go first."""
+    return [p for pair in zip(*(stop(axis) for axis in AXES)) for p in pair]
 
 
 # ---- reply parsers -----------------------------------------------------
