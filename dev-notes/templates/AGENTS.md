@@ -1,8 +1,8 @@
 # AGENTS.md
 
-<!-- dev-notes:begin v1.2.0 -->
+<!-- dev-notes:begin v1.4.1 -->
 ## Dev notes (plan, read, finalize, execute, review)
-This repo follows dev-notes v1.2.0 (dev-notes/STANDARD.md). The seven steps:
+This repo follows dev-notes v1.4.1 (dev-notes/STANDARD.md). The seven steps:
 1. Plan (draft). Read this file, the open plans in docs/plans/, and the Decisions and Gotchas in docs/DETAILS.md. Draft your plan in docs/plans/ (one file per task, named by date and slug) before you open any code.
 2. Read the code the draft names, through the language server (text search where none runs). Code is the truth: where a doc disagrees with it, note it in the plan and fix the doc in step 5.
 3. Finalize the plan: real files and symbols, subtasks, and the agent that owns each. A design change waits for the owner's OK. No code edits before the plan is final.
@@ -10,6 +10,10 @@ This repo follows dev-notes v1.2.0 (dev-notes/STANDARD.md). The seven steps:
 5. Update the docs in the same change: decisions and gotchas in docs/DETAILS.md, bugs in docs/ISSUES.md, the plan's status.
 6. Review. A reviewer that did not write the change reviews each subtask before it is marked done, and the whole change before the PR.
 7. Iterate. Update the plan first, then the code; repeat 4 to 6 until the review passes. Then run `python dev-notes/tools/check.py`.
+
+Handing work to a person: bump the version id (name-X.Y.Z-sha), read it off the running build and quote it first; run every test a machine can run, GUI included; the person gets at most three judgment calls. Review reports and PR texts open with a flow diagram.
+
+Before planning a feature and before any hand-off, read dev-notes/guides/LESSONS.md (lessons paid for in real sessions).
 
 Do not push to shared branches, merge, or open PRs unless the owner says so.
 <!-- dev-notes:end -->

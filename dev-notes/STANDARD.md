@@ -1,6 +1,6 @@
 # dev-notes standard
 
-Version 1.2.0 · 2026-11-15 · License: see LICENSE
+Version 1.3.0 · 2026-12-20 · License: see LICENSE
 
 A small way for AI agents (and people) to work on a code repo: draft a plan, read the code, finalize the plan, execute, update the notes, get it reviewed. The notes hold what the code cannot tell the next session. It works with any agent: Claude Code, Codex, Gemini, Copilot, Cursor, or a human.
 
@@ -18,7 +18,7 @@ A small way for AI agents (and people) to work on a code repo: draft a plan, rea
 
 **Why this order.** Every session starts cold. The draft comes first so the agent enters the code with a question and a boundary, not to wander: reading code to "get oriented" is slow and rebuilds the design from accidents. The code is read before the plan is final so the plan rests on real signatures, not on a summary that may be stale. The reviewer is a second reader because the author of a change is the worst judge of whether its notes are true.
 
-**History.** 1.0.0 planned without reading code and required ten docs. 1.1.0 cut the required set and let agents read code before any plan existed. 1.2.0 keeps the 1.1.0 set and sets the order above (the owner's call, 2026-11-15).
+**History.** 1.0.0 planned without reading code and required ten docs. 1.1.0 cut the required set and let agents read code before any plan existed. 1.2.0 keeps the 1.1.0 set and sets the order above (the owner's call, 2026-11-15). 1.3.0 keeps the loop and adds what a month of use taught about handing work to the owner (5.3), test sheets, flow diagrams and fast reproduction.
 
 ### 1.1 Stop conditions
 
@@ -66,7 +66,7 @@ docs/
   ISSUES.md             debug records
   plans/                one plan per task; finished plans stay
   <optional docs>       FEATURES USAGE SETUP REQUIREMENTS TESTING TODO, specs
-dev-notes/              this standard, vendored (section 7)
+dev-notes/              this standard, its guides and kit, vendored (section 7)
 .dev-notes.toml         optional config for the check
 ```
 
@@ -93,7 +93,7 @@ Add one when the repo needs it; an empty or stale doc is worse than none. The ch
 | [USAGE](templates/USAGE.md) | there are end users and more to say than the README quick start |
 | [SETUP](templates/SETUP.md) | install or configuration is more than the commands in AGENTS.md |
 | [REQUIREMENTS](templates/REQUIREMENTS.md) | other code relies on promises, or minimum versions matter |
-| [TESTING](templates/TESTING.md) | there are several suites, CI jobs, or human checks to list |
+| [TESTING](templates/TESTING.md) | there are several suites, CI jobs, or a test sheet for the owner (5.3) |
 | [TODO](templates/TODO.md) | there is a backlog and no issue tracker holds it |
 | [folder README](templates/FOLDER-README.md) | a folder has a purpose or gotcha its code does not show |
 | `docs/CONTRACT.md`, `docs/REFERENCE.md` | other programs rely on an interface; there is an exhaustive option list |
@@ -118,6 +118,7 @@ Do not keep tables of function or class names in docs. A language server or a se
 - Dates YYYY-MM-DD. Plan status: `draft`, `final`, `in progress`, `blocked (why)`, `done YYYY-MM-DD`. Subtasks and backlog items also use `open`.
 - Relative links. No absolute local paths, private addresses, personal data or secrets in a public repo. Env var names only, never values.
 - Archive, never delete: superseded docs go to `docs/archive/`.
+- **Flow first.** A review report, a test sheet and a PR text open with a small flow diagram (text or Mermaid) of the user flow or logic that changed, then the words. A list of decisions in prose alone is hard to judge.
 
 ## 3. Private notes (optional)
 
@@ -141,15 +142,15 @@ In a fork of someone else's project, the upstream owns `docs/`. Keep your notes 
 | 5 | Update docs in the same change (several agents: the planner writes the shared notes) | DETAILS, ISSUES, AGENTS.md, optional docs, the plan's status |
 | 6 | Review each subtask, then the whole change | the plan's Review cells and whole-change review |
 | 7 | Iterate: plan first, then code, until the review passes | |
-| 8 | Verify, then draft the PR | tests, CI, the check, PR text |
+| 8 | Verify and hand off (5.3), then draft the PR | tests, CI, the check, version id, PR text |
 
 Diagram: [docs/img/loop.drawio](docs/img/loop.drawio) (open with draw.io / diagrams.net). Three lanes: documentation, work, review. Work moves only when the docs say so and a second reader agrees.
 
 - **Step 1.** Five lines of big picture (project; where the task sits; parts touched; open plans and issues nearby; the main risk), then the steps as the notes suggest them. For a bug, open the ISSUES entry with steps 1-3 of the debug record first; with the plan, it is the only file written before the plan is final.
 - **Step 2.** No language server: text search for the definition and its references, then file globs; the project's linter or type checker for diagnostics. Write in the plan which you used.
-- **Step 4.** Never in a checkout a running service uses. One branch per subtask owner. For a bug: the failing test first, then the fix.
+- **Step 4.** Never in a checkout a running service uses. One branch per subtask owner. For a bug: the failing test first, then the fix. Test on a copy of the data, never the live set. UI text: add or change strings in the source language only; list each new key as pending translation and translate once, at release, in one reviewed pass.
 - **Step 5.** New decisions and gotchas into DETAILS. ISSUES current. AGENTS.md if parts or commands changed. Any optional doc the change made wrong.
-- **Step 8.** Tests, then CI. UI changes get a scripted browser run and a screenshot review by an agent. The owner gets at most three one-line judgment checks. Draft the PR from [templates/PR.md](templates/PR.md). Push and merge only as the owner's rules allow (section 4). Follow the target project's rules on commit trailers and AI attribution.
+- **Step 8.** Tests, then CI. UI changes get a scripted browser run and a screenshot review by an agent (5.3). The owner gets at most three one-line judgment checks. Draft the PR from [templates/PR.md](templates/PR.md). Push and merge only as the owner's rules allow (section 4). Follow the target project's rules on commit trailers and AI attribution.
 
 ### 5.1 Debug record (ISSUES.md)
 
@@ -161,6 +162,8 @@ Diagram: [docs/img/loop.drawio](docs/img/loop.drawio) (open with draw.io / diagr
 6. Review: other scenarios, side effects of the fix, missed hypotheses.
 7. Verify the fix path; name the test that proves it.
 
+**Fast reproduction.** Never sample a flaky failure by rerunning a slow full suite. Replay only the failing context (the failing worker's test order, the failing input), bisect it in parallel jobs, write a minimal standalone reproducer, and add passive tracing so one hit explains itself.
+
 ### 5.2 Definition of done
 
 - [ ] The plan is final, its status is current, and "open for the next dev" is filled.
@@ -169,7 +172,18 @@ Diagram: [docs/img/loop.drawio](docs/img/loop.drawio) (open with draw.io / diagr
 - [ ] AGENTS.md and any optional doc still match the code the change touched.
 - [ ] New behavior has a test; local suite and CI green.
 - [ ] The check passes; no private data in public docs.
-- [ ] PR text drafted.
+- [ ] PR text drafted, flow diagram first.
+- [ ] If a person will see or test it: a new version id, shown on screen and read back from the running build (5.3).
+
+### 5.3 Hand-off to the owner
+
+Anything the owner is asked to look at, test or use is a hand-off. The agent does every check a machine can do first; the owner only judges. How to test: [guides/TESTING.md](guides/TESTING.md). Web UIs also follow [guides/GUI-PATH.md](guides/GUI-PATH.md) and [guides/UI-STANDARD.md](guides/UI-STANDARD.md), with the code in [kit/](kit/README.md).
+
+1. **A version id on every hand-off.** Format `<name>-X.Y.Z-<short sha>`, for example `myapp-0.4.0-f13e5cb`: semantic version (X breaking, Y feature, Z fix), then the commit; a `+` after the sha means uncommitted changes. Every hand-off gets a new number. The same id shows in the UI header (short) and footer or About (full), and in `--version`.
+2. **Live, then quoted.** After the restart, read the id off the running build (page header, an API, `--version`), never from memory or the commit log, and quote it as the first line of the hand-off. The owner hard-refreshes, matches it, then proceeds; a mismatch means stop. No link goes out for a service that is not up.
+3. **Machine checks are the agent's.** Setup, API, CLI and database checks, and all GUI clicks: a scripted browser flow, then a screenshot review at desktop, phone and dark widths, including repeated toggles and clicks on the changed screens. Run the owner's real flow on a fixture shaped like real data (nested folders, mixed file types, state an older build left behind) and assert what the page says, not only that elements exist. Green unit tests alone are not a pass.
+4. **The owner gets judgment only.** At most three one-line items of taste or product direction, each with the agent's recommendation. Never "click X and tell me what it says".
+5. **One test sheet.** `TESTING.md` (or the private test notes) holds only what the owner should test now: a setup table (exact URL with port, the version id to expect, any unlock step), then one action per row with a concrete expected result and a Pass? column, then what to send back. A finished or superseded sheet moves to an archive file with its results; it is never deleted.
 
 ## 6. The check: `dev-notes/tools/check.py`
 
@@ -219,9 +233,11 @@ python <dev-notes clone>/tools/adopt.py update --repo PATH   # move to the clone
 python <dev-notes clone>/tools/adopt.py status --repo PATH   # vendored vs latest version, missing files
 ```
 
-`init` writes: `dev-notes/` (STANDARD.md, templates/, tools/check.py, VERSION, LICENSE); `AGENTS.md` (or adds the marked block to an existing one); `CLAUDE.md` (`@AGENTS.md`) if absent; `docs/DETAILS.md`, `docs/ISSUES.md` and `docs/plans/README.md` if absent; `.github/workflows/dev-notes.yml` if absent. It never overwrites an existing doc. The check then fails (D10) until the copied templates are filled in.
+`init` writes: `dev-notes/` (STANDARD.md, templates/, guides/, kit/, tools/check.py, VERSION, LICENSE); `AGENTS.md` (or adds the marked block to an existing one); `CLAUDE.md` (`@AGENTS.md`) if absent; `docs/DETAILS.md`, `docs/ISSUES.md` and `docs/plans/README.md` if absent; `.github/workflows/dev-notes.yml` if absent. It never overwrites an existing doc. The check then fails (D10) until the copied templates are filled in.
 `update` replaces only `dev-notes/` and the marked block in AGENTS.md. It never touches `docs/`, and it does not refresh the workflow file.
 Both refuse a `dev-notes/` that is a link, or a folder without a VERSION file: that is someone's own notes, not a vendored copy.
+
+**Coming from 1.2.0:** run `update`; nothing in `docs/` has to move. New PR texts and test sheets use the 1.3.0 templates (flow first; a test sheet in TESTING).
 
 **Coming from 1.1.0:** run `update`; nothing in `docs/` has to move. New plans use the 1.2.0 template.
 
