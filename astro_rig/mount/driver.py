@@ -3,6 +3,9 @@
 One command is on the wire at a time. Whoever holds the line (`_line`, `_stop`) is `_owner`; a stop
 waits for the command in flight only, and everybody else waits for the stop. `_gen` counts stops: a
 motion command carries the count from when it was asked for and is not sent if a stop came since.
+`_asked_stops` counts only the caller's stops, for the time a jog spends in its own internal stop.
+`_claimed` says who may start a motion: a GoTo holds it from the call to the end of its stop, a jog
+while it starts, so of two that start together exactly one wins and the other changes nothing.
 While `_motion` is set, a missing reply to any command stops the mount before the line is released.
 """
 from __future__ import annotations
@@ -10,6 +13,7 @@ from __future__ import annotations
 import atexit
 import contextlib
 import math
+import secrets
 import threading
 import time
 from dataclasses import dataclass, field
@@ -30,6 +34,7 @@ JOG_MAX_S = 30.0
 WATCH_POLL_S = 0.05
 LIMIT_POLL_S = 0.1
 LIMIT_STALE_S = 1.5                # a jog whose position was not read for this long is stopped
+STOP_WARN_S = 4.0                  # a stop not confirmed by then is reported while it goes on
 LOOK_AHEAD_S = 0.6                 # next reading, stop and slowing down (70-80 ms per command, measured 2026-12-21)
 
 GOTO_POLL_S = 0.1
@@ -42,7 +47,16 @@ SHORT_S = 2.0                      # "done" but not there for this long = someth
 ALT_SLACK_DEG = 0.5                # overshoot allowed past floor and ceiling in a GoTo
 NOISE_DEG = 0.001                  # smaller changes between two readings are not motion
 AZ_SLACK_DEG = 2.0
+WRONG_WAY_DEG = 3.0                # a GoTo that leaves the way from start to target by more is stopped
+GOTO_STALE_S = 3.0                 # like LIMIT_STALE_S; a GoTo asks more between two positions
 
+# Position changes while nothing was asked to move: more than this is a power cycle, not the arrow keys.
+JUMP_DEG = 1.0
+TOP_DEG_S = 5.0
+IDLE_S, AFTER_STOP_S = 2.0, 6.0    # longest time at TOP_DEG_S that counts as an explanation
+
+GOTO_RUNNING = "A GoTo is running. Press STOP first."
+JOG_RUNNING = "An arrow move is running. Release the arrow first."
 SWITCH_OFF = "the stop was not confirmed: switch the mount off"
 
 
@@ -57,6 +71,7 @@ class MountStatus:
     moving: bool                   # a move started here is running
     link: str
     firmware: Mapping[str, str]
+    activity: str = "idle"         # "idle", "jog", "goto" or "stopping"
     stop_unconfirmed: bool = False # True: tell the user to switch the mount off
     note: str = ""                 # why the last move was stopped
 
@@ -67,14 +82,10 @@ class _Motion:
     alt_low: float                 # measured altitude must stay inside these
     alt_high: float
     jog: tuple[str, int, str] | None = None            # axis, direction, speed; None = GoTo
+    press: str = ""                # which button press may keep the jog alive
     started: float = field(default_factory=time.monotonic)
     alive: float = field(default_factory=time.monotonic)
     checked: float = field(default_factory=time.monotonic)
-
-
-class _NoLog:
-    def write(self, text: str) -> None: ...
-    def flush(self) -> None: ...
 
 
 def _signed(deg: float) -> float:
@@ -87,8 +98,11 @@ class Mount:
     on_stop_unconfirmed() runs on its own thread as soon as a first round of stops went
     unanswered, while retries go on. Until a stop is confirmed, stop_unconfirmed stays True, every
     motion is refused and stop() may be called again. Azimuth travel counts from the position at
-    connection time.
+    connection time; if the position jumps while nothing was asked to move (power cycle), motion is
+    refused until a new Mount is made.
     """
+
+    _top_deg_s = TOP_DEG_S
 
     def __init__(self, endpoint: Endpoint, *, alt_floor: float = -5.0, alt_ceiling: float = 80.0,
                  az_travel: float = 270.0, on_stop_unconfirmed: Callable[[], None] | None = None,
@@ -97,19 +111,26 @@ class Mount:
             raise ValueError("need -90 <= alt_floor < alt_ceiling <= 90 and 180 <= az_travel <= 360")
         self.alt_floor, self.alt_ceiling, self.az_travel = alt_floor, alt_ceiling, az_travel
         self.on_stop_unconfirmed = on_stop_unconfirmed
-        self._endpoint, self._log = endpoint, log or _NoLog()
+        self._endpoint, self._log = endpoint, log
         self._cv = threading.Condition()       # guards the fields below; never held during I/O
         self._owner: int | None = None         # thread that may use the link
-        self._stops_waiting = 0
+        self._waiting: dict[object, bool] = {}     # stops waiting for the line: ticket -> closing
         self._stopping = False
         self._stops_done = 0
+        self._deadlines: dict[object, tuple[float, int]] = {}  # running stops: when to report, _stops_done then
         self._gen = 0
+        self._asked_stops = 0
+        self._claimed = ""                     # "goto", "jog" or ""
         self._motion: _Motion | None = None
         self._unconfirmed = False
         self._closed = False
-        self._note = ""
-        self._link: Link | None = None         # line owner only, like the next two
+        self._note = ""                        # why the last move ended, "" if as asked
+        self._why = ""                         # why the last stop came
+        self._jumped = ""                      # not "": the position is no longer trusted
+        self._link: Link | None = None         # line owner only, like the next four
         self._steps: dict[int, int] = {}
+        self._read_at: dict[int, float] = {}
+        self._explained_s = IDLE_S
         self._travel = 0.0                     # signed azimuth degrees since connection
         self.firmware: dict[str, str] = {}
         try:
@@ -119,8 +140,11 @@ class Mount:
             self._drop_link()
             raise
         self._wake = Event()                   # set by close()
-        for watch in (self._watch_time, self._watch_limits):
-            threading.Thread(target=self._run_watch, args=(watch,), name=watch.__name__, daemon=True).start()
+        self._watchers = [threading.Thread(target=self._run_watch, args=args, name=args[0].__name__, daemon=True)
+                          for args in ((self._watch_time, WATCH_POLL_S), (self._watch_limits, LIMIT_POLL_S))]
+        self._watchers.append(threading.Thread(target=self._watch_stops, name="_watch_stops", daemon=True))
+        for thread in self._watchers:
+            thread.start()
         atexit.register(self._at_exit)
 
     # ---- public ----
@@ -134,49 +158,63 @@ class Mount:
         with self._cv:
             if self._closed:
                 raise MountError("the mount connection is closed")
-            idle = not (self._motion or self._stop_pending() or self._unconfirmed)
+            idle = self._activity() == "idle" and not self._unconfirmed
         if idle:
             with contextlib.suppress(MountStopped):
                 self._read_position()
         with self._cv:
             return MountStatus(aux.steps_to_deg(self._steps[Dev.AZM]), self._alt(),
                                self._motion is not None or self._stopping, self._endpoint.label,
-                               dict(self.firmware), self._unconfirmed, self._note)
+                               dict(self.firmware), self._activity(), self._unconfirmed,
+                               self._jumped or self._note)
 
-    def jog(self, axis: str, direction: int, speed: str) -> None:
-        """Start a move and return once the mount has acknowledged it. The same jog again counts as
-        keep_alive(); a different one first stops the running one."""
+    def _activity(self) -> str:
+        if self._stop_pending():
+            return "stopping"
+        return self._claimed or ("jog" if self._motion else "idle")
+
+    def jog(self, axis: str, direction: int, speed: str) -> str:
+        """Start a move and return once the mount has acknowledged it. The returned press is what
+        keep_alive() needs. The same jog again takes the running one over (the old press no longer
+        counts, the 30 s cap goes on); a different one first stops the running one. Refused during
+        a GoTo."""
         if axis not in AXES or direction not in (1, -1) or speed not in SPEEDS:
             raise ValueError(f"no such move: {axis!r} {direction!r} {speed!r}")
-        wanted = (axis, direction, speed)
+        wanted, press = (axis, direction, speed), secrets.token_hex(4)
         with self._cv:
-            running = self._motion
-            gen = self._gen
-        if running and running.jog is None:
-            raise MountError("a GoTo is running")
-        if running and running.jog == wanted:
-            return self.keep_alive()
-        if running:
-            if not self._stop("another direction", gen):
+            m = self._motion
+            if m and m.jog == wanted and not self._unconfirmed:
+                now = time.monotonic()
+                if self._stop_pending() or now - m.alive > KEEP_ALIVE_S:
+                    raise MountStopped("a stop is in progress")
+                m.press, m.alive = press, now
+                return press
+        with self._claim("jog") as (asked, gen, running):
+            if running and not self._stop("", gen):
                 raise MountError(SWITCH_OFF)
-        gen = self._begin()
+            self._start_jog(self._begin(asked), wanted, press)
+        return press
+
+    def _start_jog(self, gen: int, wanted: tuple[str, int, str], press: str) -> None:
+        axis, direction, speed = wanted
         self._read_position(gen)
         why = self._limit_ahead(axis, direction)
         if why:
             raise MountError(f"cannot move: {why}")
         alt = self._alt()
-        motion = _Motion(gen, min(self.alt_floor, alt) - 0.1, max(self.alt_ceiling, alt) + 0.1, wanted)
+        motion = _Motion(gen, min(self.alt_floor, alt) - 0.1, max(self.alt_ceiling, alt) + 0.1, wanted, press)
+        self._set_motion(motion)               # outside: a refusal here must not stop anything
         with self._stop_on_error(gen):
-            self._set_motion(motion)
             self._ask(aux.move(AXES[axis], direction * SPEEDS[speed]), gen=gen)
             self._check_gen(gen)
 
-    def keep_alive(self) -> None:
+    def keep_alive(self, press: str | None = None) -> None:
+        """Extend the jog that returned `press`; any other press, or none, extends nothing."""
         with self._cv:
             if self._unconfirmed:
                 raise MountError(SWITCH_OFF)
             m, now = self._motion, time.monotonic()
-            if m and now - m.alive <= KEEP_ALIVE_S:    # too late is too late
+            if m and m.jog and press == m.press and now - m.alive <= KEEP_ALIVE_S:    # too late is too late
                 m.alive = now
 
     def goto(self, az_deg: float, alt_deg: float, cancel: Event) -> None:
@@ -184,10 +222,10 @@ class Mount:
             raise ValueError("azimuth and altitude must be numbers")
         if not self.alt_floor <= alt_deg <= self.alt_ceiling:
             raise MountError(f"altitude {alt_deg:.1f} is outside {self.alt_floor:g} to {self.alt_ceiling:g} degrees")
-        with self._cv:
-            if self._motion:
-                raise MountError("the mount is already moving")
-        gen = self._begin()
+        with self._claim("goto") as (asked, _, _):
+            self._run_goto(self._begin(asked), az_deg, alt_deg, cancel)
+
+    def _run_goto(self, gen: int, az_deg: float, alt_deg: float, cancel: Event) -> None:
         self._read_position(gen)
         if cancel.is_set():
             raise MountStopped("cancelled")
@@ -198,25 +236,27 @@ class Mount:
         until = time.monotonic() + GOTO_BASE_S + max(abs(end - start), abs(alt_deg - alt)) / GOTO_MIN_DEG_S
         motion = _Motion(gen, min(self.alt_floor, alt) - ALT_SLACK_DEG,
                          max(self.alt_ceiling, alt) + ALT_SLACK_DEG)
+        self._set_motion(motion)
         with self._stop_on_error(gen):
-            self._set_motion(motion)
             for n in range(1, legs + 1):
-                self._slew(motion, az0 + start + (end - start) * n / legs, alt_deg, True, until, cancel)
-            self._slew(motion, az_deg, alt_deg, False, until, cancel)
+                self._slew(motion, az0, start + (end - start) * n / legs, alt_deg, True, until, cancel)
+            self._slew(motion, az0, end, alt_deg, False, until, cancel)
             with self._cv:
                 self._check_gen(gen)
                 self._motion = None
-                self._note = ""
 
     def stop(self) -> bool:
-        return self._stop("stopped")
+        with self._cv:
+            self._asked_stops += 1
+        return self._stop("")
 
     def close(self) -> None:
         """Stop, then give the port back. Raises MountError if the stop was not confirmed."""
         with self._cv:
             if self._closed:
                 return
-        ok = self._stop("closed", closing=True)
+            self._asked_stops += 1
+        ok = self._stop("", closing=True)
         self._wake.set()
         atexit.unregister(self._at_exit)
         if not ok:
@@ -225,7 +265,7 @@ class Mount:
     # ---- the line: one command at a time, stops first ----
 
     def _stop_pending(self) -> bool:
-        return self._stopping or self._stops_waiting > 0
+        return self._stopping or bool(self._waiting)
 
     @contextlib.contextmanager
     def _line(self):
@@ -275,15 +315,26 @@ class Mount:
                     self._drop_link()          # the next command connects again
             except aux.AuxError as e:
                 why = f"unexpected reply from the mount: {e}"
+            if self._explained_s == IDLE_S:
+                self._explained_s = 0.0        # it may have been off: only the same position is fine
             if self._motion is not None and not self._run_stop(why):
                 raise MountError(f"{why}; {SWITCH_OFF}")
             raise MountError(why)
 
     def _remember(self, axis: int, steps: int) -> None:
+        now = time.monotonic()
         with self._cv:
-            if axis == Dev.AZM and axis in self._steps:
-                self._travel += aux.delta_deg(self._steps[axis], steps)
-            self._steps[axis] = steps
+            if axis in self._steps:
+                change = aux.delta_deg(self._steps[axis], steps)
+                if axis == Dev.AZM:
+                    self._travel += change
+                usual = JUMP_DEG + self._top_deg_s * min(now - self._read_at[axis], self._explained_s)
+                # a mount that was just switched on reads exactly 0
+                if self._motion is None and (abs(change) > usual or steps == 0 and abs(change) > 2 * SLOW_NEAR_DEG):
+                    self._jumped = "the position jumped, was the mount switched off? Connect again"
+            self._steps[axis], self._read_at[axis] = steps, now
+            if axis == aux.AXES[-1]:
+                self._explained_s = IDLE_S
 
     def _drop_link(self) -> None:
         link, self._link = self._link, None
@@ -293,11 +344,37 @@ class Mount:
 
     def _check_gen(self, gen: int | None) -> None:
         if gen is not None and gen != self._gen:
-            raise MountStopped(self._note or "stopped")
+            raise MountStopped(self._why or "stopped")
 
-    def _begin(self) -> int:
-        """The stop count a new motion belongs to; refuses while motion is not allowed."""
+    @contextlib.contextmanager
+    def _claim(self, kind: str):
+        """The right to start a motion, or MountError without touching the one that has it.
+        Yields the caller's stop count, the stop count and the running jog, all from the same moment."""
         with self._cv:
+            if self._unconfirmed:              # at once, not after a stop that may hang
+                raise MountError(SWITCH_OFF)
+            if self._claimed == "goto" or (self._motion and not self._motion.jog):
+                raise MountError(GOTO_RUNNING)
+            if self._claimed or (self._motion and kind == "goto"):
+                raise MountError(JOG_RUNNING)
+            if self._stop_pending():           # its end would take this claim away again
+                raise MountStopped("a stop is in progress")
+            self._claimed = kind
+            at_entry = self._asked_stops, self._gen, self._motion
+            self._claims = mine = object()
+        try:
+            yield at_entry
+        finally:
+            with self._cv:
+                if self._claims is mine:       # a stop may have given it back already
+                    self._claimed = ""
+
+    def _begin(self, asked: int) -> int:
+        """The stop count a new motion belongs to; refuses while motion is not allowed.
+        `asked` is the count of the caller's stops from when the motion was asked for."""
+        with self._cv:
+            if asked != self._asked_stops:
+                raise MountStopped("stopped")
             if self._closed:
                 raise MountError("the mount connection is closed")
             if self._unconfirmed:
@@ -310,8 +387,13 @@ class Mount:
         with self._cv:
             self._check_gen(motion.gen)
             if self._motion:
-                raise MountError("the mount is already moving")
+                raise MountError(JOG_RUNNING if self._motion.jog else GOTO_RUNNING)
+            if self._jumped:                   # seen while reading the start position
+                raise MountError(self._jumped)
+            if not all(thread.is_alive() for thread in self._watchers):
+                raise MountError("the safety watch is not running: connect again")
             self._motion = motion
+            self._note = ""
 
     # ---- stopping ----
 
@@ -319,13 +401,15 @@ class Mount:
         """Confirmed stop of both axes. A stop that runs or ends meanwhile counts for this one, as no
         motion command can have been sent after it. With `gen`: nothing to do if one came since."""
         me = threading.get_ident()
+        warn = self._warn_later()              # no new thread here: starting one can take a while
         try:
             with self._cv:
                 if gen is not None and gen != self._gen and not self._stop_pending():
                     return not self._unconfirmed
                 self._gen += 1                 # from here on no queued motion command is sent
                 done = self._stops_done
-                self._stops_waiting += 1
+                ticket = object()
+                self._waiting[ticket] = closing
                 try:
                     while self._owner is not None and (closing or self._stops_done == done):
                         self._cv.wait()
@@ -333,19 +417,23 @@ class Mount:
                         return not self._unconfirmed
                     self._owner = me
                 finally:
-                    self._stops_waiting -= 1
+                    self._waiting.pop(ticket, None)
                     self._cv.notify_all()
             return self._run_stop(why, closing)
         finally:
+            self._deadlines.pop(warn, None)
             self._release(me)
 
     def _run_stop(self, why: str, closing: bool = False) -> bool:
         """The caller owns the line."""
         ok = False
+        warn = self._warn_later()
         with self._cv:
             self._gen += 1
             self._stopping = True
-            self._note = why
+            self._why = why
+            if self._motion:                   # a stop after the end keeps the reason of the end
+                self._note = why
         try:
             with links.deferred_interrupt() as pressed:
                 link, self._link = self._link, None
@@ -361,26 +449,49 @@ class Mount:
                 self._motion = None
                 self._stopping = False
                 self._stops_done += 1
+                # this stop counts for those that waited, though their threads have yet to notice
+                self._waiting = {t: c for t, c in self._waiting.items() if c and not closing}
+                self._explained_s = AFTER_STOP_S
                 self._closed = self._closed or closing
+                if self._claimed == "goto":    # over now, even if its thread has yet to notice
+                    self._claimed = ""
                 self._cv.notify_all()
+            self._deadlines.pop(warn, None)
         if pressed:
             raise KeyboardInterrupt
         return ok
 
-    def _stop_failed(self) -> None:
+    def _warn_later(self) -> object:
+        """Have the stop that starts now reported if it is not over in STOP_WARN_S, whatever it hangs on."""
+        ticket = object()
+        self._deadlines[ticket] = (time.monotonic() + STOP_WARN_S, self._stops_done)
+        return ticket
+
+    def _watch_stops(self) -> None:
+        while not self._wake.wait(WATCH_POLL_S):
+            try:
+                for when, done in list(self._deadlines.values()):
+                    if time.monotonic() > when:
+                        self._stop_failed(done)
+            except Exception as e:
+                links.note(self._log, f"_watch_stops: {e!r}")
+
+    def _stop_failed(self, done: int | None = None) -> None:
+        """With `done`: only if no stop has ended since that count."""
         with self._cv:
-            if self._unconfirmed:
+            if self._unconfirmed or done not in (None, self._stops_done):
                 return
             self._unconfirmed = True
         if self.on_stop_unconfirmed:           # own thread: it must not delay the retries
-            threading.Thread(target=self.on_stop_unconfirmed, name="stop-unconfirmed", daemon=True).start()
+            with contextlib.suppress(RuntimeError):
+                threading.Thread(target=self.on_stop_unconfirmed, name="stop-unconfirmed", daemon=True).start()
 
     @contextlib.contextmanager
     def _stop_on_error(self, gen: int):
         try:
             yield
         except BaseException as e:
-            ok = self._stop(str(e) or type(e).__name__, gen)
+            ok = self._stop("" if isinstance(e, MountStopped) else str(e) or type(e).__name__, gen)
             if not ok and isinstance(e, Exception) and SWITCH_OFF not in str(e):
                 raise MountError(f"{e}; {SWITCH_OFF}") from e
             raise
@@ -389,25 +500,29 @@ class Mount:
         with contextlib.suppress(MountError):
             self.close()
 
-    # ---- watching a jog ----
+    # ---- watching a move ----
 
-    def _run_watch(self, watch: Callable[[_Motion], str | None]) -> None:
-        pause = WATCH_POLL_S if watch == self._watch_time else LIMIT_POLL_S
+    def _run_watch(self, watch: Callable[[_Motion], str | None], pause: float) -> None:
         while not self._wake.wait(pause):
             m = self._motion
-            if m is None or m.jog is None:
+            if m is None:
                 continue
             try:
-                why = watch(m)
-            except MountStopped:
-                continue
-            except Exception as e:             # whatever it is, the jog is no longer watched
-                why = str(e) or type(e).__name__
-            if why:
-                self._stop(why, m.gen)
+                try:
+                    why = watch(m)
+                except MountStopped:
+                    continue
+                except Exception as e:         # whatever it is, the move is no longer watched
+                    why = str(e) or type(e).__name__
+                if why:
+                    self._stop(why, m.gen)
+            except Exception as e:             # the move is still there: the next turn tries again
+                links.note(self._log, f"{threading.current_thread().name}: {e!r}")
 
     def _watch_time(self, m: _Motion) -> str | None:
         now = time.monotonic()
+        if m.jog is None:
+            return "the position could not be checked" if now - m.checked > GOTO_STALE_S else None
         if now - m.alive > KEEP_ALIVE_S:
             return "nobody holds the button any more"
         if now - m.started > JOG_MAX_S:
@@ -417,6 +532,9 @@ class Mount:
         return None
 
     def _watch_limits(self, m: _Motion) -> str | None:
+        why = self._watch_time(m)              # also here, in case the other watcher is gone or stuck
+        if why or m.jog is None:
+            return why
         travel, alt, before = self._travel, self._alt(), m.checked
         self._read_position(m.gen)
         now = time.monotonic()
@@ -454,8 +572,12 @@ class Mount:
             raise MountError(f"azimuth {az_deg:.1f} is beyond the cable limit; turn the mount back first")
         return min(ways, key=lambda t: abs(t - self._travel))
 
-    def _slew(self, m: _Motion, az: float, alt: float, fast: bool, until: float, cancel: Event) -> None:
-        targets = {Dev.AZM: aux.deg_to_steps(az), Dev.ALT: aux.deg_to_steps(alt)}
+    def _slew(self, m: _Motion, az0: float, travel: float, alt: float, fast: bool, until: float,
+              cancel: Event) -> None:
+        """One AUX GoTo of both axes; azimuth is given as travel, `az0` being where travel is 0."""
+        targets = {Dev.AZM: aux.deg_to_steps(az0 + travel), Dev.ALT: aux.deg_to_steps(alt)}
+        ways = (("azimuth", lambda: self._travel, *sorted((self._travel, travel))),
+                ("altitude", self._alt, *sorted((self._alt(), alt))))
         for axis, steps in targets.items():
             if cancel.is_set():
                 raise MountStopped("cancelled")
@@ -469,11 +591,15 @@ class Mount:
                 raise MountError("the GoTo took too long")
             done = [self._ask(aux.slew_done(axis), aux.parse_slew_done, m.gen) for axis in targets]
             self._read_position(m.gen)
+            m.checked = time.monotonic()
             why = self._outside(m, self._alt(), self._travel)
             if why is None and abs(self._travel) > az_limit:
                 why = f"cable limit, {self.az_travel:g} degrees from the start"
             if why:
                 raise MountError(f"stopped at the {why}")
+            for name, now, low, high in ways:
+                if not low - WRONG_WAY_DEG <= now() <= high + WRONG_WAY_DEG:
+                    raise MountError(f"stopped: {name} went the wrong way")
             if not all(done):
                 short_since = None
                 continue
@@ -517,7 +643,7 @@ def connect(device: str | None = None, **options) -> Mount:
             raise MountError("more than one possible mount: " + ", ".join(found))
         device = found[0]
     try:
-        endpoint = links.detect_mode(device, options.get("log") or _NoLog())
+        endpoint = links.detect_mode(device, options.get("log"))
     except OSError as e:
         raise MountError(f"cannot open {device}: {e}; close other mount programs") from e
     return Mount(endpoint, **options)
