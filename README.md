@@ -2,7 +2,7 @@
 
 Drive a GoTo telescope mount and a camera from one program: plate-solve alignment, a fast sky check, GoTo and a live stack.
 
-Status: early. The control screen runs a whole alignment, object GoTo and photo sequence on a **simulated** mount and camera. With real devices the camera, live view, photos and the hold-to-move arrows are enabled; alignment and object GoTo stay off until they have been checked on the real mount. **The mount driver and arrows of this program have not been run on a real mount yet: treat first use as a test.** Developed with a Celestron NexStar 5SE through its NexStar+ hand control (USB) and a Sony A7R IV (USB) on Windows 11; the camera part was checked on the real camera.
+Status: early. The control screen runs a whole alignment, object GoTo and photo sequence on a **simulated** mount and camera. With real devices the camera, live view, photos and the hold-to-move arrows are enabled; alignment and object GoTo stay off until they have been checked on the real mount. **The single arrows have run on the real mount. Diagonal moves, GoTo and alignment have not: treat their first use as a test.** Developed with a Celestron NexStar 5SE through its NexStar+ hand control (USB) and a Sony A7R IV (USB) on Windows 11; the camera part was checked on the real camera.
 
 ## Quick start
 ```sh
@@ -19,7 +19,7 @@ Alignment also needs the free solver [ASTAP](https://www.hnsky.org/astap.htm) wi
 - Stay at the mount with a hand near its power switch. **If it keeps moving after you let go, switch it off.**
 - Level the tube, then switch the mount on: angles and altitude limits count from there, and it cannot feel being turned by hand.
 - Check that the cables are not wound around the mount each time before you connect: the 270 degree cable limit counts from each connection, not from switch-on.
-- Start on slow with short presses. Which way the right arrow turns the mount is not confirmed yet.
+- Start on slow with short presses. The right arrow turns the mount clockwise, seen from above.
 - The arrows do not protect the camera from the Sun. Keep the lens capped by day.
 - While it moves, do not close the program or let the computer sleep: a stopped program cannot stop the mount.
 

@@ -1,8 +1,8 @@
 "use strict";
 // One page, one WebSocket. The server's status is the truth: this file shows it and sends requests.
 
-// Which way the azimuth reading goes for the right arrow. +1 raises it (measured on the mount);
-// whether that is clockwise seen from above is not confirmed yet. If not, this is the only change.
+// Which way the azimuth reading goes for the right arrow. +1 raises it, which turns the mount
+// clockwise seen from above (confirmed on the real mount, 2026-12-21).
 const AZ_RIGHT = 1;
 
 const $ = id => document.getElementById(id);
