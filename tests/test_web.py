@@ -44,7 +44,8 @@ def status_where(ws, check, tries=60):
 POSTS = [("/api/stop", None), ("/api/connect", {"device": "mount"}), ("/api/camera/settings", {"changes": {"iso": "auto"}}),
          ("/api/mount/confirm-level", None),
          ("/api/setups/save", {"name": "x"}), ("/api/setups/apply", {"name": "x"}), ("/api/align/start", None),
-         ("/api/align/cancel", None), ("/api/photos/start", {"count": 1}), ("/api/photos/cancel", None)]
+         ("/api/align/cancel", None), ("/api/photos/start", {"count": 1}), ("/api/photos/cancel", None),
+         ("/api/site", {"lat_deg": 1, "lon_deg": 2}), ("/api/time/confirm", None), ("/api/object/start", {"name": "M1"})]
 
 
 @pytest.mark.parametrize("path,body", POSTS)
@@ -59,7 +60,8 @@ def test_all_actions_are_in_the_token_test_and_none_is_a_get(rig):
     routes = [r for r in rig.app.routes if getattr(r, "methods", None)]
     posts = {r.path for r in routes if "POST" in r.methods}
     assert {p.replace("{action}", "start") for p in posts} <= {p for p, _ in POSTS}
-    assert {r.path for r in routes if "GET" in r.methods} == {"/", "/api/status", "/api/live.jpg", "/api/photos/{pid}.jpg"}
+    assert {r.path for r in routes if "GET" in r.methods} == {"/", "/api/status", "/api/live.jpg", "/api/photos/{pid}.jpg",
+                                                                      "/api/objects"}
 
 
 @pytest.mark.parametrize("host", ["evil.example:8765", "127.0.0.1", "127.0.0.1:80", "localhost:8766", "0.0.0.0:8765", ""])

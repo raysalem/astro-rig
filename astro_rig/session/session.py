@@ -6,14 +6,14 @@ import threading
 import time
 from concurrent.futures import Future
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Mapping
 
 from astro_rig.mount import MountError, MountStopped
 
-from .ports import CameraPort, MountPort, MountStatus, Shot
-from .runs import Alignment, Clock, FitModel, Label, PhotoSequence, Plan, Solve
+from .place import Place, Site
+from .ports import CameraPort, MountPort, Shot
+from .runs import Alignment, Centring, Fitted, FitModel, Label, Objects, PhotoSequence, Plan, Position, Solve
 from .storage import PhotoStore, SetupFiles, Setups
 from .worker import Cancelled, DeviceWorker, SessionError
 
@@ -25,6 +25,7 @@ POLL_MOUNT_S = 0.4          # reading both axes takes about 0.16 s through the h
 AXES, SPEEDS = ("az", "alt"), ("slow", "medium", "fast")
 GOTO_RUNS = "GoTo running: press STOP to take over."
 NOT_LEVEL = "First confirm how the mount stood when it was switched on."
+PIXEL_UM = 3.76             # full-frame sensor with 61 million pixels
 SETTINGS = ("shutter", "iso", "fnumber", "wb", "focus", "size")
 
 
@@ -40,18 +41,15 @@ class Parts:
     fit_model: FitModel | None = None
     plan: Plan | None = None
     label: Label | None = None
-    # (from az, from alt, to az, to alt) in mount angles -> "" or why the Sun forbids it. Asked before every GoTo.
-    sun_check: Callable[[float, float, float, float], str] | None = None
-    clock: Clock = lambda: datetime.now(timezone.utc)
-    align_blocked: str = ""        # a reason to keep alignment off although its parts are there
+    # (now, to az, to alt) in mount angles and the model, if aligned -> "" or why the Sun forbids it.
+    # Asked before every GoTo.
+    sun_check: Callable[[Position, float, float, Fitted | None], str] | None = None
+    objects: Objects | None = None
+    place: Place | None = None     # None: the site saved in the data folder and the PC clock
+    align_blocked: str = ""        # a reason to keep alignment and objects off although their parts are there
     setups: SetupFiles | None = None
     simulated: bool = False
     settle_s: float = 1.0
-
-
-def _must_connect_again(status: MountStatus) -> bool:
-    """The mount no longer trusts its position: it jumped while standing still."""
-    return getattr(status, "needs_reconnect", False) or "connect again" in status.note.lower()
 
 
 @dataclass
@@ -63,6 +61,15 @@ class _Hold:
     beat: float
     started: bool = False      # the mount took the jog
     token: str = ""            # the press as the mount calls it
+
+
+def sharp_stars_s(focal_mm: float | None, fnumber: float | None) -> float | None:
+    """Longest exposure on a mount that stands still before stars become visible trails.
+
+    The "NPF rule" (35 x f-number + 30 x pixel size in micrometres) / focal length, for a star on the
+    celestial equator, where they move fastest.
+    """
+    return (35 * fnumber + 30 * PIXEL_UM) / focal_mm if focal_mm and fnumber else None
 
 
 class Session:
@@ -100,8 +107,11 @@ class Session:
                                   self._mount_opened, self._poll_mount)
         self.camera = DeviceWorker("camera", self._opener(parts.open_camera, "camera"),
                                    self._camera_opened, self._poll_camera)
-        self.alignment = Alignment(self, self.photos, parts.solve, parts.fit_model,
-                                   parts.label, parts.plan, parts.clock, parts.align_blocked, parts.settle_s)
+        self.place = parts.place or Place(data_dir / "site.json")
+        self.alignment = Alignment(self, self.photos, parts.solve, parts.fit_model, parts.label, parts.plan,
+                                   self.place.clock, parts.align_blocked, parts.settle_s)
+        self.centring = Centring(self, self.photos, parts.solve, parts.label, self.place.clock, parts.objects,
+                                 parts.settle_s)
         self.sequence = PhotoSequence(self, self.photos, data_dir / "photos")
         threading.Thread(target=self._watch_hold, name="hold-watchdog", daemon=True).start()
 
@@ -133,7 +143,7 @@ class Session:
                 log.error("THE MOUNT DID NOT CONFIRM THE STOP. Switch the mount off now.")
         except TimeoutError:
             log.error("THE MOUNT DID NOT ANSWER THE STOP. Switch the mount off now.")
-        for run in (self.alignment, self.sequence):
+        for run in (self.alignment, self.centring, self.sequence):
             run.join(5)
         self.camera.close()
         self.mount.close()
@@ -141,7 +151,7 @@ class Session:
     # -- stop -------------------------------------------------------------------------------------
 
     def stop(self, reason: str = "", photos: bool = True) -> Future:
-        """Stop the mount, alignment and (unless photos=False) the photo sequence.
+        """Stop the mount, alignment, centring and (unless photos=False) the photo sequence.
 
         Never waits for the queue and may be called from any thread.
 
@@ -156,6 +166,7 @@ class Session:
             number = self._begin_stop() if port is not None else 0
             unconfirmed = self._failed_no > 0
         self.alignment.cancel()
+        self.centring.cancel()
         if photos:
             self.sequence.cancel()
         fut: Future = Future()
@@ -313,8 +324,7 @@ class Session:
         def check(port: MountPort) -> None:
             if self.parts.sun_check is None:
                 raise SessionError("The site is not known, so the way cannot be checked against the Sun.")
-            now = self._read_mount(port)
-            why = self.parts.sun_check(now["az_deg"], now["alt_deg"], az_deg, alt_deg)
+            why = self.parts.sun_check(self._position(port), az_deg, alt_deg, self.alignment.model)
             if why:
                 raise SessionError(why)
 
@@ -344,14 +354,16 @@ class Session:
         return fut
 
     def position(self) -> Future:
-        def read(port: MountPort):
-            view = self._read_mount(port)
-            return view["az_deg"], view["alt_deg"]
-        return self.mount.submit(read)
+        return self.mount.submit(self._position)
+
+    def _position(self, port: MountPort) -> Position:
+        view = self._read_mount(port)
+        return Position(view["az_deg"], view["alt_deg"], view["travel_deg"])
 
     def _read_mount(self, port: MountPort) -> dict:
         s = port.status()
         self._mount_view = {"az_deg": s.az_deg, "alt_deg": s.alt_deg, "moving": s.moving,
+                            "travel_deg": s.cable_travel_deg,
                             "link": s.link, "firmware": dict(s.firmware),
                             "note": s.note}
         with self._lock:
@@ -359,8 +371,8 @@ class Session:
                 self._after_goto = False
         if s.stop_unconfirmed and not self.stop_unconfirmed:
             self.mount_unconfirmed()
-        if _must_connect_again(s) and not self._jumped:
-            self._jumped = s.note or "The position jumped. Connect again"
+        if s.needs_reconnect and not self._jumped:
+            self._jumped = s.note or "The position jumped. Connect again."
             self.mount.wake()
         if self._jumped:
             raise SessionError(self._jumped)     # every poll fails from here on: the mount counts as lost
@@ -369,7 +381,8 @@ class Session:
     def _new_zero(self) -> None:
         """The mount may have been switched off and on: its angles and limits count from there."""
         self._level_ok = False
-        self.alignment.forget()
+        self.centring.cancel()
+        self.alignment.forget("The connection to the mount was new or lost, so it needs a new alignment.")
 
     def confirm_level(self) -> None:
         """The user says the tube was level when the mount was switched on; motion is allowed from here."""
@@ -488,6 +501,37 @@ class Session:
             raise SessionError("Connect the camera first.")
         return self.setups.save(name, self._settings, replace)
 
+    # -- site, time and objects -------------------------------------------------------------------
+
+    def set_site(self, site: Site) -> None:
+        if self.alignment.running or self.centring.running:
+            raise SessionError(GOTO_RUNS)
+        changed = site != self.place.site
+        self.place.change(site)                  # writes a file, so not under the lock that STOP needs
+        if changed:
+            self.centring.cancel()
+            self.alignment.forget("The site was changed, so the mount needs a new alignment.")
+
+    def confirm_time(self) -> None:
+        self.place.time_ok = True
+
+    def list_objects(self, text: str) -> list[dict]:
+        if self.parts.objects is None:
+            raise SessionError(self.reasons()["object"])
+        return self.parts.objects.listing(text, self.alignment.model)
+
+    def start_centring(self, name: str) -> None:
+        self._refuse("object")
+        now, fitted = self._mount_view, self.alignment.model
+        if fitted is None:
+            raise SessionError("Align first.")
+        here = Position(now["az_deg"], now["alt_deg"], now["travel_deg"])
+        self.parts.objects.aim(name, fitted, here, None)                  # says at once what is out of reach
+        with self._lock:
+            self._refuse("object")
+            self._stop_reason = ""
+            self.centring.start(name, self.alignment.model)
+
     # -- runs -------------------------------------------------------------------------------------
 
     def start_alignment(self) -> None:
@@ -521,19 +565,20 @@ class Session:
         if not mount and not self._level_ok:
             mount = NOT_LEVEL
         camera = "" if self.camera.state == "ready" else "Connect the camera first."
-        steering = GOTO_RUNS if self.alignment.running or self._after_goto else ""
+        steering = GOTO_RUNS if self.alignment.running or self.centring.running or self._after_goto else ""
         busy = ("Alignment is running." if self.alignment.running else
+                f"Going to {self.centring.name}." if self.centring.running else
                 "Photos are being taken." if self.sequence.running else "")
         held = "Release the arrow first." if self._hold else ""
-        if self.alignment.state != "done":
-            target = "Align first."
-        else:
-            target = "Choosing an object is not in this build yet."
+        moving = mount or camera or busy or steering or held
+        never = self.alignment.missing() or self.place.missing()
+        aligned = "" if self.alignment.state == "done" else "Align first."
+        no_objects = "" if self.parts.objects else "Choosing an object is not in this build yet."
         return {"jog": mount or steering or busy,
                 "settings": camera or busy,
                 "shoot": camera or busy or held,
-                "align": self.alignment.missing() or mount or camera or busy or steering or held,
-                "object": target}
+                "align": never or moving,
+                "object": never or no_objects or aligned or moving}
 
     def snapshot(self) -> dict:
         """Everything the page shows. Any thread; never touches a device."""
@@ -546,12 +591,15 @@ class Session:
                      "level_ok": self._level_ok,
                      "held": {"axis": hold.axis, "direction": hold.direction} if hold else None}
             settings = dict(self._settings)
+            lens = self._lens and {**self._lens,
+                                   "sharp_s": sharp_stars_s(self._lens["focal_mm"], self._lens["fnumber"])}
             camera = {**self._camera_view, "state": self.camera.state, "error": self.camera.error,
-                      "settings": settings, "choices": self._choices, "lens": self._lens,
+                      "settings": settings, "choices": self._choices, "lens": lens,
                       "live": {"on": self._live_on, "paused": self._shooting > 0,
                                "frame": live[0] if live else None, "error": self._live_error}}
             return {"simulated": self.parts.simulated, "stop": stop, "mount": mount, "camera": camera,
-                    "alignment": self.alignment.view(), "sequence": self.sequence.view(),
+                    "alignment": self.alignment.view(), "centring": self.centring.view(),
+                    "place": self.place.view(), "sequence": self.sequence.view(),
                     "setups": {"names": sorted(self.setups.known, key=str.lower), "problems": self.setups.problems,
                                "current": self.setups.matching(settings) if settings else None},
                     "reasons": self.reasons()}

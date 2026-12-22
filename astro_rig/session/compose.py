@@ -2,19 +2,18 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .runs import Clock, SolvedPoint
+from .place import Clock, Place, Site
 from .session import Parts, Session
-from .worker import SessionError, plain
+from .sky import Sky
+from .worker import SessionError
 
 NOT_CHECKED = "Not checked on the real mount yet."
 NO_CATALOGUE = ("The star catalogue is not on this computer, so the simulated stars are random "
                 "and cannot be solved.")
-ALIGN_LOW, ALIGN_HIGH = 30.0, 75.0     # heights of the alignment photos: a wide lens must not look at the ground
-SIM_SITE = (40.0, 0.0)                                       # latitude, longitude: nobody's home
+SIM_SITE = Site(40.0, 0.0)                                   # nobody's home
 SIM_START = datetime(2026, 3, 20, 22, tzinfo=timezone.utc)   # a dark evening; the clock runs on from here
 SIM_BODIES = {"moon": -10.0, "venus": -4.0, "jupiter": -2.2, "mars": 1.0, "saturn": 0.8, "mercury": 0.0}   # magnitude
 
@@ -57,54 +56,6 @@ def _setups(data_dir: Path):
     return SetupStore(data_dir / "setups")
 
 
-@dataclass(frozen=True)
-class FittedModel:
-    """pointing.AlignmentModel as the session sees it."""
-    model: object
-    error_deg: float
-    notes: tuple[str, ...]
-
-
-def solving_parts(site: tuple[float, float], clock: Clock, clock_confirmed: bool) -> dict:
-    """The Parts that need stars, a site (latitude, longitude) and a clock. ImportError if a package is missing."""
-    from astro_rig import annotate, pointing
-    from astro_rig.solving import Solver
-    solver, here = Solver(), pointing.Site(*site)
-
-    def plan(az: float, alt: float) -> list[tuple[float, float]]:
-        sun = pointing.sun_position(here, clock())
-        try:
-            found = pointing.choose_points(*sun, ALIGN_LOW, ALIGN_HIGH, current_az_deg=az, current_alt_deg=alt)
-        except pointing.PlanError as exc:
-            raise SessionError(plain(exc, "alignment")) from exc
-        return [(p.mount_az, p.mount_alt) for p in found]
-
-    def sun_check(from_az: float, from_alt: float, to_az: float, to_alt: float) -> str:
-        # Until an aligned GoTo exists, nobody knows which way the mount's zero points: 180 = any direction.
-        if pointing.slew_sun_safe(from_az, from_alt, to_az, to_alt, *pointing.sun_position(here, clock()),
-                                  az_uncertainty_deg=180.0):
-            return ""
-        return "Not moved: the way there may come too close to the Sun."
-
-    def fit_model(points: list[SolvedPoint]) -> FittedModel:
-        seen = []
-        for p in points:
-            sky = pointing.radec_to_altaz(p.solved.ra_deg, p.solved.dec_deg, here, p.when)
-            seen.append(pointing.Point(p.az_deg, p.alt_deg, sky.az_deg, sky.alt_deg))
-        try:
-            model = pointing.fit(seen)
-        except pointing.FitError as exc:
-            raise SessionError(plain(exc, "alignment")) from exc
-        return FittedModel(model, model.rms_deg, tuple(plain(SessionError(n), "alignment") for n in model.notes))
-
-    def label(p: SolvedPoint) -> bytes:
-        found = annotate.annotate(p.solved.solution, p.when, annotate.Site(*site), jpeg=p.shot.jpeg,
-                                  clock_confirmed=clock_confirmed)
-        return annotate.draw(p.shot.jpeg, found, width=1600)
-    return {"solve": lambda jpeg, shot, cancel: solver.solve(jpeg, shot, cancel=cancel),
-            "plan": plan, "sun_check": sun_check, "fit_model": fit_model, "label": label}
-
-
 def simulated_parts(data_dir: Path, **mount_options) -> Parts:
     """A mount that is set up a little wrong under a real sky, at a made-up site and time."""
     began = time.monotonic()
@@ -124,16 +75,17 @@ def simulated_parts(data_dir: Path, **mount_options) -> Parts:
         sky = None if blocked else _simulated_sky(clock, lambda: opened[0].port.angles() if opened else (0.0, 0.0))
         return SimCamera(sky=sky, clock=clock)
 
+    place = Place(site=SIM_SITE, clock=clock)
     blocked, solving = "", {}
     try:
         from astro_rig.solving import HIPPARCOS, missing
         if missing([HIPPARCOS]):
             blocked = NO_CATALOGUE
         else:
-            solving = solving_parts(SIM_SITE, clock, clock_confirmed=True)
+            solving = Sky(place).parts()
     except ImportError as exc:
         blocked = f"Star solving cannot be loaded: {exc}"
-    return Parts(open_mount, open_camera, **solving, clock=clock, align_blocked=blocked,
+    return Parts(open_mount, open_camera, **solving, place=place, align_blocked=blocked,
                  setups=_setups(data_dir), simulated=True)
 
 
@@ -145,7 +97,7 @@ def _simulated_sky(clock: Clock, angles):
     from astro_rig.sim.sky import SimSky
     from astro_rig.solving._astro_id import data            # the one guarded, offline way to the catalogue
 
-    site = pointing.Site(*SIM_SITE)
+    site = pointing.Site(SIM_SITE.lat_deg, SIM_SITE.lon_deg)
     cat = data.hipparcos()
     ra, dec = cat.at_epoch(SIM_START.year + SIM_START.timetuple().tm_yday / 365.25)
     bodies = [pointing.body_radec(name, site, clock()) for name in SIM_BODIES]

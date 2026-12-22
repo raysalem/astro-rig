@@ -4,7 +4,8 @@ import time
 import pytest
 from fake_ports import FakeMount, make_session, solved, wait_until
 
-from astro_rig.session.session import HOLD_TIMEOUT_S
+from astro_rig.session.place import Place, Site
+from astro_rig.session.session import HOLD_TIMEOUT_S, sharp_stars_s
 from astro_rig.session.worker import SessionError
 
 PAGE = object()
@@ -92,12 +93,12 @@ def test_a_heartbeat_extends_only_its_own_press(make):
 
 def test_a_position_jump_asks_to_connect_and_level_again(make):
     s = make()
-    s.fm.note = "the position jumped, was the mount switched off? Connect again"
+    s.fm.note, s.fm.needs_reconnect = "The position jumped. Check the cables, then connect again.", True
     s.mount.wake()
     wait_until(lambda: s.mount.state == "lost")
     snap = s.snapshot()
     assert "position jumped" in snap["mount"]["error"] and snap["reasons"]["jog"] == "Connect the mount first."
-    s.fm.note = ""                                # whatever it says later, this connection is over
+    s.fm.note, s.fm.needs_reconnect = "", False    # whatever it says later, this connection is over
     for _ in range(3):
         s.fm.in_status.clear()
         s.mount.wake()
@@ -223,7 +224,7 @@ def test_goto_asks_the_sun_check_and_is_refused_without_one(make):
     s = make(sun_check=lambda *w: way.append(w) or "Not moved: the Sun.")
     with pytest.raises(SessionError, match="the Sun"):
         s.goto(10, 20, threading.Event()).result(1)
-    assert way == [(0.0, 0.0, 10, 20)] and not s.fm.count("goto")
+    assert way == [((0.0, 0.0, 0.0), 10, 20, None)] and not s.fm.count("goto")
     s = make(sun_check=None)
     with pytest.raises(SessionError, match="site is not known"):
         s.goto(10, 20, threading.Event()).result(1)
@@ -492,3 +493,115 @@ def test_connecting_the_mount_again_forgets_the_alignment(make):
     s.mount.state = "lost"
     s.connect("mount").result(2)
     assert s.alignment.state == "idle" and "new alignment" in s.alignment.message
+
+
+def test_site_is_saved_in_the_data_folder_only_and_time_needs_a_yes(tmp_path, make, caplog):
+    s = make(place=Place(tmp_path / "site.json"))
+    assert s.reasons()["align"] != "" and s.place.view()["site"] is None
+    s.set_site(Site(12.345678, -45.678901, 7))
+    assert Place(tmp_path / "site.json").site == Site(12.345678, -45.678901, 7)      # read again after a restart
+    assert not Place(tmp_path / "site.json").time_ok                                 # but the time is asked every time
+    assert s.place.missing() == "Confirm the time first."
+    s.confirm_time()
+    assert s.place.missing() == "" and "12.34" not in caplog.text and "45.67" not in caplog.text
+
+
+@pytest.mark.parametrize("bad", [(91, 0, 0), (0, 181, 0), (0, 0, 99999), (float("nan"), 0, 0)])
+def test_impossible_sites_are_refused(bad):
+    with pytest.raises(SessionError):
+        Site(*bad)
+
+
+def test_unreadable_site_file_asks_again_and_the_simulated_site_is_fixed(tmp_path):
+    (tmp_path / "site.json").write_text("{")
+    place = Place(tmp_path / "site.json")
+    assert place.site is None and "Enter it again" in place.problem
+    with pytest.raises(SessionError, match="fixed"):
+        Place(site=Site(40, 0)).change(Site(1, 2))
+
+
+def test_a_new_site_needs_a_new_alignment(tmp_path, make):
+    place = Place(tmp_path / "site.json")
+    place.change(Site(1, 2))
+    place.time_ok = True
+    s = aligner(make, place=place)
+    s.start_alignment()
+    wait_until(lambda: s.alignment.state == "done")
+    s.set_site(Site(1, 2))
+    assert s.alignment.state == "done"
+    s.set_site(Site(1, 3))
+    assert s.alignment.model is None and "site was changed" in s.alignment.message
+
+
+def test_longest_exposure_without_trails():
+    assert sharp_stars_s(20, 1.8) == pytest.approx(8.8, abs=0.1) and sharp_stars_s(200, 2.8) < 1.1
+    assert sharp_stars_s(None, 2.8) is None
+
+
+class FakeObjects:
+    """The object sits at mount angles (50, 40); `off` is what each photo in turn shows."""
+
+    def __init__(self, *off):
+        self.off, self.aims = iter(off), []
+
+    def listing(self, text, fitted):
+        return [{"name": "M1", "why": ""}]
+
+    def aim(self, name, fitted, now, seen):
+        if name != "M1":
+            raise SessionError("Too low now.")
+        self.aims.append(seen)
+        return 50.0, 40.0
+
+    def off_centre(self, name, seen):
+        return next(self.off)
+
+
+def pointed(make, *off, answers=(), **kw):
+    s = aligner(make, [solved()] * 5 + list(answers), objects=FakeObjects(*off), **kw)
+    assert s.reasons()["object"] == "Align first."
+    s.start_alignment()
+    wait_until(lambda: s.alignment.state == "done" and not s.reasons()["object"])
+    return s
+
+
+def test_centring_corrects_until_it_is_close_enough(make):
+    s = pointed(make, 0.4, 0.05)
+    s.start_centring("M1")
+    assert s.reasons()["jog"] and s.reasons()["align"] and s.reasons()["shoot"]
+    wait_until(lambda: not s.centring.running)
+    view = s.snapshot()["centring"]
+    assert view["state"] == "done" and view["centred"] and [p["off_deg"] for p in view["points"]] == [0.4, 0.05]
+    assert s.parts.objects.aims[-2] is None and s.parts.objects.aims[-1] is s.centring.points[0].result
+    assert s.fc.now["size"] == "L"
+
+
+def test_centring_gives_up_after_three_photos_and_says_how_far_it_is(make):
+    s = pointed(make, 0.4, 0.3, 0.2, 0.0)
+    s.start_centring("M1")
+    wait_until(lambda: not s.centring.running)
+    view = s.snapshot()["centring"]
+    assert view["state"] == "done" and not view["centred"] and view["off_deg"] == 0.2 and len(view["points"]) == 3
+
+
+def test_centring_failure_and_stop_end_the_run_and_restore_the_camera(make):
+    s = pointed(make, 0.0, answers=[solved(False, "cloud")])
+    s.start_centring("M1")
+    wait_until(lambda: not s.centring.running)
+    assert (s.centring.state, s.centring.message, s.fc.now["size"]) == ("failed", "cloud", "L")
+    wait_until(lambda: not s.reasons()["object"])
+    s.fm.goto_waits = True
+    s.start_centring("M1")
+    before = s.fm.count("goto")
+    wait_until(lambda: s.fm.count("goto") > before - 1 and s.centring.points and s.centring.points[-1].state == "moving")
+    s.stop()
+    wait_until(lambda: s.centring.state == "cancelled", timeout=1)
+    wait_until(lambda: s.fc.now["size"] == "L")
+
+
+def test_every_centring_slew_asks_the_sun_check_with_the_model(make):
+    asked = []
+    s = pointed(make, 0.4, 0.05, sun_check=lambda now, az, alt, fitted: asked.append(fitted) or "")
+    s.start_centring("M1")
+    wait_until(lambda: not s.centring.running)
+    assert asked == [None] * 5 + [s.alignment.model] * 2
