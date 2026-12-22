@@ -69,6 +69,10 @@ class SimPort:
         out, self._out = self._out, b""
         return out
 
+    def angles(self) -> tuple[float, float]:
+        """Azimuth and altitude of the motors as of the last command; for the simulated camera."""
+        return self.axes[Dev.AZM].deg, self.axes[Dev.ALT].deg
+
     def close(self) -> None:
         """The motors keep running, as the real ones do."""
         self._out = b""

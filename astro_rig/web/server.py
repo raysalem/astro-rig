@@ -219,21 +219,21 @@ async def _close_quietly(sock: WebSocket, code: int) -> None:
         pass                                # already closed
 
 
-def serve(session: Session, version: str) -> int:
+def serve(session: Session, version: str, port: int = PORT) -> int:
     """Run until Ctrl+C. The mount is stopped and both devices are let go on the way out."""
     import uvicorn
     if not (find_spec("websockets") or find_spec("wsproto")):
         print("The Python package 'websockets' is missing, and the page cannot work without it.")
         session.close()
         return 1
-    print(f"{version}\nOpen http://localhost:{PORT}  (Ctrl+C ends the program and stops the mount)", flush=True)
+    print(f"{version}\nOpen http://localhost:{port}  (Ctrl+C ends the program and stops the mount)", flush=True)
 
     class Server(uvicorn.Server):
         def handle_exit(self, sig, frame):
             session.stop("The program is closing.")         # before anything else is shut down
             super().handle_exit(sig, frame)
     try:
-        Server(uvicorn.Config(create_app(session, version), host=HOST, port=PORT, log_level="warning",
+        Server(uvicorn.Config(create_app(session, version, port), host=HOST, port=port, log_level="warning",
                               ws_max_size=4096, timeout_graceful_shutdown=2)).run()
     except KeyboardInterrupt:
         pass

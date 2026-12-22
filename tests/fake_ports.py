@@ -44,15 +44,17 @@ class FakeMount:
         self.in_status.set()
         self.gate.wait(5)
         return SimpleNamespace(az_deg=self.az, alt_deg=self.alt, moving=self.moving, link="fake",
+                               activity="jog" if self.moving else "idle",
                                firmware={"AZM": "5.20"}, stop_unconfirmed=self.stop_unconfirmed, note=self.note)
 
     def jog(self, axis, direction, speed):
         self.threads.add(threading.get_ident())
         self.log.append(("jog", axis, direction, speed))
         self.moving = True
+        return f"press{self.count('jog')}"
 
-    def keep_alive(self):
-        self.log.append("keep_alive")
+    def keep_alive(self, press=None):
+        self.log.append(("keep_alive", press))
 
     def goto(self, az_deg, alt_deg, cancel):
         self.log.append(("goto", az_deg, alt_deg))
@@ -149,6 +151,8 @@ def make_session(tmp_path, mount=None, camera=None, connect=True, level=True, **
         return mount
     parts.setdefault("setups", FakeSetups())
     parts.setdefault("settle_s", 0.0)
+    parts.setdefault("plan", lambda az, alt: [(270, 35), (0, 35), (90, 35), (180, 35), (180, 60)])
+    parts.setdefault("sun_check", lambda *way: "")
     s = Session(Parts(open_mount, lambda: camera, simulated=True, **parts), tmp_path)
     s.fm, s.fc = mount, camera
     if connect:

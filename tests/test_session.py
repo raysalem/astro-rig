@@ -78,15 +78,7 @@ def test_hold_keeps_alive_only_on_heartbeats_and_stops_without_them(make):
 
 
 def test_a_heartbeat_extends_only_its_own_press(make):
-    """Works with a mount that names each press; the plain interface is covered above."""
-    class Naming(FakeMount):
-        def jog(self, *a):
-            super().jog(*a)
-            return f"token{self.count('jog')}"
-
-        def keep_alive(self, token):
-            self.log.append(token)
-    s = make(mount=Naming())
+    s = make()
     s.hold(PAGE, 1, "az", 1, "slow")
     wait_until(lambda: s.fm.moving)
     s.release(PAGE).result(1)
@@ -94,8 +86,21 @@ def test_a_heartbeat_extends_only_its_own_press(make):
     wait_until(lambda: s.fm.moving)
     s.held(PAGE, 1)                               # late, from the first press
     s.held(PAGE, 2)
-    wait_until(lambda: "token2" in s.fm.log)
-    assert "token1" not in s.fm.log
+    wait_until(lambda: s.fm.count("keep_alive"))
+    assert [x for x in s.fm.log if x[0] == "keep_alive"] == [("keep_alive", "press2")]
+
+
+def test_a_position_jump_asks_to_connect_and_level_again(make):
+    s = make()
+    s.fm.note = "the position jumped, was the mount switched off? Connect again"
+    s.mount.wake()
+    wait_until(lambda: s.mount.state == "lost")
+    snap = s.snapshot()
+    assert "position jumped" in snap["mount"]["error"] and snap["reasons"]["jog"] == "Connect the mount first."
+    s.fm.note = ""
+    s.connect("mount").result(3)
+    assert "close" in s.fm.log                    # a new connection, not the old one coming back
+    assert "confirm how the mount stood" in s.snapshot()["reasons"]["jog"]
 
 
 def test_motion_waits_for_the_level_question_after_every_connection(make):
@@ -203,6 +208,18 @@ def test_arrows_are_frozen_during_a_goto_and_until_the_mount_is_idle(make):
     assert s.fm.count("jog") == 0 and s.snapshot()["mount"]["held"] is None
     s.hold(PAGE, 2, "az", 1, "slow")              # a new press works
     wait_until(lambda: s.fm.count("jog") == 1)
+
+
+def test_goto_asks_the_sun_check_and_is_refused_without_one(make):
+    way = []
+    s = make(sun_check=lambda *w: way.append(w) or "Not moved: the Sun.")
+    with pytest.raises(SessionError, match="the Sun"):
+        s.goto(10, 20, threading.Event()).result(1)
+    assert way == [(0.0, 0.0, 10, 20)] and not s.fm.count("goto")
+    s = make(sun_check=None)
+    with pytest.raises(SessionError, match="site is not known"):
+        s.goto(10, 20, threading.Event()).result(1)
+    assert not s.fm.count("goto")
 
 
 def test_goto_is_refused_while_an_arrow_is_held(make):
@@ -361,8 +378,8 @@ def aligner(make, answers=(), **kw):
 
     def fit(points):
         fitted.extend(points)
-        return type("Model", (), {"error_deg": 0.12})()
-    s = make(solve=lambda jpeg, shot: next(answers, solved()), fit_model=fit, **kw)
+        return type("Model", (), {"error_deg": 0.12, "notes": ()})()
+    s = make(solve=lambda jpeg, shot, cancel: next(answers, solved()), fit_model=fit, **kw)
     s.fitted = fitted
     return s
 
@@ -407,7 +424,7 @@ def test_too_few_solved_points_is_a_failure(make):
     s = aligner(make, [solved(False, "cloud")] * 5)
     s.start_alignment()
     for n in range(5):
-        wait_until(lambda: points(s)[n] == "failed" and s.alignment.state == "waiting")
+        wait_until(lambda: points(s)[n:n + 1] == ["failed"] and s.alignment.state == "waiting")
         s.alignment.answer("skip")
     wait_until(lambda: s.alignment.state == "failed")
     assert "3 are needed" in s.alignment.message and s.fc.now["size"] == "L"
@@ -431,11 +448,13 @@ def test_stop_while_waiting_for_the_user_and_while_solving(make):
     s.stop()
     wait_until(lambda: s.alignment.state == "cancelled")
     never = threading.Event()
-    s.alignment._solve = lambda jpeg, shot: never.wait(3)
+    told = []                                     # the solver's own cancel event, so its program ends too
+    s.alignment._solve = lambda jpeg, shot, cancel: told.append(cancel) or never.wait(3)
     s.start_alignment()
     wait_until(lambda: "solving" in points(s))
     s.stop()
     wait_until(lambda: s.alignment.state == "cancelled", timeout=1)
+    assert told[0].is_set()
     never.set()
 
 

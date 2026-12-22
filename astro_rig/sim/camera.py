@@ -1,12 +1,14 @@
 """A camera that draws its own star field: same interface as camera.SonyCamera, no hardware.
 
-The stars are random, so these pictures cannot be plate-solved.
+With a `sky` (sky.SimSky) it shows the real stars over the simulated mount, which can be plate-solved. Without one
+the stars are random and cannot.
 """
 from __future__ import annotations
 
 import io
 import random
 import time
+from datetime import datetime
 from fractions import Fraction
 from typing import Callable, Iterable, Mapping
 
@@ -19,6 +21,8 @@ from astro_rig.camera.shot import EXIF_IFD
 
 SIZES = {"L": (9504, 6336), "M": (6240, 4160), "S": (4752, 3168)}
 LIVE_SIZE = (1024, 680)
+FOCAL_MM = 20
+FAINTEST, LIVE_FAINTEST = 7.5, 5.5          # magnitudes drawn from the star list
 LIVE_FRAME_S = 1 / 23
 DOWNLOAD_S = {"L": 0.6, "M": 0.4, "S": 0.2}
 CHOICES = {
@@ -39,9 +43,9 @@ class SimCamera:
     """
 
     def __init__(self, fail: Iterable[str] = (), sleep: Callable[[float], None] = time.sleep,
-                 scale: int = 1, seed: int = 1):
+                 scale: int = 1, seed: int = 1, sky=None, clock: Callable[[], datetime] = datetime.now):
         self.fail = set(fail)
-        self._sleep, self._scale = sleep, scale
+        self._sleep, self._scale, self._sky, self._clock = sleep, scale, sky, clock
         rnd = random.Random(seed)
         self._stars = [(rnd.random(), rnd.random(), rnd.random() ** 4) for _ in range(500)]
         self._noise = random.Random(seed + 1)
@@ -87,6 +91,12 @@ class SimCamera:
         iso = 1600 if s["iso"] == "auto" else int(s["iso"])
         return seconds, iso, float(s["fnumber"])
 
+    def _picture(self, size: tuple[int, int], faintest: float) -> Image.Image:
+        if self._sky is None:
+            return self._draw(size)
+        seconds, iso, fnumber = self._exposure()
+        return self._sky.draw(size, FOCAL_MM, seconds * iso / fnumber ** 2 / (2 * 1600 / 2.8 ** 2), faintest)
+
     def _draw(self, size: tuple[int, int]) -> Image.Image:
         """Stars brighten with exposure, ISO and aperture; each call they drift and twinkle a little."""
         seconds, iso, fnumber = self._exposure()
@@ -106,15 +116,16 @@ class SimCamera:
         self._check("live_frame")
         self._sleep(LIVE_FRAME_S)
         out = io.BytesIO()
-        self._draw(LIVE_SIZE).save(out, "JPEG", quality=80)
+        self._picture(LIVE_SIZE, LIVE_FAINTEST).save(out, "JPEG", quality=80)
         return out.getvalue()
 
     def shoot(self) -> Shot:
         self._check("shoot")
         seconds, iso, fnumber = self._exposure()
         size = self._settings["size"]
+        when = self._clock()
+        img = self._picture(tuple(n // self._scale for n in SIZES[size]), FAINTEST)   # the sky as the shutter opens
         self._sleep(0.3 + seconds + 1.5 + DOWNLOAD_S[size])   # trigger, exposure, ready, download
-        img = self._draw(tuple(n // self._scale for n in SIZES[size]))
         exif = Image.Exif()
         exif[0x010F], exif[0x0110] = "astro-rig", "Simulated camera"
         tags = exif.get_ifd(EXIF_IFD)
@@ -122,9 +133,9 @@ class SimCamera:
         tags[0x829A] = IFDRational(ratio.numerator, ratio.denominator)
         tags[0x829D] = IFDRational(round(fnumber * 100), 100)
         tags[0x8827] = iso
-        tags[0x920A] = IFDRational(20, 1)
+        tags[0x920A] = IFDRational(FOCAL_MM, 1)
         tags[0xA434] = "Simulated 20mm F1.8"
-        tags[0x9003] = time.strftime("%Y:%m:%d %H:%M:%S")
+        tags[0x9003] = when.strftime("%Y:%m:%d %H:%M:%S")
         out = io.BytesIO()
         img.save(out, "JPEG", quality=90, exif=exif)
         self._shots += 1
