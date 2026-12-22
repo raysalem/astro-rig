@@ -7,6 +7,8 @@ import pytest
 from browser import Page, find_browser
 from fake_ports import make_session, wait_until
 
+from astro_rig.session.place import Place, Site
+
 pytest.importorskip("websockets")
 uvicorn = pytest.importorskip("uvicorn")
 pytestmark = pytest.mark.skipif(find_browser() is None, reason="needs Chrome or Edge")
@@ -18,7 +20,7 @@ UP = "[data-arrow=ArrowUp]"
 def page(tmp_path_factory):
     from astro_rig.web.server import create_app
     tmp = tmp_path_factory.mktemp("page")
-    session = make_session(tmp)
+    session = make_session(tmp, place=Place(tmp / "site.json"), sun_alt=lambda site, when: 30.0)
     with socket.socket() as s:                   # any free port, never the usual one
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -86,3 +88,17 @@ def test_arrow_key_moves_while_the_pad_has_focus_and_stops_when_it_loses_it(page
     page.js("document.querySelector('#night').focus()")
     wait_until(lambda: not m.moving, timeout=0.5)
     page.key("ArrowUp", 38, "keyUp")
+
+
+def test_site_form_and_time_lead_to_the_sun_warning(page):
+    def text(name):
+        return page.js(f"document.querySelector('#{name}').textContent")
+    assert "not entered" in text("site-text") and "Enter the site" in text("sun")
+    page.js("""document.querySelector('#site-change').click();
+        document.querySelector('#site-lat').value = '-12.5'; document.querySelector('#site-lon').value = '30.25';
+        document.querySelector('#site-form').requestSubmit()""")
+    wait_until(lambda: "12.50\u00b0 S, 30.25\u00b0 E" in text("site-text"))
+    assert page.session.place.site == Site(-12.5, 30.25, 0)
+    page.js("document.querySelector('#time-ok').click()")
+    wait_until(lambda: text("sun").startswith("The Sun is up"))
+    assert page.js("document.querySelector('#sun').className") == "warning"

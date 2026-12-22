@@ -150,6 +150,15 @@ def test_real_devices_keep_alignment_off(tmp_path):
     parts = installed_parts(False, tmp_path)                 # opens nothing
     assert parts.align_blocked == "Not checked on the real mount yet." and not parts.simulated
     assert parts.sun_check is None                           # so every GoTo is refused
+    s = build_session(parts, tmp_path)
+    try:
+        assert s.reasons()["align"] == s.reasons()["object"] == compose.NOT_CHECKED
+        with pytest.raises(SessionError, match="Not checked"):
+            s.start_centring("Jupiter")
+        with pytest.raises(SessionError, match="Not checked"):
+            s.list_objects("")
+    finally:
+        s.close()
 
 
 def fitted_to_truth(sky, when):
