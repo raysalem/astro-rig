@@ -34,7 +34,7 @@ CONE_MIN_POINTS = 5
 MAX_AMPLIFICATION = 3.0
 MIN_SEPARATION_DEG = 30.0        # the two farthest points
 MIN_OFF_CIRCLE_DEG = 1.0         # rms distance of the points from one great circle
-OUTLIER_FLOOR_DEG = 0.5          # a point is never thrown out for less than this
+OUTLIER_FLOOR_DEG = 1.0          # a point is never thrown out for less than this
 MAX_RMS_DEG = 1.0                # a worse fit is not used for pointing
 ZENITH_DEG = 0.01                # this close to the mount's pole its azimuth means nothing
 
@@ -291,6 +291,9 @@ def fit(points: Sequence[Point], max_rms_deg: float = MAX_RMS_DEG) -> AlignmentM
     errors = tuple(float(e) for e in _angles_between(pred, sky))
     notes = [f"point {i + 1} left out: it is {errors[i]:.2f} degrees from where the others put it"
              for i in sorted(rejected)]
+    if len(used) < CONE_MIN_POINTS:
+        notes.append(f"only {len(used)} points used: the real pointing error is likely larger than "
+                     "the one shown, add points")
     if "alt_offset" not in sol.terms:
         notes.append("altitude zero not fitted: needs more points, better spread")
     if "cone" not in sol.terms:

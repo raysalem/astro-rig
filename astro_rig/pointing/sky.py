@@ -30,6 +30,7 @@ iers.conf.auto_max_age = None
 iers.conf.iers_degraded_accuracy = "warn"
 
 SUN_EXCLUSION_DEG = 20.0
+ALT_UNCERTAINTY_DEG = 10.0       # before alignment "level" is by eye, so altitudes are a guess too
 SUN_DOWN_ALT_DEG = -1.0          # below this the whole disc is gone, refraction included
 PLANETS = ("moon", "mercury", "venus", "mars", "jupiter", "saturn", "uranus", "neptune")
 
@@ -201,38 +202,54 @@ def body_visibility(name: str, site: Site, when: datetime, horizon_deg: float = 
 # ---- the Sun rule ------------------------------------------------------------------------------
 
 def sun_safe(az_deg: float, alt_deg: float, sun_az_deg: float, sun_alt_deg: float,
-             *, exclusion_deg: float = SUN_EXCLUSION_DEG, az_uncertainty_deg: float = 0.0) -> bool:
+             *, exclusion_deg: float = SUN_EXCLUSION_DEG, az_uncertainty_deg: float = 0.0,
+             alt_uncertainty_deg: float | None = None) -> bool:
     """May the optic point here? True if the Sun is down or at least `exclusion_deg` away.
 
-    Give true (sky) angles. Before alignment the mount angles are only a guess: pass how far the
-    azimuth may be off as `az_uncertainty_deg`; 180 (unknown) refuses the whole band of altitudes
-    within `exclusion_deg` of the Sun's.
+    With true (sky) angles leave both uncertainties at 0. Before alignment the mount angles are
+    only a guess: pass how far the azimuth may be off as `az_uncertainty_deg` (180, unknown,
+    refuses the whole band of altitudes near the Sun's). The altitude may then be off too:
+    `alt_uncertainty_deg` defaults to ALT_UNCERTAINTY_DEG whenever the azimuth is uncertain, else
+    0. Anything that is not a finite number is refused (False).
     """
-    alt = wrap180(alt_deg)
-    return slew_sun_safe(az_deg, alt, az_deg, alt, sun_az_deg, sun_alt_deg,
-                         exclusion_deg=exclusion_deg, az_uncertainty_deg=az_uncertainty_deg)
+    return slew_sun_safe(az_deg, alt_deg, az_deg, alt_deg, sun_az_deg, sun_alt_deg,
+                         exclusion_deg=exclusion_deg, az_uncertainty_deg=az_uncertainty_deg,
+                         alt_uncertainty_deg=alt_uncertainty_deg)
 
 
 def slew_sun_safe(from_az: float, from_alt: float, to_az: float, to_alt: float,
                   sun_az_deg: float, sun_alt_deg: float, *, az_travel_deg: float | None = None,
-                  exclusion_deg: float = SUN_EXCLUSION_DEG,
-                  az_uncertainty_deg: float = 0.0) -> bool:
+                  exclusion_deg: float = SUN_EXCLUSION_DEG, az_uncertainty_deg: float = 0.0,
+                  alt_uncertainty_deg: float | None = None) -> bool:
     """Is a whole GoTo clear of the Sun?
 
     The axes may move at different speeds or one after the other, so every point of the rectangle
-    between the two positions is checked. `az_travel_deg` is the signed azimuth move; None means
-    the shortest way round.
+    between the two positions, widened by the uncertainties, is checked. `az_travel_deg` is the
+    signed azimuth move; None means the shortest way round. Uncertainties as in sun_safe.
     """
+    if alt_uncertainty_deg is None:
+        alt_uncertainty_deg = ALT_UNCERTAINTY_DEG if az_uncertainty_deg > 0 else 0.0
+    limits = (exclusion_deg, az_uncertainty_deg, alt_uncertainty_deg)
+    angles = (from_az, from_alt, to_az, to_alt, sun_az_deg, sun_alt_deg,
+              0.0 if az_travel_deg is None else az_travel_deg)
+    if not all(map(math.isfinite, angles + limits)) or min(limits) < 0:
+        return False             # NaN compares False everywhere, so it would pass as safe
     if sun_alt_deg < SUN_DOWN_ALT_DEG:
         return True
     lo, hi = sorted((wrap180(from_alt), wrap180(to_alt)))
+    lo, hi = max(-90.0, lo - alt_uncertainty_deg), hi + alt_uncertainty_deg
+    spans = [(lo, min(hi, 90.0), 0.0)] if lo <= 90.0 else []
+    if hi > 90.0:                # past the zenith the optic looks the opposite way
+        spans.append((180.0 - hi, min(90.0, 180.0 - lo), 180.0))
     travel = wrap180(to_az - from_az) if az_travel_deg is None else az_travel_deg
-    start = from_az + min(0.0, travel) - az_uncertainty_deg
     width = abs(travel) + 2 * az_uncertainty_deg
-    offset = wrap360(sun_az_deg - start)
-    daz = 0.0 if offset <= width else min(offset - width, 360.0 - offset)
-    # nearest altitude to the Sun at that azimuth difference, plus the two ends
-    hs, d = math.radians(sun_alt_deg), math.radians(daz)
-    best = math.degrees(math.atan2(math.sin(hs), math.cos(hs) * math.cos(d)))
-    return all(separation_deg(0.0, h, daz, sun_alt_deg) >= exclusion_deg - 1e-9
-               for h in (lo, hi, min(hi, max(lo, best))))
+    hs = math.radians(sun_alt_deg)
+    for low, high, turned in spans:
+        offset = wrap360(sun_az_deg - (from_az + turned + min(0.0, travel) - az_uncertainty_deg))
+        daz = 0.0 if offset <= width else min(offset - width, 360.0 - offset)
+        # nearest altitude to the Sun at that azimuth difference, plus the two ends
+        best = math.degrees(math.atan2(math.sin(hs), math.cos(hs) * math.cos(math.radians(daz))))
+        if any(separation_deg(0.0, h, daz, sun_alt_deg) < exclusion_deg - 1e-9
+               for h in (low, high, min(high, max(low, best)))):
+            return False
+    return True

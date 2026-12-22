@@ -130,7 +130,8 @@ def test_sun_exclusion():
     assert not sky.sun_safe(0, 89, 180, 75)                  # over the top
     assert sky.sun_safe(300, 30, 100, 30)
     assert not sky.sun_safe(300, 30, 100, 30, az_uncertainty_deg=180)
-    assert sky.sun_safe(300, 55, 100, 30, az_uncertainty_deg=180)
+    assert not sky.sun_safe(300, 55, 100, 30, az_uncertainty_deg=180)       # altitude unsure too
+    assert sky.sun_safe(300, 61, 100, 30, az_uncertainty_deg=180)
 
 
 def test_slew_past_the_sun_is_refused():
