@@ -97,7 +97,15 @@ def test_a_position_jump_asks_to_connect_and_level_again(make):
     wait_until(lambda: s.mount.state == "lost")
     snap = s.snapshot()
     assert "position jumped" in snap["mount"]["error"] and snap["reasons"]["jog"] == "Connect the mount first."
-    s.fm.note = ""
+    s.fm.note = ""                                # whatever it says later, this connection is over
+    for _ in range(3):
+        s.fm.in_status.clear()
+        s.mount.wake()
+        assert s.fm.in_status.wait(2)
+        s.mount.submit(lambda port: None)
+        assert s.mount.state == "lost"
+    with pytest.raises(SessionError):
+        s.confirm_level()
     s.connect("mount").result(3)
     assert "close" in s.fm.log                    # a new connection, not the old one coming back
     assert "confirm how the mount stood" in s.snapshot()["reasons"]["jog"]

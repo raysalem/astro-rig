@@ -50,8 +50,8 @@ class Parts:
 
 
 def _must_connect_again(status: MountStatus) -> bool:
-    """The mount no longer trusts its position (it jumped while standing still). Only the note says so."""
-    return "connect again" in status.note.lower()
+    """The mount no longer trusts its position: it jumped while standing still."""
+    return getattr(status, "needs_reconnect", False) or "connect again" in status.note.lower()
 
 
 @dataclass
@@ -82,6 +82,7 @@ class Session:
         self._going = False
         self._gotos = 0            # asked for and not finished
         self._after_goto = False   # until the mount reports idle after the last one
+        self._jumped = ""           # why this connection is over for good; only a new one clears it
         self._level_ok = False      # the user confirmed how the mount stood when it was switched on
         self._mount_view: dict = {}
         self._camera_view: dict = {}
@@ -222,6 +223,8 @@ class Session:
                     raise Cancelled("Stopped.")
                 if self.stop_unconfirmed:
                     raise SessionError("The last stop was not confirmed. Press STOP again.")
+                if self._jumped:
+                    raise SessionError(self._jumped)
                 if not self._level_ok:
                     raise SessionError(NOT_LEVEL)
             check(port)
@@ -356,8 +359,11 @@ class Session:
                 self._after_goto = False
         if s.stop_unconfirmed and not self.stop_unconfirmed:
             self.mount_unconfirmed()
-        if _must_connect_again(s):
-            raise SessionError(s.note)           # the owner thread marks the mount as lost: Connect is offered
+        if _must_connect_again(s) and not self._jumped:
+            self._jumped = s.note or "The position jumped. Connect again"
+            self.mount.wake()
+        if self._jumped:
+            raise SessionError(self._jumped)     # every poll fails from here on: the mount counts as lost
         return self._mount_view
 
     def _new_zero(self) -> None:
@@ -367,11 +373,12 @@ class Session:
 
     def confirm_level(self) -> None:
         """The user says the tube was level when the mount was switched on; motion is allowed from here."""
-        if self.mount.state != "ready":
+        if self.mount.state != "ready" or self._jumped:
             raise SessionError("Connect the mount first.")
         self._level_ok = True
 
     def _mount_opened(self, port: MountPort) -> None:
+        self._jumped = ""
         self._read_mount(port)
         self._new_zero()
         if self.stop_unconfirmed:
@@ -508,7 +515,7 @@ class Session:
 
     def reasons(self) -> dict[str, str]:
         """Per action: why it cannot be done now, or "" when it can."""
-        mount = "" if self.mount.state == "ready" else "Connect the mount first."
+        mount = "" if self.mount.state == "ready" and not self._jumped else "Connect the mount first."
         if not mount and self.stop_unconfirmed:
             mount = "The last stop was not confirmed. Press STOP again."
         if not mount and not self._level_ok:

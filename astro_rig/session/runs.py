@@ -173,6 +173,8 @@ class Alignment(_Run):
 
     def forget(self) -> None:
         """The mount's angles may count from a new zero."""
+        if self.running:
+            self.cancel()                        # points from before and after must never be mixed
         if not self.running and self.state != "idle":
             self.points, self.model, self.state = [], None, "idle"
             self.message = "The connection to the mount was new or lost, so it needs a new alignment."
@@ -207,7 +209,10 @@ class Alignment(_Run):
         good = [p.result for p in self.points if p.result]
         if len(good) < MIN_SOLVED:
             return "failed", f"{len(good)} of {len(self.points)} points solved; {MIN_SOLVED} are needed."
-        self.model = self._fit(good)
+        model = self._fit(good)
+        if self.cancel_event.is_set():
+            raise Cancelled("Stopped.")
+        self.model = model
         return "done", ""
 
     def _ask(self) -> str:
