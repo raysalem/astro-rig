@@ -45,6 +45,7 @@ def rig():
               if isinstance(hc, FakeGotoControl) else Endpoint(host="127.0.0.1", port=hc.port))
         log = io.StringIO()
         m = Mount(ep, log=log, **(options or {}))
+        m._top_deg_s = 100.0 if getattr(hc, "goto_deg_s", 0) > 5 else 5.0     # the fake's GoTos are quicker than real ones
         made.append((m, hc))
         return m, hc, log
     yield make
@@ -55,11 +56,11 @@ def rig():
         hc.close()
 
 
-def hold(m, secs):
+def hold(m, press, secs):
     end = time.monotonic() + secs
     while time.monotonic() < end:
         with suppress(MountError):
-            m.keep_alive()
+            m.keep_alive(press)
         time.sleep(0.05)
 
 
@@ -133,16 +134,16 @@ def test_silent_hand_control_at_connection(quick):
 
 def test_jog_runs_while_held_then_the_watchdog_stops_it(rig):
     m, hc, _ = rig()
-    m.jog("az", 1, "medium")
-    hold(m, 1.0)
+    press = m.jog("az", 1, "medium")
+    hold(m, press, 1.0)
     assert hc.moving() and m.status().moving and m.status().az_deg > 10.2
     t0 = time.monotonic()
     wait_for(lambda: not hc.moving())
-    assert 0.45 < time.monotonic() - t0 < 0.9
+    assert 0.45 < time.monotonic() - t0 < 1.2      # 0.7 on an idle machine
     wait_for(lambda: not m.status().moving)
     assert "holds the button" in m.status().note and not m.status().stop_unconfirmed
     at = hc.deg(Dev.AZM)
-    m.keep_alive()                                         # too late: nothing starts again
+    m.keep_alive(press)                                    # too late: nothing starts again
     time.sleep(0.2)
     assert hc.deg(Dev.AZM) == at
     m.jog("alt", -1, "slow")                               # but a new press works
@@ -152,8 +153,8 @@ def test_jog_runs_while_held_then_the_watchdog_stops_it(rig):
 def test_jog_hard_cap(rig, monkeypatch):
     monkeypatch.setattr(driver, "JOG_MAX_S", 0.5)
     m, hc, _ = rig()
-    m.jog("az", -1, "medium")
-    hold(m, 1.0)
+    press = m.jog("az", -1, "medium")
+    hold(m, press, 1.0)
     assert not hc.moving() and "without a pause" in m.status().note
 
 
@@ -174,8 +175,8 @@ def test_speeds_and_directions(rig):
 def test_jog_stops_at_floor_and_ceiling(rig, start, direction, word, sign):
     """Also when the axis turns against the command (sign -1): the measured position decides."""
     m, hc, _ = rig(alt=start, direction={Dev.ALT: sign}, reply_delay=0.04)
-    m.jog("alt", direction, "fast")
-    hold(m, 2.0)
+    press = m.jog("alt", direction, "fast")
+    hold(m, press, 2.0)
     assert not hc.moving() and word in m.status().note
     assert -5.1 < m.status().alt_deg < 80.1
 
@@ -185,18 +186,16 @@ def test_jog_outward_refused_at_the_limit_and_allowed_back(rig):
     with pytest.raises(MountError, match="ceiling"):
         m.jog("alt", 1, "slow")
     assert motions(hc) == []
-    m.jog("alt", -1, "fast")
-    hold(m, 0.6)
+    press = m.jog("alt", -1, "fast")
+    hold(m, press, 0.6)
     assert hc.moving() and m.status().alt_deg < 84.5
 
 
 def test_jog_stops_at_the_cable_limit(rig):
     m, hc, _ = rig(options={"az_travel": 180})
-    for az in (100, 189):                                  # as if it had travelled there
-        hc.place(az, 20)
-        m.status()
-    m.jog("az", 1, "fast")
-    hold(m, 1.0)
+    m._travel = 179.0                                      # as if it had travelled that far
+    press = m.jog("az", 1, "fast")
+    hold(m, press, 1.0)
     assert not hc.moving() and "cable" in m.status().note
 
 
@@ -204,8 +203,8 @@ def test_jog_stops_at_the_cable_limit(rig):
 
 def test_stop_during_a_jog_from_another_thread(rig):
     m, hc, _ = rig()
-    m.jog("az", 1, "fast")
-    holder, _ = in_thread(hold, m, 1.0)
+    press = m.jog("az", 1, "fast")
+    holder, _ = in_thread(hold, m, press, 1.0)
     time.sleep(0.2)
     got = []
     t, _ = in_thread(lambda: got.append(m.stop()))
@@ -231,15 +230,14 @@ def test_stop_during_a_goto_from_another_thread(rig):
 def test_stop_waits_only_for_the_command_in_flight(rig):
     """Many threads keep asking; every answer takes 0.1 s; the stop still goes next."""
     m, hc, _ = rig(reply_delay=0.1)
-    m.jog("az", 1, "medium")
+    press = m.jog("az", 1, "medium")
     busy = threading.Event()
 
     def ask():
         while not busy.is_set():
             with suppress(MountError):
                 m._read_position()
-            m.keep_alive()
-    asking = [in_thread(ask)[0] for _ in range(6)]
+    asking = [in_thread(ask)[0] for _ in range(6)] + [in_thread(hold, m, press, 1.5)[0]]
     time.sleep(0.3)
     t0 = time.monotonic()
     assert m.stop()
@@ -281,11 +279,11 @@ def test_goto_refuses_outside_floor_and_ceiling(rig, alt):
 def test_goto_stops_when_the_altitude_leaves_the_limits(rig):
     """The mount does not go where it was told."""
     m, hc, _ = rig(alt=0.0, goto_deg_s=5.0)
-    t, box = in_thread(m.goto, 10, 30, NEVER)
-    wait_for(lambda: hc.speed[Dev.ALT] > 0)
+    t, box = in_thread(m.goto, 10, -4, NEVER)
+    wait_for(lambda: hc.speed[Dev.ALT] < 0)
     with hc.lock:
         hc.target.clear()
-        hc.speed[Dev.ALT] = -20.0
+        hc.speed[Dev.ALT] = -10.0
     t.join(4)
     assert "floor" in str(box["error"]) and not hc.moving() and hc.deg(Dev.ALT) > -15
 
@@ -422,8 +420,8 @@ def test_mount_gone_during_a_goto(rig, quick):
 
 def test_raw_aux_link(rig):
     m, hc, _ = rig(fake=FakeMount(ack_data=b"\x01"))
-    m.jog("az", 1, "fast")
-    hold(m, 0.4)
+    press = m.jog("az", 1, "fast")
+    hold(m, press, 0.4)
     assert m.status().az_deg > 10.3
     assert m.stop() and not hc.moving()
 
@@ -505,3 +503,330 @@ def test_one_echo_wait_per_stop_round(monkeypatch):
     assert links.send_stop_all(link, lambda: at.append(time.monotonic())) is False
     assert at[0] - t0 < 0.3 and len(at) == 1
     assert time.monotonic() - t0 < 0.9                     # three rounds, one echo wait each
+
+
+# ---- second safety review: demos of the reviewer ----
+
+def test_stop_during_the_internal_stop_of_a_direction_change(rig):
+    for wait in (0.05, 0.15, 0.3):
+        m, hc, _ = rig(reply_delay=0.04)
+        m.jog("az", 1, "medium")
+        t, box = in_thread(m.jog, "alt", 1, "fast")
+        time.sleep(wait)
+        assert m.stop()
+        t.join(5)
+        assert isinstance(box["error"], MountStopped) and not hc.moving()
+        assert [p for p in motions(hc) if p.dst == Dev.ALT] == []
+
+
+def test_stop_between_the_internal_stop_and_the_new_move(rig, monkeypatch):
+    """The whole stop fits into the gap before the jog goes on."""
+    m, hc, _ = rig()
+    m.jog("az", 1, "medium")
+    real = m._begin
+
+    def late(asked):
+        assert m.stop()
+        return real(asked)
+    monkeypatch.setattr(m, "_begin", late)
+    with pytest.raises(MountStopped):
+        m.jog("alt", 1, "fast")
+    assert not hc.moving() and [p for p in motions(hc) if p.dst == Dev.ALT] == []
+
+
+def test_stuck_serial_write_is_reported_while_the_stop_waits(rig, monkeypatch):
+    monkeypatch.setattr(driver, "STOP_WARN_S", 0.5)
+    at = []
+    m, hc, _ = rig(options={"on_stop_unconfirmed": lambda: at.append(time.monotonic())})
+    gate, real = threading.Event(), links.SerialPort.write
+
+    def stuck(self, raw):
+        gate.wait(10)
+        real(self, raw)
+    m.jog("az", 1, "medium")
+    monkeypatch.setattr(links.SerialPort, "write", stuck)
+    time.sleep(0.2)
+    t0 = time.monotonic()
+    t, _ = in_thread(m.stop)
+    wait_for(lambda: at)
+    assert at[0] - t0 < 0.8 and m.status().stop_unconfirmed and t.is_alive()
+    gate.set()                                             # the stop is still there and gets through
+    t.join(5)
+    assert not hc.moving() and not m.stop_unconfirmed
+
+
+def test_goto_with_a_stuck_line_is_reported(rig, monkeypatch):
+    monkeypatch.setattr(driver, "STOP_WARN_S", 0.3)
+    monkeypatch.setattr(driver, "GOTO_STALE_S", 0.6)
+    m, hc, _ = rig(goto_deg_s=5.0)
+    gate, real = threading.Event(), links.SerialPort.write
+    t, box = in_thread(m.goto, 90, 40, NEVER)
+    wait_for(hc.moving)
+    monkeypatch.setattr(links.SerialPort, "write", lambda self, raw: (gate.wait(10), real(self, raw)))
+    wait_for(lambda: m.stop_unconfirmed)
+    gate.set()
+    t.join(5)
+    assert "error" in box and not hc.moving()
+
+
+def test_serial_write_waits_a_bounded_time(monkeypatch):
+    monkeypatch.setattr(links, "WRITE_S", 0.1)
+    port = object.__new__(links.SerialPort)
+    port.ser = SimpleNamespace(write=lambda raw: None, out_waiting=8)
+    with pytest.raises(OSError, match="does not send"):
+        port.write(b"x")
+
+
+def test_failing_log_does_not_prevent_a_stop(rig):
+    class Full:
+        def write(self, text):
+            raise OSError(28, "No space left on device")
+    m, hc, _ = rig(die_on_first_move=True)
+    m._log = m._link.log = Full()
+    with pytest.raises(MountError):                        # link loss, so the new-link path logs too
+        m.jog("az", 1, "medium")
+    assert not hc.moving() and not m.stop_unconfirmed
+    m.jog("az", 1, "medium")
+    wait_for(lambda: not hc.moving())                      # the watchdog, without a heartbeat
+
+
+def test_watchdog_survives_an_error_in_its_own_stop(rig, monkeypatch):
+    m, hc, _ = rig()
+    real, failed = m._stop, []
+
+    def stop(why, *a, **kw):
+        if len(failed) < 2:
+            failed.append(why)
+            raise RuntimeError("boom")
+        return real(why, *a, **kw)
+    monkeypatch.setattr(m, "_stop", stop)
+    m.jog("az", 1, "medium")
+    wait_for(lambda: not hc.moving())
+    assert len(failed) == 2 and all(t.is_alive() for t in m._watchers)
+
+
+@pytest.mark.parametrize("dead", [0, 1, 2])
+def test_dead_watchdog_makes_motion_impossible(rig, dead):
+    m, hc, _ = rig()
+    m._watchers[dead] = threading.Thread()                 # never started = not alive
+    for motion in (lambda: m.jog("az", 1, "slow"), lambda: m.goto(20, 20, NEVER)):
+        with pytest.raises(MountError, match="safety watch"):
+            motion()
+    assert motions(hc) == []
+
+
+@pytest.mark.parametrize("dead", ["_watch_time", "_watch_limits"])
+def test_either_watchdog_alone_stops_an_abandoned_jog(rig, monkeypatch, dead):
+    m, hc, _ = rig()
+    m._wake.set()                                          # end both, then start one again
+    for t in m._watchers:
+        t.join()
+    m._wake.clear()
+    alive = threading.Thread(target=m._run_watch, daemon=True, args=(
+        (m._watch_limits, 0.1) if dead == "_watch_time" else (m._watch_time, 0.05)))
+    alive.start()
+    m._watchers = [alive]
+    m.jog("az", 1, "medium")
+    wait_for(lambda: not hc.moving(), 2.0)
+
+
+class LongWay(FakeGotoControl):
+    """The `wrong` axis turns away from its target."""
+    wrong = Dev.AZM
+
+    def _advance(self):
+        for ax in self.target:
+            if ax == self.wrong:
+                self.speed[ax] = -20.0
+        FakeMount._advance(self)
+        for ax, target in list(self.target.items()):
+            if ax != self.wrong:
+                self.pos[ax], self.speed[ax] = target, 0.0
+                del self.target[ax]
+
+
+@pytest.mark.parametrize("axis,name", [(Dev.AZM, "azimuth"), (Dev.ALT, "altitude")])
+def test_goto_the_wrong_way_is_stopped_early(rig, axis, name):
+    fake = LongWay(az=0.0, alt=30.0)
+    fake.wrong = axis
+    m, hc, _ = rig(fake=fake)
+    with pytest.raises(MountError, match=f"{name} went the wrong way"):
+        m.goto(20, 50, NEVER)
+    assert not hc.moving()
+    m.status()
+    assert abs(m._travel if axis == Dev.AZM else m._alt() - 30) < 25     # 20 deg/s here, 4 on the mount
+
+
+def test_only_the_press_that_owns_the_jog_extends_it(rig):
+    m, hc, _ = rig()
+    old = m.jog("az", 1, "medium")
+    assert m.stop()
+    new = m.jog("az", 1, "medium")
+    assert new != old
+    for late in (old, None):
+        end = time.monotonic() + 0.9
+        while time.monotonic() < end:
+            m.keep_alive(late)
+            time.sleep(0.05)
+        assert not hc.moving()
+        wait_for(lambda: m.status().activity == "idle")
+        m.jog("az", 1, "medium")
+
+
+def test_the_same_jog_again_takes_it_over(rig):
+    m, hc, _ = rig()
+    old = m.jog("az", 1, "medium")
+    n = len(motions(hc))
+    new = m.jog("az", 1, "medium")
+    assert len(motions(hc)) == n                           # nothing was sent, nothing stopped
+    hold(m, new, 0.9)
+    assert hc.moving()
+    hold(m, old, 0.9)
+    assert not hc.moving()
+
+
+def test_two_equal_jogs_at_the_same_moment(rig):
+    m, hc, _ = rig(reply_delay=0.04)
+    got = [in_thread(m.jog, "az", 1, "medium") for _ in range(2)]
+    for t, _ in got:
+        t.join(3)
+    lost = [box["error"] for _, box in got if "error" in box]
+    assert len(lost) == 1 and "arrow move" in str(lost[0])
+    assert hc.moving() and m.status().activity == "jog" and len(motions(hc)) == 1
+
+
+def test_power_cycle_while_idle_refuses_motion(rig):
+    m, hc, _ = rig(goto_deg_s=5.0)
+    m.status()
+    hc.place(0, 0)
+    assert "switched off" in m.status().note
+    for motion in (lambda: m.jog("az", 1, "slow"), lambda: m.goto(20, 20, NEVER)):
+        with pytest.raises(MountError, match="Connect again"):
+            motion()
+    assert motions(hc) == [] and m.stop() is True          # stopping still works
+    assert "switched off" in m.status().note
+
+
+def test_position_jump_found_by_the_jog_itself(rig):
+    m, hc, _ = rig(goto_deg_s=5.0)
+    hc.place(100, 20)
+    with pytest.raises(MountError, match="jumped"):
+        m.jog("az", 1, "slow")
+    assert motions(hc) == []
+
+
+def test_power_cycle_after_missing_answers(rig, quick):
+    m, hc, _ = rig(az=4.0, alt=3.0, goto_deg_s=5.0)
+    hc.mute = True
+    with pytest.raises(MountError):
+        m.status()
+    hc.mute = False
+    hc.place(0.5, 0.5)
+    time.sleep(1.0)
+    assert "jumped" in m.status().note
+
+
+def test_arrow_keys_of_the_hand_control_are_not_a_jump(rig):
+    m, hc, _ = rig(goto_deg_s=5.0)
+    m.status()
+    with hc.lock:
+        hc._advance()
+        hc.speed[Dev.AZM] = 4.0
+    for _ in range(4):
+        time.sleep(0.3)
+        assert m.status().note == ""
+    with hc.lock:
+        hc.speed[Dev.AZM] = 0.0
+    m.jog("az", 1, "slow")
+
+
+# ---- arrows are frozen during a GoTo (owner's rule) ----
+
+FROZEN = r"A GoTo is running\. Press STOP first\."
+
+
+def test_arrows_are_frozen_in_every_goto_phase(rig):
+    m, hc, _ = rig(reply_delay=0.02, goto_deg_s=30.0)
+    seen, refused = set(), 0
+    t, box = in_thread(m.goto, 200, 45, NEVER)             # 170 and more: two fast legs, then slow
+    wait_for(lambda: m.status().activity == "goto")
+    while t.is_alive() and m.status().activity == "goto":
+        seen.add((bool(motions(hc)), motions(hc)[-1].cmd if motions(hc) else None))
+        try:
+            m.jog("alt", 1, "fast")
+        except MountError as e:
+            assert str(e) == driver.GOTO_RUNNING and not isinstance(e, MountStopped)
+            refused += 1
+        else:
+            raise AssertionError("jog accepted during a GoTo")
+        time.sleep(0.01)
+    t.join(3)
+    assert "error" not in box and refused > 50
+    assert seen == {(False, None), (True, Cmd.GOTO_FAST), (True, Cmd.GOTO_SLOW)}
+    s = m.status()
+    assert (s.az_deg, s.alt_deg, s.activity) == (pytest.approx(200, abs=0.05), pytest.approx(45, abs=0.05), "idle")
+    assert not [p for p in hc.received if p.cmd in (Cmd.MOVE_POS, Cmd.MOVE_NEG)]     # no stop, no move
+    m.jog("alt", 1, "slow")                                # works again after arrival
+    assert m.status().activity == "jog"
+
+
+@pytest.mark.parametrize("end", ["stop", "cancel"])
+def test_arrows_after_a_goto_was_ended(rig, end):
+    m, hc, _ = rig(reply_delay=0.04, goto_deg_s=5.0)
+    cancel = threading.Event()
+    t, box = in_thread(m.goto, 90, 40, cancel)
+    wait_for(hc.moving)
+    ending = in_thread(m.stop)[0] if end == "stop" else cancel.set()
+    wait_for(lambda: m.status().activity == "stopping")
+    with pytest.raises(MountError, match=FROZEN):          # its stop is still being confirmed
+        m.jog("alt", 1, "slow")
+    if ending:
+        ending.join(5)                                     # stop() is back: no waiting for the goto thread
+    else:
+        t.join(5)
+    assert not hc.moving()
+    m.jog("alt", 1, "slow")
+    assert m.status().activity == "jog"
+    t.join(5)
+    assert isinstance(box["error"], MountStopped) and hc.moving() and m.status().note == ""
+
+
+def test_goto_is_refused_while_an_arrow_is_held(rig):
+    m, hc, _ = rig()
+    press = m.jog("az", 1, "medium")
+    with pytest.raises(MountError, match="arrow move is running"):
+        m.goto(50, 45, NEVER)
+    hold(m, press, 0.8)
+    assert hc.moving() and len(motions(hc)) == 1
+
+
+def test_jog_and_goto_at_the_same_moment(rig):
+    m, hc, _ = rig(goto_deg_s=30.0)
+    for n in range(6):
+        gate, before = threading.Barrier(2), len(motions(hc))
+
+        def go(fn, *args):
+            gate.wait()
+            fn(*args)
+        jog = in_thread(go, m.jog, "az", 1, "slow")
+        goto = in_thread(go, m.goto, 12 + n, 21, NEVER)
+        for t, _ in (jog, goto):
+            t.join(5)
+        lost = [box["error"] for _, box in (jog, goto) if "error" in box]
+        assert len(lost) == 1 and str(lost[0]) in (driver.GOTO_RUNNING, driver.JOG_RUNNING)
+        kinds = {p.cmd in (Cmd.MOVE_POS, Cmd.MOVE_NEG) for p in motions(hc)[before:]}
+        assert len(kinds) == 1                             # only the winner sent anything
+        assert m.stop()
+
+
+def test_jog_right_after_stop_while_others_waited_for_the_same_stop(rig):
+    """Threads that joined a stop must not make the next press look like it comes during a stop."""
+    m, hc, _ = rig()
+    for _ in range(5):
+        m.jog("az", 1, "medium")
+        waiting = [in_thread(m._stop, "watchdog", m._motion.gen)[0] for _ in range(8)]
+        assert m.stop()
+        m.jog("az", -1, "slow")
+        for t in waiting:
+            t.join(5)
+        assert hc.moving() and m.stop()

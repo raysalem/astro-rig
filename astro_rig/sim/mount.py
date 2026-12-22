@@ -112,4 +112,5 @@ class SimMount(Mount):
 
     def __init__(self, az_deg: float = 0.0, alt_deg: float = 0.0, goto_deg_s: float = 4.0, **options):
         self.port = SimPort(az_deg, alt_deg, goto_deg_s)
+        self._top_deg_s = max(self._top_deg_s, 1.5 * goto_deg_s)
         super().__init__(_SimEndpoint(self.port), **options)
