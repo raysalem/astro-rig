@@ -22,6 +22,7 @@ def make(tmp_path):
     yield build
     for s in made:
         s.fm.gate.set()
+        s.fm.stop_gate.set()
         s.fc.shutter_open.set()
         s.close()
 
@@ -34,7 +35,7 @@ def test_stop_does_not_wait_for_a_busy_mount_and_drops_queued_motion(make):
     s.fm.gate.clear()
     s.mount.wake()
     assert s.fm.in_status.wait(2)                 # the owner thread now hangs in status()
-    s.hold(PAGE, 1, "az", 1, "slow")                 # waits in the queue
+    s.hold(PAGE, 1, 1, 0, "slow")                 # waits in the queue
     began = time.monotonic()
     assert s.stop().result(1) is True
     assert time.monotonic() - began < 0.3
@@ -53,7 +54,7 @@ def test_stop_that_arrives_while_a_jog_is_starting_is_sent_again(make):
             super().jog(*a)
     m = SlowJog()
     s = make(mount=m)
-    s.hold(PAGE, 1, "az", 1, "slow")
+    s.hold(PAGE, 1, 1, 0, "slow")
     assert m.starting.wait(2)
     s.stop().result(1)
     m.go.set()
@@ -63,7 +64,7 @@ def test_stop_that_arrives_while_a_jog_is_starting_is_sent_again(make):
 
 def test_hold_keeps_alive_only_on_heartbeats_and_stops_without_them(make):
     s = make()
-    s.hold(PAGE, 1, "alt", -1, "medium")
+    s.hold(PAGE, 1, 0, -1, "medium")
     wait_until(lambda: s.fm.count("jog"))
     time.sleep(0.1)
     assert s.fm.count("keep_alive") == 0
@@ -81,10 +82,10 @@ def test_hold_keeps_alive_only_on_heartbeats_and_stops_without_them(make):
 
 def test_a_heartbeat_extends_only_its_own_press(make):
     s = make()
-    s.hold(PAGE, 1, "az", 1, "slow")
+    s.hold(PAGE, 1, 1, 0, "slow")
     wait_until(lambda: s.fm.moving)
     s.release(PAGE).result(1)
-    s.hold(PAGE, 2, "az", 1, "slow")
+    s.hold(PAGE, 2, 1, 0, "slow")
     wait_until(lambda: s.fm.moving)
     s.held(PAGE, 1)                               # late, from the first press
     s.held(PAGE, 2)
@@ -114,7 +115,7 @@ def test_a_position_jump_asks_to_connect_and_level_again(make):
 
 def test_motion_waits_for_the_level_question_after_every_connection(make):
     s = make(level=False)
-    for ask in (lambda: s.hold(PAGE, 1, "az", 1, "slow"), lambda: s.goto(1, 1, threading.Event()).result(1)):
+    for ask in (lambda: s.hold(PAGE, 1, 1, 0, "slow"), lambda: s.goto(1, 1, threading.Event()).result(1)):
         with pytest.raises(SessionError, match="confirm how the mount stood"):
             ask()
     assert not s.fm.count("jog") and not s.fm.count("goto")
@@ -131,7 +132,7 @@ def test_motion_waits_for_the_level_question_after_every_connection(make):
 
 def test_release_stops_and_only_the_holder_can_release(make):
     s = make()
-    s.hold(PAGE, 1, "az", 1, "fast")
+    s.hold(PAGE, 1, 1, 0, "fast")
     wait_until(lambda: s.fm.moving)
     assert s.release(object()) is None and s.fm.moving
     assert s.release(PAGE).result(1) is True and not s.fm.moving
@@ -139,7 +140,7 @@ def test_release_stops_and_only_the_holder_can_release(make):
 
 def test_hold_ends_when_the_mount_stops_by_itself(make):
     s = make()
-    s.hold(PAGE, 1, "alt", 1, "slow")
+    s.hold(PAGE, 1, 0, 1, "slow")
     wait_until(lambda: s.fm.moving)
     s.fm.moving, s.fm.note = False, "altitude ceiling 80 degrees"
     s.mount.wake()
@@ -153,7 +154,7 @@ def test_unconfirmed_stop_blocks_motion_until_a_stop_is_confirmed(make):
     assert s.stop().result(1) is False
     assert s.snapshot()["stop"]["unconfirmed"]
     with pytest.raises(SessionError, match="not confirmed"):
-        s.hold(PAGE, 1, "az", 1, "slow")
+        s.hold(PAGE, 1, 1, 0, "slow")
     s.fm.stop_ok = True
     assert s.stop().result(1) is True
     assert not s.snapshot()["stop"]["unconfirmed"]
@@ -184,7 +185,7 @@ def test_a_stop_without_an_answer_counts_as_not_confirmed(make, monkeypatch):
 
 def test_mount_calls_come_from_one_thread_and_close_stops_first(make):
     s = make()
-    s.hold(PAGE, 1, "az", 1, "slow")
+    s.hold(PAGE, 1, 1, 0, "slow")
     wait_until(lambda: s.fm.moving)
     s.close()
     assert len(s.fm.threads) == 1
@@ -200,7 +201,7 @@ def test_arrows_are_frozen_during_a_goto_and_until_the_mount_is_idle(make):
     move = s.goto(10, 10, end)
     wait_until(lambda: s.fm.count("goto"))
     with pytest.raises(SessionError, match="GoTo running: press STOP"):
-        s.hold(PAGE, 1, "az", 1, "slow")
+        s.hold(PAGE, 1, 1, 0, "slow")
     s.held(PAGE, 1)                               # the arrow is still held; that must not start anything
     s.fm.moving = True                            # still slowing down after the GoTo ended
     s.fm.stop = lambda: True
@@ -215,7 +216,7 @@ def test_arrows_are_frozen_during_a_goto_and_until_the_mount_is_idle(make):
     s.held(PAGE, 1)
     time.sleep(0.1)
     assert s.fm.count("jog") == 0 and s.snapshot()["mount"]["held"] is None
-    s.hold(PAGE, 2, "az", 1, "slow")              # a new press works
+    s.hold(PAGE, 2, 1, 0, "slow")              # a new press works
     wait_until(lambda: s.fm.count("jog") == 1)
 
 
@@ -233,7 +234,7 @@ def test_goto_asks_the_sun_check_and_is_refused_without_one(make):
 
 def test_goto_is_refused_while_an_arrow_is_held(make):
     s = make()
-    s.hold(PAGE, 1, "az", 1, "slow")
+    s.hold(PAGE, 1, 1, 0, "slow")
     wait_until(lambda: s.fm.moving)
     with pytest.raises(SessionError, match="Release the arrow first"):
         s.goto(10, 10, threading.Event()).result(1)
@@ -267,7 +268,7 @@ def test_simulated_parts_move_stop_and_keep_a_setup(tmp_path):
         s.connect("mount").result(5)
         s.connect("camera").result(5)
         s.confirm_level()
-        s.hold(PAGE, 1, "az", 1, "fast")
+        s.hold(PAGE, 1, 1, 0, "fast")
         for _ in range(4):
             time.sleep(0.2)
             s.held(PAGE, 1)
@@ -618,7 +619,7 @@ def test_watchdog_survives_every_error_and_motion_needs_it(make, monkeypatch):
     s._going = False
     monkeypatch.undo()
     assert s._watchdog.is_alive()
-    s.hold(PAGE, 1, "az", 1, "slow")
+    s.hold(PAGE, 1, 1, 0, "slow")
     wait_until(lambda: s.fm.moving)
     wait_until(lambda: not s.fm.moving, timeout=HOLD_TIMEOUT_S + 0.5)       # and still does its work
     dead = threading.Thread(target=lambda: None)
@@ -626,7 +627,7 @@ def test_watchdog_survives_every_error_and_motion_needs_it(make, monkeypatch):
     dead.join()
     s._watchdog = dead
     with pytest.raises(SessionError, match="safety watch"):
-        s.hold(PAGE, 2, "az", 1, "slow")
+        s.hold(PAGE, 2, 1, 0, "slow")
     wait_until(lambda: not s._stops_running)
     with pytest.raises(SessionError, match="safety watch"):
         s.goto(1, 1, threading.Event()).result(2)
@@ -794,3 +795,50 @@ def test_loss_during_the_restore_after_centring_drops_the_result(make):
     view = s.snapshot()["centring"]
     assert view["state"] == "cancelled" and view["off_deg"] is None and "new alignment" in view["message"]
     assert s.alignment.model is None
+
+
+# ---- both motors at once
+
+@pytest.mark.parametrize("az,alt", [(1, 1), (-1, -1), (1, -1), (-1, 1)])
+def test_diagonal_reaches_the_mount_as_one_move(make, az, alt):
+    s = make()
+    s.hold(PAGE, 1, az, alt, "slow")
+    wait_until(lambda: s.fm.moving)
+    assert [x for x in s.fm.log if x[0] == "jog"] == [("jog", az, alt, "slow")]
+    assert s.snapshot()["mount"]["held"] == {"az": az, "alt": alt}
+    s.held(PAGE, 1)
+    wait_until(lambda: ("keep_alive", "press1") in s.fm.log)
+    assert s.release(PAGE).result(1) is True
+
+
+@pytest.mark.parametrize("bad", [(0, 0, "slow"), (2, 0, "slow"), (True, 0, "slow"), (1.0, 0, "slow"), ("1", 0, "slow"),
+                                 (None, 1, "slow"), (1, 0, "faster"), (1, 0, None)])
+def test_unknown_moves_are_refused(make, bad):
+    s = make()
+    with pytest.raises(SessionError, match="Unknown direction"):
+        s.hold(PAGE, 1, *bad)
+    assert not s.fm.count("jog")
+
+
+def test_change_of_direction_waits_for_the_stop_and_a_release_cancels_it(make):
+    s = make()
+    for let_go in (False, True):
+        s.fm.log.clear()
+        s.hold(PAGE, 1, 0, 1, "slow")
+        wait_until(lambda: s.fm.count("jog") == 1)
+        s.fm.stop_gate.clear()
+        s.release(PAGE)
+        s.hold(PAGE, 2, 1, 1, "slow")
+        time.sleep(0.1)
+        assert s.fm.count("jog") == 1                # the first stop is not confirmed yet
+        if let_go:
+            s.release(PAGE)
+        s.fm.stop_gate.set()
+        if let_go:
+            wait_until(lambda: not s._stops_running)
+            time.sleep(0.1)
+            assert s.fm.count("jog") == 1 and not s.fm.moving
+        else:
+            wait_until(lambda: s.fm.count("jog") == 2)
+            assert s.fm.log.index("stop") < s.fm.log.index(("jog", 1, 1, "slow"))
+            s.release(PAGE).result(1)

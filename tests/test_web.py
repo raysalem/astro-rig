@@ -111,8 +111,8 @@ def test_page_has_version_token_and_the_kit_tokens(rig):
 def test_hold_over_the_socket_and_close_stops_the_mount(rig):
     m = rig.session.fm
     with socket(rig) as ws:
-        ws.send_json({"type": "hold", "press": 1, "axis": "az", "direction": 1, "speed": "slow"})
-        status_where(ws, lambda s: s["mount"]["held"] == {"axis": "az", "direction": 1})
+        ws.send_json({"type": "hold", "press": 1, "az": 1, "alt": 0, "speed": "slow"})
+        status_where(ws, lambda s: s["mount"]["held"] == {"az": 1, "alt": 0})
         ws.send_json({"type": "held", "press": 1})
         wait_until(lambda: m.count("keep_alive"))
         assert m.moving
@@ -122,11 +122,11 @@ def test_hold_over_the_socket_and_close_stops_the_mount(rig):
 def test_release_stops_and_silence_stops(rig):
     m = rig.session.fm
     with socket(rig) as ws:
-        ws.send_json({"type": "hold", "press": 1, "axis": "alt", "direction": -1, "speed": "fast"})
+        ws.send_json({"type": "hold", "press": 1, "az": 0, "alt": -1, "speed": "fast"})
         wait_until(lambda: m.moving)
         ws.send_json({"type": "release"})
         wait_until(lambda: not m.moving, timeout=0.4)
-        ws.send_json({"type": "hold", "press": 1, "axis": "alt", "direction": -1, "speed": "fast"})
+        ws.send_json({"type": "hold", "press": 1, "az": 0, "alt": -1, "speed": "fast"})
         wait_until(lambda: m.moving)
         status_where(ws, lambda s: "quiet" in s["stop"]["reason"])
         assert not m.moving
@@ -135,7 +135,7 @@ def test_release_stops_and_silence_stops(rig):
 def test_second_page_stops_the_mount_and_takes_over(rig):
     m = rig.session.fm
     with socket(rig) as first:
-        first.send_json({"type": "hold", "press": 1, "axis": "az", "direction": 1, "speed": "slow"})
+        first.send_json({"type": "hold", "press": 1, "az": 1, "alt": 0, "speed": "slow"})
         wait_until(lambda: m.moving)
         with socket(rig) as second:
             wait_until(lambda: not m.moving, timeout=0.4)
@@ -143,14 +143,14 @@ def test_second_page_stops_the_mount_and_takes_over(rig):
                 while True:
                     first.receive_json()
             assert closed.value.code == server.TAKEN_OVER
-            second.send_json({"type": "hold", "press": 1, "axis": "az", "direction": 1, "speed": "slow"})
+            second.send_json({"type": "hold", "press": 1, "az": 1, "alt": 0, "speed": "slow"})
             wait_until(lambda: m.moving)
 
 
 def test_nonsense_on_the_socket_closes_it_and_stops(rig):
     m = rig.session.fm
     with socket(rig) as ws:
-        ws.send_json({"type": "hold", "press": 1, "axis": "az", "direction": 1, "speed": "slow"})
+        ws.send_json({"type": "hold", "press": 1, "az": 1, "alt": 0, "speed": "slow"})
         wait_until(lambda: m.moving)
         ws.send_text("{")
         wait_until(lambda: not m.moving, timeout=0.4)
@@ -160,7 +160,7 @@ def test_refused_hold_says_why(rig):
     rig.session.fm.stop_ok = False
     assert post(rig, "/api/stop").json() == {"confirmed": False}
     with socket(rig) as ws:
-        ws.send_json({"type": "hold", "press": 1, "axis": "az", "direction": 1, "speed": "slow"})
+        ws.send_json({"type": "hold", "press": 1, "az": 1, "alt": 0, "speed": "slow"})
         while (message := ws.receive_json())["type"] != "refused":
             assert message["stop"]["unconfirmed"]
         assert "not confirmed" in message["message"]
@@ -212,3 +212,39 @@ def test_level_question_over_http_and_speed_starts_slow(tmp_path):
         assert client.post("/api/mount/confirm-level", headers={"X-Astro-Token": app.state.token}).status_code == 200
         assert client.get("/api/status").json()["mount"]["level_ok"] is True
         assert 'value="slow" checked' in client.get("/").text
+
+
+@pytest.mark.parametrize("move,closes", [({"az": 0, "alt": 0}, False), ({"az": True, "alt": 0}, False),
+                                         ({"az": 1, "alt": 5}, False), ({"axis": "az", "direction": 1}, True)])
+def test_wrong_moves_on_the_socket_do_not_move(rig, move, closes):
+    with socket(rig) as ws:
+        ws.send_json({"type": "hold", "press": 1, "speed": "slow", **move})
+        if closes:
+            with pytest.raises(WebSocketDisconnect):
+                while True:
+                    ws.receive_json()
+        else:
+            while ws.receive_json()["type"] != "refused":
+                pass
+    assert not rig.session.fm.count("jog")
+
+
+def test_only_the_closed_connection_noise_is_left_out():
+    class Loop:
+        seen = []
+        default_exception_handler = seen.append
+
+    class Handle:
+        def __init__(self, name):
+            self.name = name
+
+        def __repr__(self):
+            return f"<Handle {self.name}(None)>"
+    lost, other = Handle("_ProactorBasePipeTransport._call_connection_lost"), Handle("push")
+    server._loop_problem(Loop, {"exception": ConnectionResetError(), "handle": lost})
+    assert Loop.seen == []
+    rest = [{"exception": ConnectionResetError(), "handle": other}, {"exception": ValueError(), "handle": lost},
+            {"message": "no exception"}]
+    for context in rest:
+        server._loop_problem(Loop, context)
+    assert Loop.seen == rest

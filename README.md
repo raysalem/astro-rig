@@ -27,7 +27,7 @@ Alignment also needs the free solver [ASTAP](https://www.hnsky.org/astap.htm) wi
 - **Align:** photos in several directions, each solved from its stars, give a pointing model of the mount.
 - **Object:** a list of what is well placed now; GoTo with a Sun check, then photo, solve and correct until the object is centred.
 - **Photos:** exposure and count, saved on this computer. The mount does not follow the sky yet, so the page shows the longest exposure without star trails.
-- **Always there:** STOP, live view, camera settings, saved setups, and the arrows (frozen while Align or Object moves the mount).
+- **Always there:** STOP, live view, camera settings, saved setups, and the arrows, diagonals included: hold a button, or one or two arrow keys (frozen while Align or Object moves the mount).
 
 Planned: following the sky, a map of clear and blocked sky, live stacking, use from a phone, more mounts and cameras.
 

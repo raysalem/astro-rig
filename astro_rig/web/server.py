@@ -66,6 +66,7 @@ def create_app(session: Session, version: str, port: int = PORT) -> FastAPI:
 
     @asynccontextmanager
     async def life(_app):
+        asyncio.get_running_loop().set_exception_handler(_loop_problem)
         yield
         await asyncio.to_thread(session.close)
 
@@ -227,12 +228,20 @@ def create_app(session: Session, version: str, port: int = PORT) -> FastAPI:
     return app
 
 
+def _loop_problem(loop: asyncio.AbstractEventLoop, context: dict) -> None:
+    """Asyncio on Windows prints a traceback when a browser closes a connection first. Only that is left out."""
+    if (isinstance(context.get("exception"), ConnectionResetError)
+            and "_call_connection_lost" in repr(context.get("handle"))):
+        return
+    loop.default_exception_handler(context)
+
+
 def _act(session: Session, sock: WebSocket, m: dict) -> None:
     kind = m["type"]
     if kind == "held":
         session.held(sock, m["press"])
     elif kind == "hold":
-        session.hold(sock, m["press"], m["axis"], m["direction"], m["speed"])
+        session.hold(sock, m["press"], m["az"], m["alt"], m["speed"])
     elif kind == "release":
         session.release(sock)
     elif kind == "stop":

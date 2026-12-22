@@ -25,7 +25,7 @@ STOP_ANSWER_S = 4.0         # a stop without an answer for this long counts as n
 POLL_MOUNT_S = 0.4          # reading both axes takes about 0.16 s through the hand control
 CLOSE_WAIT_S = 45           # the longest exposure is 30 s; then download and put the settings back
 SUN_DOWN_ALT_DEG = -1.0     # the whole disc is below the horizon
-AXES, SPEEDS = ("az", "alt"), ("slow", "medium", "fast")
+SPEEDS = ("slow", "medium", "fast")
 GOTO_RUNS = "GoTo running: press STOP to take over."
 NO_WATCHDOG = "The safety watch of this program has ended. Restart the program."
 NOT_LEVEL = "First confirm how the mount stood when it was switched on."
@@ -61,8 +61,8 @@ class Parts:
 class _Hold:
     client: object
     press: int                 # the page numbers its presses; a heartbeat of an older one is ignored
-    axis: str
-    direction: int
+    az: int                    # -1, 0 or +1 for each motor
+    alt: int
     beat: float
     started: bool = False      # the mount took the jog
     token: str = ""            # the press as the mount calls it
@@ -277,9 +277,13 @@ class Session:
                 raise Cancelled("Stopped.")
         return self.mount.submit(job)
 
-    def hold(self, client: object, press: int, axis: str, direction: int, speed: str) -> None:
-        """Start moving while `client` keeps calling held()."""
-        if axis not in AXES or direction not in (-1, 1) or speed not in SPEEDS:
+    def hold(self, client: object, press: int, az: int, alt: int, speed: str) -> None:
+        """Start moving while `client` keeps calling held(). Both motors at once is a diagonal.
+
+        A move asked for while the last one is still stopping starts after that stop is confirmed.
+        """
+        numbers = all(type(n) is int for n in (press, az, alt))      # True and 1.0 are not directions
+        if not numbers or {az, alt} - {-1, 0, 1} or az == alt == 0 or speed not in SPEEDS:
             raise SessionError("Unknown direction or speed.")
         with self._lock:
             if self._hold:
@@ -287,11 +291,11 @@ class Session:
             why = self.reasons()["jog"]
             if why:
                 raise SessionError(why)
-            hold = self._hold = _Hold(client, press, axis, direction, time.monotonic())
+            hold = self._hold = _Hold(client, press, az, alt, time.monotonic())
             self._stop_reason = ""
 
             def jog(port: MountPort) -> None:
-                hold.token = port.jog(axis, direction, speed)
+                hold.token = port.jog(az, alt, speed)
             fut = self._move(jog)
 
         def started(f: Future) -> None:
@@ -638,7 +642,7 @@ class Session:
                     "confirmed": self._confirmed_no, "reason": self._stop_reason}
             mount = {"state": self.mount.state, "error": self.mount.error, **self._mount_view,
                      "level_ok": self._level_ok,
-                     "held": {"axis": hold.axis, "direction": hold.direction} if hold else None}
+                     "held": {"az": hold.az, "alt": hold.alt} if hold else None}
             settings = dict(self._settings)
             lens = self._lens and {**self._lens,
                                    "sharp_s": sharp_stars_s(self._lens["focal_mm"], self._lens["fnumber"])}

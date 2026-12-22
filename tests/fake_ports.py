@@ -36,6 +36,8 @@ class FakeMount:
         self.needs_reconnect = False
         self.gate = threading.Event()
         self.gate.set()
+        self.stop_gate = threading.Event()       # cleared = a stop takes until it is set
+        self.stop_gate.set()
         self.in_status = threading.Event()
         self.goto_error = ""
         self.goto_waits = False
@@ -50,9 +52,9 @@ class FakeMount:
                                activity="jog" if self.moving else "idle",
                                firmware={"AZM": "5.20"}, stop_unconfirmed=self.stop_unconfirmed, note=self.note)
 
-    def jog(self, axis, direction, speed):
+    def jog(self, az, alt, speed):
         self.threads.add(threading.get_ident())
-        self.log.append(("jog", axis, direction, speed))
+        self.log.append(("jog", az, alt, speed))
         self.moving = True
         return f"press{self.count('jog')}"
 
@@ -70,6 +72,7 @@ class FakeMount:
 
     def stop(self):
         self.log.append("stop")
+        self.stop_gate.wait(5)
         self.moving = False
         return self.stop_ok
 

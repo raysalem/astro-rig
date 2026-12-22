@@ -102,6 +102,110 @@ def test_arrow_key_moves_while_the_pad_has_focus_and_stops_when_it_loses_it(page
     page.key("ArrowUp", 38, "keyUp")
 
 
+KEYS = {"ArrowLeft": 37, "ArrowUp": 38, "ArrowRight": 39, "ArrowDown": 40}
+
+
+@pytest.fixture
+def pad(page):
+    """The pad with the focus, nothing pressed and an empty log. `pad.moves()` are the moves asked for."""
+    m = page.session.fm
+    wait_until(lambda: not m.moving and page.js(f"document.querySelector('{UP}')?.disabled") is False, 10)
+    page.js("document.activeElement.blur(); document.querySelector('#pad').focus()")
+    m.log.clear()
+    page.moves = lambda: [x[1:3] for x in list(m.log) if x[0] == "jog"]
+    page.down = lambda *names: [page.key(n, KEYS[n]) for n in names]
+    page.up = lambda *names: [page.key(n, KEYS[n], "keyUp") for n in names]
+    yield page
+    m.stop_gate.set()
+    page.up(*KEYS)
+    wait_until(lambda: not m.moving)
+
+
+@pytest.mark.parametrize("name,label,move", [("UpLeft", "Up and left", (-1, 1)), ("UpRight", "Up and right", (1, 1)),
+                                             ("DownLeft", "Down and left", (-1, -1)),
+                                             ("DownRight", "Down and right", (1, -1))])
+def test_diagonal_buttons_move_both_motors_and_stop_on_release(pad, name, label, move):
+    m, sign = pad.session.fm, pad.js("AZ_RIGHT")
+    button = f"[data-arrow={name}]"
+    assert pad.js(f"document.querySelector('{button}').ariaLabel") == label
+    pad.mouse("mouseMoved", button)
+    pad.mouse("mousePressed", button)
+    try:
+        wait_until(lambda: m.moving)
+        assert pad.moves() == [(move[0] * sign, move[1])]
+        time.sleep(0.9)
+        assert m.moving
+    finally:
+        pad.mouse("mouseReleased", button)
+    wait_until(lambda: not m.moving, timeout=0.5)
+
+
+@pytest.mark.parametrize("keys,move", [(("ArrowUp", "ArrowRight"), (1, 1)), (("ArrowLeft", "ArrowUp"), (-1, 1)),
+                                       (("ArrowDown", "ArrowLeft"), (-1, -1)), (("ArrowRight", "ArrowDown"), (1, -1))])
+def test_two_keys_move_diagonally_and_letting_go_of_one_goes_on_with_the_other(pad, keys, move):
+    m, sign = pad.session.fm, pad.js("AZ_RIGHT")
+    diagonal = (move[0] * sign, move[1])
+    pad.down(*keys)
+    wait_until(lambda: m.moving and pad.moves()[-1:] == [diagonal])
+    time.sleep(0.9)
+    assert m.moving and pad.moves()[-1] == diagonal
+    pad.up(keys[0])
+    wait_until(lambda: m.moving and pad.moves()[-1] != diagonal)
+    assert pad.moves()[-1] == ((0, move[1]) if keys[0] in ("ArrowLeft", "ArrowRight") else (diagonal[0], 0))
+    pad.up(keys[1])
+    wait_until(lambda: not m.moving, timeout=0.5)
+
+
+def test_keys_let_go_while_the_direction_changes_do_not_move_again(pad):
+    m = pad.session.fm
+    pad.down("ArrowUp")
+    wait_until(lambda: m.moving)
+    m.stop_gate.clear()                          # the stop takes a while, as on the real mount
+    pad.down("ArrowRight")
+    time.sleep(0.2)
+    pad.up("ArrowUp", "ArrowRight")
+    time.sleep(0.2)
+    m.stop_gate.set()
+    time.sleep(0.4)
+    assert pad.moves() == [(0, 1)] and not m.moving and pad.session.snapshot()["mount"]["held"] is None
+
+
+def test_opposite_keys_do_not_move(pad):
+    m = pad.session.fm
+    pad.down("ArrowLeft", "ArrowRight")
+    wait_until(lambda: not m.moving)
+    count = len(pad.moves())
+    pad.down("ArrowUp")
+    time.sleep(0.3)
+    assert len(pad.moves()) == count and not m.moving
+
+
+@pytest.mark.parametrize("end", ["window loses focus", "Esc", "tab hidden"])
+def test_what_ends_a_hold_also_forgets_both_keys(pad, end):
+    m = pad.session.fm
+    pad.down("ArrowUp", "ArrowRight")
+    wait_until(lambda: m.moving and len(pad.moves()) == 2 or pad.moves() == [(pad.js("AZ_RIGHT"), 1)])
+    ENDS[end](pad)
+    wait_until(lambda: not m.moving, timeout=0.5)
+    count = len(pad.moves())
+    pad.up("ArrowUp")                            # the other key is still down: that alone must not start anything
+    time.sleep(0.3)
+    assert len(pad.moves()) == count and not m.moving
+
+
+def test_reload_with_two_keys_down_stops_and_stays_stopped(pad):
+    m = pad.session.fm
+    pad.down("ArrowUp", "ArrowRight")
+    wait_until(lambda: m.moving)
+    pad.command("Page.enable")
+    pad.command("Page.reload")
+    wait_until(lambda: not m.moving, timeout=2)
+    wait_until(lambda: "ready" in (pad.js("document.querySelector('#mount-line')?.textContent") or ""), 10)
+    count = len(pad.moves())
+    time.sleep(0.4)
+    assert len(pad.moves()) == count and not m.moving
+
+
 def test_site_form_and_time_lead_to_the_sun_warning(page):
     def text(name):
         return page.js(f"document.querySelector('#{name}').textContent")

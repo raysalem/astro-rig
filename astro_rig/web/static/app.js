@@ -104,21 +104,28 @@ addEventListener("keydown", event => {
 
 const pad = $("pad");
 const arrows = [...pad.querySelectorAll("button")];
-const MOVES = { ArrowUp: ["alt", 1], ArrowDown: ["alt", -1], ArrowLeft: ["az", -AZ_RIGHT], ArrowRight: ["az", AZ_RIGHT] };
+const MOVES = {                    // [right, up]
+  ArrowUp: [0, 1], ArrowDown: [0, -1], ArrowLeft: [-1, 0], ArrowRight: [1, 0],
+  UpLeft: [-1, 1], UpRight: [1, 1], DownLeft: [-1, -1], DownRight: [1, -1],
+};
 let hold = null;                   // { by, arrow, timer, seen }
+const keys = new Set();            // arrow keys held down that count for the current move
 let presses = 0;                   // every press has its own number, and so have its heartbeats
 
 function press(by, arrow) {
-  if (hold || !online() || status.reasons.jog) return;
+  if (hold) return;
+  if (!online() || status.reasons.jog) { keys.clear(); return; }
   refusal = "";
-  const [axis, direction] = MOVES[arrow];
+  const [right, up] = MOVES[arrow];
   const number = ++presses;
-  send({ type: "hold", press: number, axis, direction, speed: document.querySelector("[name=speed]:checked").value });
+  send({ type: "hold", press: number, az: right * AZ_RIGHT, alt: up, speed: document.querySelector("[name=speed]:checked").value });
   hold = { by, arrow, seen: false, timer: setInterval(() => send({ type: "held", press: number }), HELD_EVERY_MS) };
   markPad();
 }
 
+// Every end except a change of keys also forgets the keys: they must be pressed again.
 function release(by) {
+  if (by === undefined) keys.clear();
   if (!hold || (by !== undefined && hold.by !== by)) return;
   clearInterval(hold.timer);
   hold = null;
@@ -149,12 +156,24 @@ for (const b of arrows) {
     b.addEventListener(end, event => release(`pointer${event.pointerId}`));
   b.addEventListener("contextmenu", event => event.preventDefault());
 }
+
+// The keys held down decide the direction. Any change ends the move; the server starts the next one
+// only when that stop is confirmed, and drops it if the keys are let go before.
+function keysChanged() {
+  release("keys");
+  const sum = i => [...keys].reduce((n, key) => n + MOVES[key][i], 0);
+  const opposite = keys.has("ArrowUp") && keys.has("ArrowDown") || keys.has("ArrowLeft") && keys.has("ArrowRight");
+  const arrow = Object.keys(MOVES).find(name => MOVES[name][0] === sum(0) && MOVES[name][1] === sum(1));
+  if (arrow && !opposite) press("keys", arrow);
+}
 pad.addEventListener("keydown", event => {
-  if (!MOVES[event.key]) return;
+  if (!event.key.startsWith("Arrow") || !MOVES[event.key]) return;
   event.preventDefault();
-  if (!event.repeat) press(event.key, event.key);
+  if (event.repeat || keys.has(event.key) || (hold && hold.by !== "keys")) return;
+  keys.add(event.key);
+  keysChanged();
 });
-pad.addEventListener("keyup", event => release(event.key));
+addEventListener("keyup", event => { if (keys.delete(event.key)) keysChanged(); });
 pad.addEventListener("focusout", event => { if (!pad.contains(event.relatedTarget)) release(); });
 addEventListener("blur", () => release());
 addEventListener("pagehide", () => release());
