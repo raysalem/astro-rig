@@ -57,6 +57,8 @@ IDLE_S, AFTER_STOP_S = 2.0, 6.0    # longest time at TOP_DEG_S that counts as an
 
 GOTO_RUNNING = "A GoTo is running. Press STOP first."
 JOG_RUNNING = "An arrow move is running. Release the arrow first."
+JUMPED = ("the position jumped, was the mount switched off? The cable count restarts at zero when you "
+          "connect again: first check that the cables are not wound around the mount")
 SWITCH_OFF = "the stop was not confirmed: switch the mount off"
 
 
@@ -68,6 +70,7 @@ class MountStopped(MountError):
 class MountStatus:
     az_deg: float
     alt_deg: float
+    cable_travel_deg: float        # signed azimuth degrees turned since the connection was made
     moving: bool                   # a move started here is running
     link: str
     firmware: Mapping[str, str]
@@ -83,6 +86,7 @@ class _Motion:
     alt_high: float
     jog: tuple[str, int, str] | None = None            # axis, direction, speed; None = GoTo
     press: str = ""                # which button press may keep the jog alive
+    ended: str | None = None       # why it was stopped: the first reason counts; "" = somebody asked
     started: float = field(default_factory=time.monotonic)
     alive: float = field(default_factory=time.monotonic)
     checked: float = field(default_factory=time.monotonic)
@@ -163,7 +167,7 @@ class Mount:
             with contextlib.suppress(MountStopped):
                 self._read_position()
         with self._cv:
-            return MountStatus(aux.steps_to_deg(self._steps[Dev.AZM]), self._alt(),
+            return MountStatus(aux.steps_to_deg(self._steps[Dev.AZM]), self._alt(), self._travel,
                                self._motion is not None or self._stopping, self._endpoint.label,
                                dict(self.firmware), self._activity(), self._unconfirmed,
                                self._jumped or self._note)
@@ -204,7 +208,7 @@ class Mount:
         alt = self._alt()
         motion = _Motion(gen, min(self.alt_floor, alt) - 0.1, max(self.alt_ceiling, alt) + 0.1, wanted, press)
         self._set_motion(motion)               # outside: a refusal here must not stop anything
-        with self._stop_on_error(gen):
+        with self._stop_on_error(motion):
             self._ask(aux.move(AXES[axis], direction * SPEEDS[speed]), gen=gen)
             self._check_gen(gen)
 
@@ -237,7 +241,7 @@ class Mount:
         motion = _Motion(gen, min(self.alt_floor, alt) - ALT_SLACK_DEG,
                          max(self.alt_ceiling, alt) + ALT_SLACK_DEG)
         self._set_motion(motion)
-        with self._stop_on_error(gen):
+        with self._stop_on_error(motion):
             for n in range(1, legs + 1):
                 self._slew(motion, az0, start + (end - start) * n / legs, alt_deg, True, until, cancel)
             self._slew(motion, az0, end, alt_deg, False, until, cancel)
@@ -331,7 +335,7 @@ class Mount:
                 usual = JUMP_DEG + self._top_deg_s * min(now - self._read_at[axis], self._explained_s)
                 # a mount that was just switched on reads exactly 0
                 if self._motion is None and (abs(change) > usual or steps == 0 and abs(change) > 2 * SLOW_NEAR_DEG):
-                    self._jumped = "the position jumped, was the mount switched off? Connect again"
+                    self._jumped = JUMPED
             self._steps[axis], self._read_at[axis] = steps, now
             if axis == aux.AXES[-1]:
                 self._explained_s = IDLE_S
@@ -407,6 +411,8 @@ class Mount:
                 if gen is not None and gen != self._gen and not self._stop_pending():
                     return not self._unconfirmed
                 self._gen += 1                 # from here on no queued motion command is sent
+                if self._motion and self._motion.ended is None:
+                    self._motion.ended = why   # now: another stop may get the line first
                 done = self._stops_done
                 ticket = object()
                 self._waiting[ticket] = closing
@@ -431,9 +437,11 @@ class Mount:
         with self._cv:
             self._gen += 1
             self._stopping = True
-            self._why = why
             if self._motion:                   # a stop after the end keeps the reason of the end
-                self._note = why
+                if self._motion.ended is None:
+                    self._motion.ended = why
+                self._note = why = self._motion.ended
+            self._why = why
         try:
             with links.deferred_interrupt() as pressed:
                 link, self._link = self._link, None
@@ -487,13 +495,18 @@ class Mount:
                 threading.Thread(target=self.on_stop_unconfirmed, name="stop-unconfirmed", daemon=True).start()
 
     @contextlib.contextmanager
-    def _stop_on_error(self, gen: int):
+    def _stop_on_error(self, m: _Motion):
+        """MountStopped leaves here only for a stop or cancel; a watchdog's stop is a fault."""
         try:
             yield
         except BaseException as e:
-            ok = self._stop("" if isinstance(e, MountStopped) else str(e) or type(e).__name__, gen)
-            if not ok and isinstance(e, Exception) and SWITCH_OFF not in str(e):
-                raise MountError(f"{e}; {SWITCH_OFF}") from e
+            ok = self._stop("" if isinstance(e, MountStopped) else str(e) or type(e).__name__, m.gen)
+            fault = isinstance(e, MountStopped) and m.ended
+            why = fault or str(e)
+            if not ok and isinstance(e, Exception) and SWITCH_OFF not in why:
+                raise MountError(f"{why}; {SWITCH_OFF}") from e
+            if fault:
+                raise MountError(why) from e
             raise
 
     def _at_exit(self) -> None:
