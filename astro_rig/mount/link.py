@@ -4,6 +4,8 @@ Promoted from the reviewed spikes/mount_probe.py at 34e6876. Different from the 
   - send_stops() calls on_fail() after its first failed round instead of printing, and at the first
     missing answer sends the remaining stops at once instead of after an echo wait of up to 3.5 s;
   - HandControlLink.command()'s in-step check is a method, ready();
+  - SerialPort.write() waits at most WRITE_S for the bytes to leave (flush() waited forever);
+  - a failing log is ignored (note());
   - new: Endpoint.label, still(), confirmed_stop(), stop_or_reconnect() (was emergency_stop()).
 """
 from __future__ import annotations
@@ -26,6 +28,7 @@ HC_BAUD = 9600             # NexStar protocol, same port (measured 2026-12-21)
 HC_REPLY_S = 3.5           # the hand control may take this long to answer (NexStar protocol document)
 HC_QUIET_S = 0.03          # a good reply is followed by silence (30 byte times at 9600 baud)
 ACK_S = 1.0                # normal answers take milliseconds; later than this = stop the mount
+WRITE_S = 1.0              # a command (8 bytes) leaves the port in under 10 ms
 STOP_ROUNDS = 3
 NEW_LINK_TRIES = 2         # connections tried when the stop is not confirmed on the current one
 STILL_GAP_S = 0.2          # after a stop: two readings this far apart ...
@@ -36,6 +39,13 @@ VERSION_DEVICES = (Dev.MB, Dev.HC, Dev.HCP, Dev.AZM, Dev.ALT, Dev.WIFI, Dev.GPS,
 
 class MountError(RuntimeError):
     """The mount refused, failed or did not answer; the text is meant for the user."""
+
+
+def note(log, text: str) -> None:
+    """Write to the byte log. A full disk or closed file must never get in the way of a stop."""
+    with contextlib.suppress(Exception):
+        log.write(text + "\n")
+        log.flush()
 
 
 # ---- transports: write(bytes), read(timeout) -> bytes (b"" = nothing yet), close() ----
@@ -75,7 +85,11 @@ class SerialPort:
 
     def write(self, raw: bytes) -> None:
         self.ser.write(raw)
-        self.ser.flush()
+        until = time.monotonic() + WRITE_S
+        while getattr(self.ser, "out_waiting", 0):     # pyserial's socket:// port has no such counter
+            if time.monotonic() > until:
+                raise TimeoutError("the serial port does not send")
+            time.sleep(0.002)
 
     def read(self, timeout: float) -> bytes:
         self.ser.timeout = timeout
@@ -125,8 +139,7 @@ class Link:
         self._note(f"connected {self.io.name}")
 
     def _note(self, text: str) -> None:
-        self.log.write(f"{time.monotonic() - self.t0:9.3f} {text}\n")
-        self.log.flush()
+        note(self.log, f"{time.monotonic() - self.t0:9.3f} {text}")
 
     def send(self, p: Packet) -> None:
         raw = p.encode()
@@ -373,7 +386,7 @@ def stop_or_reconnect(link: Link | None, endpoint: Endpoint, log,
             if link is not None and confirmed_stop(link, on_fail):
                 return link
         except Exception as e:             # any failure at all: try again on a new link
-            log.write(f"stop failed: {e}\n")
+            note(log, f"stop failed: {e}")
         if link is not None:
             on_fail()
             with contextlib.suppress(Exception):
