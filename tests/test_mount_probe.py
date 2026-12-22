@@ -236,12 +236,49 @@ def move_to_stop_s(m):
 
 
 @pytest.mark.parametrize("hc", [{"mute_after_move": True}], indirect=True)
-def test_hc_silent_after_move_stops_fast_and_says_unconfirmed(hc, monkeypatch):
+def test_hc_silent_after_move_stops_fast_and_says_unconfirmed(hc, monkeypatch, capsys):
     monkeypatch.setattr(mount_probe, "HC_REPLY_S", 0.2)
     monkeypatch.setattr(mount_probe, "STOP_ROUNDS", 1)
     res, _ = run_hc(hc, move=True, rate=7, secs=5, axes=(Dev.AZM,))
     assert not hc.moving() and move_to_stop_s(hc) < 1.5
     assert "NOT CONFIRMED: switch the mount off" in res.aborted and res.nudges == []
+    assert "switch it off now" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("hc", [{"mute_after_move": True}], indirect=True)
+def test_hc_warns_within_one_echo_wait(hc, monkeypatch):
+    """The warning comes after one unanswered echo, not after one per packet."""
+    monkeypatch.setattr(mount_probe, "HC_REPLY_S", 0.5)
+    said = []
+    monkeypatch.setattr("builtins.print", lambda *a, **k: said.append(mount_probe.time.monotonic()))
+    link = mount_probe.HandControlLink(mount_probe.Endpoint(serial=f"socket://127.0.0.1:{hc.port}"), io.StringIO())
+    link.request(aux.move(Dev.AZM, 7), timeout=0.1)
+    t0 = mount_probe.time.monotonic()
+    assert mount_probe.send_stop_all(link) is False
+    link.close()
+    assert said and said[0] - t0 < 1.0 and not hc.moving()
+
+
+def test_hc_new_link_does_not_trust_a_late_reply(hc):
+    """A '#' owed to the previous connection must not acknowledge a stop that got lost."""
+    class Port:
+        name, q = "scripted", b"#"
+
+        def write(self, raw):
+            self.q += (raw[1:] + b"#") if raw[:1] == b"K" else b""     # motor commands get lost
+
+        def read(self, timeout):
+            out, self.q = self.q[:1], self.q[1:]
+            return out
+
+        def close(self):
+            pass
+
+    class Ep:
+        def open(self, timeout):
+            return Port()
+    link = mount_probe.HandControlLink(Ep(), io.StringIO())
+    assert link.request(aux.move(Dev.AZM, 0), timeout=0.1) is None
 
 
 @pytest.mark.parametrize("hc", [{"direction": {Dev.ALT: -1}}], indirect=True)

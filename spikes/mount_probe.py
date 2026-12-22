@@ -189,11 +189,12 @@ class HandControlLink(Link):
     """
 
     version_devices = (Dev.AZM, Dev.ALT)   # others only cost a 3.5 s wait each
+    _nonce = 0                             # shared by all links: a new link must not repeat a letter
     REPLY_LEN = {Cmd.GET_POSITION: 3, Cmd.GET_VER: 2, Cmd.GET_MODEL: 2, Cmd.SLEW_DONE: 1}
 
     def __init__(self, endpoint: Endpoint, log, timeout: float = 3.0):
-        self._dirty = False
-        self._nonce = 0
+        self._dirty = True                 # a reply owed to an earlier link may still arrive
+        self.echoed = True                 # False once an echo went unanswered
         super().__init__(endpoint, log, timeout)
 
     def _write(self, raw: bytes) -> None:
@@ -210,8 +211,8 @@ class HandControlLink(Link):
 
     def resync(self) -> bool:
         """Echo a fresh letter; everything before its echo belongs to older commands."""
-        letter = bytes([ord("a") + self._nonce % 26])
-        self._nonce += 1
+        letter = bytes([ord("a") + HandControlLink._nonce % 26])
+        HandControlLink._nonce += 1
         self._write(b"K" + letter)
         until = time.monotonic() + HC_REPLY_S
         buf = b""
@@ -219,13 +220,17 @@ class HandControlLink(Link):
             buf += self.io.read(left)
             if buf.endswith(letter + b"#") and not self.io.read(HC_QUIET_S):
                 self._note(f"RX {buf.hex(' ').upper()}  (in step again)")
-                self._dirty = False
+                self._dirty, self.echoed = False, True
                 return True
+        self.echoed = False
         self._note(f"RX {buf[-64:].hex(' ').upper()}  (hand control does not echo)")
         return False
 
     def command(self, raw: bytes, reply_len: int, timeout: float = ACK_S) -> bytes | None:
         """Send one NexStar command; the reply without its '#', or None if there is no valid one."""
+        if not self._dirty and (stray := self.io.read(0)):
+            self._note(f"RX {stray.hex(' ').upper()}  (nobody asked)")
+            self._dirty = True
         if self._dirty and not self.resync():
             return None
         self._write(raw)
@@ -327,13 +332,16 @@ def send_stops(link: Link, packets: list[Packet]) -> bool:
     False means "not confirmed", never "probably fine". Raises OSError if the link broke.
     """
     pending = list(packets)
-    for _ in range(STOP_ROUNDS):
+    for n in range(STOP_ROUNDS):
         try:
             link.urgent(pending)
         except KeyboardInterrupt:
             pass                           # the loop below sends them again
         waiting = []
-        for p in pending:
+        for i, p in enumerate(pending):
+            if waiting and not getattr(link, "echoed", True):
+                waiting += pending[i:]     # no echo: do not wait 3.5 s more for each packet
+                break
             try:
                 acked = link.request(p, timeout=ACK_S) is not None
             except KeyboardInterrupt:
@@ -344,6 +352,8 @@ def send_stops(link: Link, packets: list[Packet]) -> bool:
         pending = waiting
         if not pending:
             return True
+        if n == 0:                         # say it now, not after all the retries
+            print("STOP NOT CONFIRMED: if the mount is moving, switch it off now. Still trying to stop it.", flush=True)
     link._note("   stop NOT confirmed: " + ", ".join(str(p) for p in pending))
     return False
 
