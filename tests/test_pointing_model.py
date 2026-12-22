@@ -186,7 +186,33 @@ def test_tracking_rates_move_the_optic_with_the_star():
     assert abs(wrap180(az_rate)) < 1
 
 
-def test_ordinary_noise_does_not_cost_a_point():
+@pytest.mark.parametrize("count", [4, 5])
+def test_ordinary_noise_does_not_cost_a_point(count):
     rig = Rig(az_zero=15, tilt=1.0, offset=2.0, cone=0.3)
-    dropped = sum(bool(fit(rig.points(noise=0.1, seed=s)).rejected) for s in range(40))
-    assert dropped <= 2
+    dropped = sum(bool(fit(rig.points(PLANNED[:count], noise=0.2, seed=s)).rejected)
+                  for s in range(100))
+    assert dropped <= 3
+
+
+@pytest.mark.parametrize("count", [4, 5])
+def test_a_four_degree_bad_point_is_still_caught(count):
+    rig = Rig(az_zero=15, tilt=1.0, offset=2.0, cone=0.3)
+    caught = 0
+    for s in range(60):
+        points = rig.points(PLANNED[:count], noise=0.2, seed=s)
+        bad, way = s % count, s * 0.7
+        q = points[bad]
+        points[bad] = Point(q.mount_az, q.mount_alt,
+                            q.sky_az + 4 * math.cos(way) / math.cos(math.radians(q.sky_alt)),
+                            q.sky_alt + 4 * math.sin(way))
+        try:
+            caught += fit(points).rejected == (bad,)
+        except FitError:
+            pass                                          # refused is safe too, but not counted
+    assert caught >= 57
+
+
+@pytest.mark.parametrize("count", [3, 4, 5])
+def test_few_points_say_the_error_is_understated(count):
+    notes = fit(Rig(az_zero=15, offset=1.0).points(PLANNED[:count])).notes
+    assert any("likely larger" in n for n in notes) == (count < 5)
