@@ -1,6 +1,6 @@
 ﻿# Issues
 
-Bugs live in GitHub Issues on the project's private GitHub repo (owner's decision, 2026-12-20; the address is in the owner's private notes). Each issue body follows the 7 debugging steps (shape: `dev-notes/templates/ISSUES.md`). This table only points to them.
+Bugs live in GitHub Issues on the project's private GitHub repo (owner's decision, 2026-12-20; the address is in the owner's private notes). Each issue body follows the 7 debugging steps (shape: `templates/ISSUES.md` in the dev-notes repository). This table only points to them.
 
 | Id | Title | Status | Tracker |
 |---|---|---|---|
