@@ -39,7 +39,7 @@ def use_catalogue(monkeypatch, folder, naming=True, stars=9000):
 
 
 def forget():
-    for fn in (data.hipparcos, data.star_names, data.constellation_lines, data.deep_sky):
+    for fn in (data.hipparcos, data.star_names, data.constellation_lines, data.deep_sky, data.ephemeris):
         fn.cache_clear()
 
 
