@@ -13,7 +13,7 @@ import pytest
 from astropy.wcs import WCS
 
 import synthetic_sky as sky
-from astro_id import data
+from astro_id.core import data
 from astro_rig import solving
 from astro_rig.solving import Solver, _astro_id, solver
 
@@ -85,8 +85,7 @@ def test_missing_programs_and_files_are_named(catalogue, astap, monkeypatch):
 
 
 def test_nothing_can_be_downloaded_or_uploaded(catalogue):
-    with pytest.raises(RuntimeError, match="never uploads"):
-        _astro_id.engine.solve_with_astrometry_net(None, 1, 1, "key", [])
+    assert not hasattr(_astro_id.engine, "solve_with_astrometry_net")     # the upload is not in astro-id's core
     for name in ("de421.bsp", "IAU-CSN.txt", "hipparcos.npz"):
         (catalogue / name).unlink()
     sky.forget()
@@ -162,6 +161,8 @@ def test_a_wrong_start_is_never_reported_as_a_position(catalogue, astap, monkeyp
     monkeypatch.setattr(_astro_id.engine, "solve_with_astap", elsewhere)
     sky.use_catalogue(monkeypatch, catalogue, stars=30000)     # as dense as the real sky
     jpeg = sky.photo(crowd=5000)
+    assert not any(Solver(limit_s=60, mode="fast").solve(jpeg, SHOT).ok for _ in range(2))
+    monkeypatch.setattr(_astro_id.engine, "chance_match", lambda *a, **k: 0.0)     # astro-id's own check; ours must hold alone
     results = [Solver(limit_s=60, mode="fast").solve(jpeg, SHOT) for _ in range(5)]
     assert not any(r.ok for r in results)
     weak = [r for r in results if r.code == "weak"]
@@ -214,7 +215,7 @@ def test_damaged_catalogue(catalogue, astap, damage):
 
 
 def test_an_unexpected_error_becomes_a_reason(catalogue, astap, monkeypatch, caplog):
-    monkeypatch.setattr(_astro_id.engine, "solve_image", lambda *a, **k: 1 / 0)
+    monkeypatch.setattr(_astro_id.engine, "solve_gray", lambda *a, **k: 1 / 0)
     r = Solver().solve(sky.photo(faintest=5), SHOT)
     assert r.code == "error" and "ZeroDivisionError" in r.log[0] and "ZeroDivisionError" in caplog.text
     assert not solver._patching.locked()

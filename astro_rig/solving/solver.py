@@ -15,7 +15,7 @@ from pathlib import Path
 from PIL import Image
 
 from . import _winjob
-from ._astro_id import HIPPARCOS, ExifInfo, data, engine, missing, read_exif
+from ._astro_id import HIPPARCOS, ExifInfo, data, engine, missing, pixels, read_exif
 
 log = logging.getLogger("astro_rig.solving")
 
@@ -119,7 +119,10 @@ class Solver:
                 _load_catalogue()
                 with _adjusted(check, hint, trouble):
                     check()
-                    sol = engine.solve_image(photo, exif, use_fallback=False, mode=self.mode, epoch=_year())
+                    reduce = engine.reduce_for(exif.width, exif.height)
+                    with pixels.open_image(photo) as im:
+                        gray = pixels.gray_pixels(im, reduce)
+                    sol = engine.solve_gray(gray, exif, reduce, epoch=_year(), mode=self.mode)
             finally:
                 _patching.release()
 
@@ -200,15 +203,15 @@ def _why(sol, exif, lists: set[str]) -> tuple[str, str]:
 
 @contextmanager
 def _adjusted(check, hint, trouble):
-    """astro-id's solve_image takes no time limit, cancel or expected position. For one solve, its ASTAP call is
-    replaced by one that does, and its slow steps ask ``check`` first."""
+    """For one solve, astro-id's ASTAP call is replaced by ours, which ends with this program and tells a broken ASTAP
+    from a photo without a solution, and its slow steps ask ``check`` first."""
     def first_check(fn):
         def run(*args, **kw):
             check()
             return fn(*args, **kw)
         return run
 
-    def run_astap(fits_path, fov, exe, db, timeout=None, downsample=None, tolerance=None):
+    def run_astap(fits_path, fov, exe, db, timeout=None, downsample=None, tolerance=None, limits=None):
         return _run_astap(check, hint, trouble, fits_path, fov, exe, db, downsample, tolerance)
 
     slow = ("detect", "detect_bg", "refit")
@@ -225,7 +228,7 @@ def _adjusted(check, hint, trouble):
 
 def _run_astap(check, hint, trouble: list[str], fits_path: Path, fov: float, exe: Path, db: Path | None, downsample,
                tolerance):
-    """As astro_id.solve.run_astap, plus the starting position, a stop at any moment, and an end with this program.
+    """As astro_id.core.solve.run_astap, plus an end with this program and a reason when ASTAP itself is broken.
     A run that breaks off or answers nonsense counts as "no solution" and is noted in ``trouble``."""
     cmd = [str(exe), "-f", str(fits_path), "-fov", f"{fov:.3f}", "-r", "180"]
     if hint is not None:
