@@ -52,6 +52,7 @@ class SonyCamera:
             raise CameraError(f"cannot open the camera: {type(e).__name__}: {e}") from e
         try:
             self.protocol = self._connect()
+            self._wait_ready()
         except Exception as e:                            # noqa: BLE001
             w, self._w = self._w, None
             try:
@@ -88,6 +89,17 @@ class SonyCamera:
         except Exception as e:                            # noqa: BLE001
             self._w.note(f"   model name not read: {e}")
         return version
+
+    def _wait_ready(self) -> bool:
+        """Just after the connection the body reports values that are not its own (seen 2026-12-22: focus "mf"
+        while it was on AF-A). The shutter speed tells when that is over."""
+        until = time.monotonic() + self.wait_s
+        while self._props().get(ptp.DPC_SHUTTER_SPEED) == values.SHUTTER_UNKNOWN:
+            if time.monotonic() > until:
+                self._w.note("   the camera still reports no shutter speed")
+                return False
+            time.sleep(0.1)
+        return True
 
     def _descs(self) -> dict[int, ptp.PropDesc]:
         return ptp.parse_sony_descs(self._read("GetAllExtDevicePropInfo", ptp.OC_SONY_GET_ALL_EXT_PROPS))
@@ -140,6 +152,24 @@ class SonyCamera:
             wanted = {name: values.code_for(name, text) for name, text in changes.items()}
         except ValueError as e:
             raise CameraError(str(e)) from None
+        if not self._wait_ready():                        # else "already set" could be false
+            raise CameraError("the camera does not report its settings yet: check that the dial is on M, "
+                              "wait a moment and try again")
+        self._apply(wanted)
+        off = self._not_kept(wanted)
+        if off:                                           # one setting can change another: once more, then say so
+            self._apply({name: wanted[name] for name in off})
+            off = self._not_kept(wanted)
+        if off:
+            raise CameraError("; ".join(f"{name}: asked for {values.text_for(name, wanted[name])}, the camera went "
+                                        f"back to {got}" for name, got in off.items()))
+        return self._settings()
+
+    def _not_kept(self, wanted: Mapping[str, int]) -> dict[str, str | None]:
+        now = self._settings()
+        return {name: now.get(name) for name, code in wanted.items() if now.get(name) != values.text_for(name, code)}
+
+    def _apply(self, wanted: Mapping[str, int]) -> None:
         for s in values.SETTINGS.values():                # a fixed order, whatever the caller's
             if s.name not in wanted:
                 continue
@@ -154,7 +184,6 @@ class SonyCamera:
                 self._set_prop(s.prop, code, s.name)
             except CameraError as e:
                 raise e if s.name in str(e) else CameraError(f"{s.name}: {e}") from e
-        return self._settings()
 
     def _set_prop(self, prop: int, value: int, name: str) -> None:
         """Set one property and return only once the body reports it.

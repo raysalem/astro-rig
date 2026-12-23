@@ -30,6 +30,9 @@ def iso_text(code: int) -> str | None:
     return str(code) if 50 <= code <= 102400 else None
 
 
+SHUTTER_UNKNOWN = 0xFFFFFFFF            # what a body reports while it is still starting
+
+
 def shutter_code(text: str) -> int:
     """'1/250' -> 1<<16 | 250; seconds ('2', '0.5') -> tenths over 10."""
     if "/" in text:
@@ -46,7 +49,7 @@ def shutter_code(text: str) -> int:
 
 def shutter_text(code: int) -> str | None:
     num, den = code >> 16, code & 0xFFFF
-    if not (num and den and num / den <= 30):             # bulb and unknown have no text
+    if code == SHUTTER_UNKNOWN or not (num and den and num / den <= 30):      # bulb and unknown have no text
         return None
     if den in (1, 10) and (num, den) != (1, 10):
         return f"{num / den:g}"
@@ -55,7 +58,7 @@ def shutter_text(code: int) -> str | None:
 
 def exposure_seconds(code: object) -> float:
     """Seconds for a 0xD20D value; 0 if unknown or bulb."""
-    if not isinstance(code, int) or not code & 0xFFFF:
+    if not isinstance(code, int) or code == SHUTTER_UNKNOWN or not code & 0xFFFF:
         return 0.0
     return (code >> 16) / (code & 0xFFFF)
 

@@ -176,6 +176,82 @@ def test_apply_writes_every_setting_and_reads_back(camera, body):
     assert body.sets() == [0x500A, 0xD21E, 0xD20D, 0x5007, 0x5005, 0xD203]
 
 
+class StartingBody(FakeBody):
+    """As the real body on 2026-12-22: for a moment after the connection it reports values that are not its own."""
+
+    def __init__(self, reads):
+        super().__init__()
+        self.reads = reads
+
+    def read(self, op, *params):
+        if op == ptp.OC_SONY_GET_ALL_EXT_PROPS and self.reads > 0:
+            self.reads -= 1
+            real = {code: p[1] for code, p in self.props.items()}
+            self.props[0x500A][1], self.props[0xD20D][1] = 1, 0xFFFFFFFF
+            try:
+                return super().read(op, *params)
+            finally:
+                for code, value in real.items():
+                    self.props[code][1] = value
+        return super().read(op, *params)
+
+
+def test_a_new_connection_waits_for_the_real_values():
+    body = StartingBody(reads=10)
+    camera = SonyCamera(transport=body)
+    assert body.reads == 0 and camera.settings()["focus"] == "af-a"
+
+
+def test_manual_focus_is_set_although_the_starting_body_says_it_already_is():
+    body = StartingBody(reads=10)
+    assert SonyCamera(transport=body).apply({"focus": "mf"})["focus"] == "mf"
+    assert body.sets() == [0x500A] and body.props[0x500A][1] == 1
+
+
+def test_a_body_that_never_gets_ready_connects_but_sets_nothing(monkeypatch):
+    monkeypatch.setattr(SonyCamera, "wait_s", 0.1)
+    body = StartingBody(reads=10**6)
+    camera = SonyCamera(transport=body)
+    assert "shutter" not in camera.settings()
+    with pytest.raises(CameraError, match="does not report its settings yet"):
+        camera.apply({"focus": "mf"})
+    assert body.sets() == []
+
+
+def test_apply_sets_again_what_the_body_changed_back(camera, body, monkeypatch):
+    real, undone = body.write, []
+
+    def write(op, payload, *params):
+        rc = real(op, payload, *params)
+        if params[0] == 0xD21E and not undone:             # setting ISO puts the focus back, once
+            undone.append(1)
+            body.props[0x500A][1] = 0x8005
+        return rc
+    monkeypatch.setattr(body, "write", write)
+    assert camera.apply({"focus": "mf", "iso": "1600"})["focus"] == "mf"
+
+
+def test_apply_reports_a_setting_that_does_not_stay(camera, body, monkeypatch):
+    real_read, real_write, left = body.read, body.write, []
+
+    def write(op, payload, *params):
+        if params[0] == 0x500A:
+            left[:] = [1]                                  # the read-back still sees the new value, then it is gone
+        return real_write(op, payload, *params)
+
+    def read(op, *params):
+        answer = real_read(op, *params)
+        if op == ptp.OC_SONY_GET_ALL_EXT_PROPS and left:
+            left.clear()
+            body.props[0x500A][1] = 0x8005
+        return answer
+    monkeypatch.setattr(body, "write", write)
+    monkeypatch.setattr(body, "read", read)
+    with pytest.raises(CameraError, match="focus: asked for mf, the camera went back to af-a"):
+        camera.apply({"focus": "mf"})
+    assert body.sets() == [0x500A, 0x500A]
+
+
 def test_ok_response_without_change_fails(camera, body):
     body.obeys = False
     with pytest.raises(CameraError, match="iso: asked for 1600.*still reports auto"):
