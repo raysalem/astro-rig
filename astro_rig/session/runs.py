@@ -53,7 +53,8 @@ class Fitted(Protocol):
 
 Solve = Callable[[bytes, Shot, threading.Event], Solved]        # the event cancels
 FitModel = Callable[[Sequence[SolvedPoint]], Fitted]
-CheckDust = Callable[[Sequence[bytes]], DustFound]              # photos of different parts of the sky; slow
+CheckDust = Callable[[Sequence[bytes], threading.Event], DustFound]  # photos of different parts of the sky; slow;
+                                                                # the event set = no longer wanted, asked before each photo
 MarkDust = Callable[[bytes, DustFound], bytes]                  # one of them with the spots circled
 Label = Callable[[SolvedPoint], bytes]                          # the photo with names drawn in
 Plan = Callable[[Position], Sequence[tuple[float, float]]]      # mount angles now -> where to take the photos
@@ -282,6 +283,7 @@ class _Dust:
     state: str = "running"    # running, done, failed
     text: str = ""
     photo: int | None = None  # with the spots circled
+    stop: threading.Event = field(default_factory=threading.Event)   # set when this alignment is forgotten
 
 
 class Alignment(_SkyRun):
@@ -295,6 +297,7 @@ class Alignment(_SkyRun):
         self.model: Fitted | None = None
         self._check_dust, self._mark_dust = check_dust, mark_dust
         self._dust: _Dust | None = None
+        self._one_dust = threading.Lock()        # one dust check at a time: a new one waits for the old to stop
 
     def missing(self) -> str:
         """Why alignment cannot work in this build, or ""."""
@@ -316,8 +319,9 @@ class Alignment(_SkyRun):
         super()._drop()
         self.model = None
         if self._dust:
+            self._dust.stop.set()                # one still being worked out stops before its next photo
             self.photos.drop(self._dust.photo)
-        self._dust = None                        # one still being worked out sees that it is not wanted
+        self._dust = None
 
     def _guard(self) -> None:
         super()._guard()
@@ -333,14 +337,17 @@ class Alignment(_SkyRun):
     def _look_for_dust(self, dust: _Dust, jpegs: list[bytes]) -> None:
         """Beside everything else: nothing waits for it, and the alignment is what it is without it."""
         photo = None
-        try:
-            found = self._check_dust(jpegs)
-            if found.spots and self._mark_dust and self._dust is dust:
-                photo = self.photos.add(self._mark_dust(jpegs[0], found))
-            state, text = "done", found.text
-        except Exception as exc:
-            log.warning("the dust check did not work: %s", exc)
-            state, text = "failed", f"Dust check did not work: {plain(exc, 'dust check')}"
+        with self._one_dust:
+            if dust.stop.is_set():
+                return                           # forgotten while the older one was stopping
+            try:
+                found = self._check_dust(jpegs, dust.stop)
+                if found.spots and self._mark_dust and not dust.stop.is_set():
+                    photo = self.photos.add(self._mark_dust(jpegs[0], found))
+                state, text = "done", found.text
+            except Exception as exc:
+                log.warning("the dust check did not work: %s", exc)
+                state, text = "failed", f"Dust check did not work: {plain(exc, 'dust check')}"
         with self._end:
             if self._dust is dust:
                 dust.text, dust.photo, dust.state = text, photo, state

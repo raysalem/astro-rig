@@ -85,8 +85,8 @@ def _dust():
     return dust
 
 
-def _check_dust(jpegs):
-    return _dust().check(jpegs)
+def _check_dust(jpegs, stop):
+    return _dust().check(jpegs, stop)
 
 
 def _mark_dust(jpeg, found):

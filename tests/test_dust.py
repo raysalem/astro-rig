@@ -41,7 +41,7 @@ def align(s):
 
 def test_spots_are_told_and_shown_and_a_new_alignment_forgets_them(make):
     got = []
-    s = make(lambda jpegs: got.append(jpegs) or dust("a spot"))
+    s = make(lambda jpegs, stop: got.append(jpegs) or dust("a spot"))
     align(s)
     wait_until(lambda: seen(s) and seen(s)["state"] == "done")
     assert got == [[jpeg()] * 5] and seen(s)["text"] == "Dust check: found."
@@ -53,14 +53,14 @@ def test_spots_are_told_and_shown_and_a_new_alignment_forgets_them(make):
 
 
 def test_without_spots_there_is_no_picture(make):
-    s = make(lambda jpegs: dust(), mark=None)
+    s = make(lambda jpegs, stop: dust(), mark=None)
     align(s)
     wait_until(lambda: seen(s) and seen(s)["state"] == "done")
     assert seen(s)["photo"] is None
 
 
 def test_an_error_is_one_line_and_the_alignment_stays(make):
-    def check(jpegs):
+    def check(jpegs, stop):
         raise SessionError("no memory")
     s = make(check)
     align(s)
@@ -72,7 +72,7 @@ def test_an_error_is_one_line_and_the_alignment_stays(make):
 def test_nothing_waits_for_a_slow_check_and_a_forgotten_one_leaves_nothing(make):
     go, ended = threading.Event(), threading.Event()
 
-    def check(jpegs):
+    def check(jpegs, stop):
         go.wait(5)
         ended.set()
         return dust("a spot")
@@ -91,27 +91,58 @@ def test_nothing_waits_for_a_slow_check_and_a_forgotten_one_leaves_nothing(make)
 
 
 def test_a_slow_check_of_an_older_alignment_does_not_reach_the_new_one(make):
-    go, calls = threading.Event(), []
+    calls = []
 
-    def check(jpegs):
+    def check(jpegs, stop):
         calls.append(1)
         if len(calls) == 1:
-            go.wait(5)
-            return dust(text="old")
+            stop.wait(5)                         # ends when its alignment is forgotten
+            return dust("a spot", text="old")
         return dust(text="new")
     s = make(check)
     align(s)
     wait_until(lambda: calls)
     s.start_alignment()
     wait_until(lambda: seen(s) and seen(s)["state"] == "done")
-    go.set()
     time.sleep(0.1)
-    assert seen(s)["text"] == "new"
+    assert seen(s)["text"] == "new" and seen(s)["photo"] is None
+
+
+def test_a_new_alignment_stops_the_old_check_and_only_one_runs_at_a_time(make):
+    """GitHub #2: the old check asks before each photo whether it is still wanted; a second one waits."""
+    gate, count, running, most, looked = threading.Event(), threading.Lock(), [0], [0], []
+
+    def check(jpegs, stop=None):
+        with count:
+            running[0] += 1
+            most[0] = max(most[0], running[0])
+        try:
+            for n in range(len(jpegs)):
+                if stop is not None and stop.is_set():
+                    return dust(text="stopped")
+                looked.append(n)
+                if len(looked) == 1:
+                    gate.wait(5)                 # the first photo of the first check is slow
+            return dust(text=f"checked {len(jpegs)}")
+        finally:
+            with count:
+                running[0] -= 1
+    s = make(check)
+    align(s)
+    wait_until(lambda: looked)
+    s.start_alignment()
+    wait_until(lambda: seen(s))                  # the new alignment is done and wants its own check
+    time.sleep(0.1)
+    gate.set()
+    wait_until(lambda: seen(s)["state"] == "done")
+    assert most[0] == 1
+    assert looked == [0, 0, 1, 2, 3, 4]          # the old one stopped after its first photo
+    assert seen(s)["text"] == "checked 5"
 
 
 def test_closing_does_not_wait_for_it(make):
     go = threading.Event()
-    s = make(lambda jpegs: go.wait(8) and dust())
+    s = make(lambda jpegs, stop: go.wait(8) and dust())
     align(s)
     wait_until(lambda: seen(s))
     began = time.monotonic()
@@ -122,7 +153,7 @@ def test_closing_does_not_wait_for_it(make):
 
 def test_too_few_solved_photos_are_not_checked(make):
     called = []
-    s = make(lambda jpegs: called.append(1) or dust(), [solved(False, "cloud")] * 3)
+    s = make(lambda jpegs, stop: called.append(1) or dust(), [solved(False, "cloud")] * 3)
     s.start_alignment()
     for n in range(3):
         wait_until(lambda: s.alignment.state == "waiting" and s.alignment.points[n].state == "failed")
@@ -172,3 +203,18 @@ def test_the_real_check_finds_circles_and_words():
     few = D.check(photos[:2])
     assert not few.enough and not few.spots and "front of the lens" not in few.text
     assert not D.check([sky(n, ()) for n in range(4)]).spots
+
+
+def test_the_real_check_asks_before_each_photo_whether_it_is_still_wanted(monkeypatch):
+    pytest.importorskip("astro_id.dust", reason="this astro-id in vendor/ has no dust check yet")
+    from astro_rig import dust as D
+    stop, opened = threading.Event(), []
+    real = D.open_image
+
+    def open_and_count(f):
+        opened.append(1)
+        stop.set()                               # forgotten while the first photo is looked at
+        return real(f)
+    monkeypatch.setattr(D, "open_image", open_and_count)
+    found = D.check([sky(n) for n in range(4)], stop)
+    assert opened == [1] and found.text == D.STOPPED and not found.enough and not found.spots

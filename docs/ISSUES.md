@@ -5,3 +5,4 @@ Bugs live in GitHub Issues on the project's private GitHub repo (owner's decisio
 | Id | Title | Status | Tracker |
 |---|---|---|---|
 | I-1 | Camera probe: second shot never fires (AF on) | fixed 2026-12-20 (14d4dcc) | GitHub #1 |
+| I-2 | Dust check: a new alignment does not stop the old one | fixed 2026-12-22 (stack-photos) | GitHub #2 |

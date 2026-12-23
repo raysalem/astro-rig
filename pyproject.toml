@@ -29,6 +29,7 @@ build-backend = "hatchling.build"
 [tool.pytest.ini_options]
 markers = ["hw: needs the real mount or camera connected"]
 pythonpath = ["."]
+testpaths = ["tests"]            # a full checkout of vendor/astro-id brings its own tests
 
 [tool.uv.workspace]
 members = [

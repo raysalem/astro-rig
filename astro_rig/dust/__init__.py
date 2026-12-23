@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import logging
+import threading
 from dataclasses import dataclass
 from typing import Sequence
 
@@ -25,10 +26,17 @@ class Dust:
     enough: bool = True            # False: too few different views to say anything
 
 
-def check(jpegs: Sequence[bytes]) -> Dust:
-    """Takes a second or more for each photo. One that cannot be used is left out."""
+STOPPED = "Dust check stopped."
+
+
+def check(jpegs: Sequence[bytes], stop: threading.Event | None = None) -> Dust:
+    """Takes a second or more for each photo. One that cannot be used is left out.
+
+    `stop` is asked before each photo: once it is set, the rest is skipped and nothing is said."""
     found = DustCheck()
     for n, jpeg in enumerate(jpegs, 1):
+        if stop is not None and stop.is_set():
+            return Dust(STOPPED, enough=False)
         try:
             with open_image(io.BytesIO(jpeg)) as photo:
                 why = found.add(photo)
