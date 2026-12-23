@@ -1,0 +1,174 @@
+"""The dust check beside the alignment, on fakes, and the adapter over astro-id on drawn photos."""
+import io
+import threading
+import time
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from fake_ports import jpeg, make_session, solved, wait_until
+from PIL import Image
+
+from astro_rig.session.worker import SessionError
+
+
+def dust(*spots, text="Dust check: found."):
+    return SimpleNamespace(text=text, spots=spots, enough=True)
+
+
+@pytest.fixture
+def make(tmp_path):
+    made = []
+
+    def build(check, answers=(), mark=lambda photo, found: jpeg((50, 30))):
+        answers = iter(answers)
+        made.append(make_session(tmp_path, solve=lambda photo, shot, cancel: next(answers, solved()), check_dust=check,
+                                 mark_dust=mark, fit_model=lambda points: SimpleNamespace(error_deg=0.1, notes=())))
+        return made[-1]
+    yield build
+    for s in made:
+        s.close()
+
+
+def seen(s):
+    return s.snapshot()["alignment"]["dust"]
+
+
+def align(s):
+    s.start_alignment()
+    wait_until(lambda: s.alignment.state == "done")
+
+
+def test_spots_are_told_and_shown_and_a_new_alignment_forgets_them(make):
+    got = []
+    s = make(lambda jpegs: got.append(jpegs) or dust("a spot"))
+    align(s)
+    wait_until(lambda: seen(s) and seen(s)["state"] == "done")
+    assert got == [[jpeg()] * 5] and seen(s)["text"] == "Dust check: found."
+    old = seen(s)["photo"]
+    assert s.photos.get(old) == jpeg((50, 30))
+    s.fm.goto_waits = True
+    s.start_alignment()
+    assert seen(s) is None and s.photos.get(old) is None
+
+
+def test_without_spots_there_is_no_picture(make):
+    s = make(lambda jpegs: dust(), mark=None)
+    align(s)
+    wait_until(lambda: seen(s) and seen(s)["state"] == "done")
+    assert seen(s)["photo"] is None
+
+
+def test_an_error_is_one_line_and_the_alignment_stays(make):
+    def check(jpegs):
+        raise SessionError("no memory")
+    s = make(check)
+    align(s)
+    wait_until(lambda: seen(s) and seen(s)["state"] == "failed")
+    assert seen(s)["text"] == "Dust check did not work: No memory."
+    assert s.alignment.state == "done" and s.alignment.model
+
+
+def test_nothing_waits_for_a_slow_check_and_a_forgotten_one_leaves_nothing(make):
+    go, ended = threading.Event(), threading.Event()
+
+    def check(jpegs):
+        go.wait(5)
+        ended.set()
+        return dust("a spot")
+    s = make(check)
+    align(s)
+    wait_until(lambda: seen(s))
+    assert seen(s)["state"] == "running" and s.alignment.model and s.fc.now["size"] == "L"
+    began = time.monotonic()
+    assert s.stop().result(1) is True
+    s.alignment.forget("The site was changed.")
+    assert time.monotonic() - began < 0.3 and seen(s) is None
+    go.set()
+    assert ended.wait(2)
+    time.sleep(0.1)
+    assert seen(s) is None and s.alignment.state == "idle"
+
+
+def test_a_slow_check_of_an_older_alignment_does_not_reach_the_new_one(make):
+    go, calls = threading.Event(), []
+
+    def check(jpegs):
+        calls.append(1)
+        if len(calls) == 1:
+            go.wait(5)
+            return dust(text="old")
+        return dust(text="new")
+    s = make(check)
+    align(s)
+    wait_until(lambda: calls)
+    s.start_alignment()
+    wait_until(lambda: seen(s) and seen(s)["state"] == "done")
+    go.set()
+    time.sleep(0.1)
+    assert seen(s)["text"] == "new"
+
+
+def test_closing_does_not_wait_for_it(make):
+    go = threading.Event()
+    s = make(lambda jpegs: go.wait(8) and dust())
+    align(s)
+    wait_until(lambda: seen(s))
+    began = time.monotonic()
+    s.close()
+    go.set()
+    assert time.monotonic() - began < 3
+
+
+def test_too_few_solved_photos_are_not_checked(make):
+    called = []
+    s = make(lambda jpegs: called.append(1) or dust(), [solved(False, "cloud")] * 3)
+    s.start_alignment()
+    for n in range(3):
+        wait_until(lambda: s.alignment.state == "waiting" and s.alignment.points[n].state == "failed")
+        s.alignment.answer("skip")
+    wait_until(lambda: s.alignment.state == "failed")
+    time.sleep(0.05)
+    assert not called and seen(s) is None
+
+
+# ---- the adapter over astro-id
+
+W, H, SPOTS = 1200, 800, [(300, 200), (850, 300), (640, 560)]
+
+
+def sky(seed, spots=SPOTS):
+    """A sky with a slope, noise and stars, another one for every seed, and spots that stay."""
+    rng = np.random.default_rng(seed)
+    y, x = np.mgrid[0:H, 0:W]
+    light = (70 + 30 * np.sin(x / W * rng.uniform(1, 3) + rng.uniform(0, 6))
+             + 25 * np.cos(y / H * rng.uniform(1, 3) + rng.uniform(0, 6)))
+    for sx, sy in spots:
+        light *= 1 - 0.05 * np.clip((18 - np.hypot(x - sx, y - sy)) / 5, 0, 1)
+    light += rng.normal(0, 4, light.shape)
+    for px, py in rng.integers((2, 2), (W - 2, H - 2), (300, 2)):
+        light[py:py + 2, px:px + 2] = 250
+    out = io.BytesIO()
+    Image.fromarray(np.uint8(np.clip(light, 0, 255))).convert("RGB").save(out, "JPEG", quality=95)
+    return out.getvalue()
+
+
+def test_the_real_check_finds_circles_and_words():
+    pytest.importorskip("astro_id.dust", reason="this astro-id in vendor/ has no dust check yet")
+    from astro_rig import dust as D
+    photos = [sky(n) for n in range(4)]
+    found = D.check([*photos, b"not a photo"])
+    assert found.enough and len(found.spots) == 3
+    assert all(min(np.hypot(s.x * W - x, s.y * H - y) for x, y in SPOTS) < 6 for s in found.spots)
+    for words in ("Probably dust on the sensor", "another lens would confirm", "front of the lens is not detected"):
+        assert words in found.text
+    marked = Image.open(io.BytesIO(D.mark(photos[0], found)))
+    assert marked.width == 1000
+    r, g, b = np.asarray(marked).astype(int).transpose(2, 0, 1)
+    yellow = (r > 180) & (g > 150) & (b < 90)
+    for s in found.spots:
+        x, y = int(s.x * marked.width), int(s.y * marked.height)
+        assert yellow[max(0, y - 40):y + 40, max(0, x - 40):x + 40].sum() > 30
+    few = D.check(photos[:2])
+    assert not few.enough and not few.spots and "front of the lens" not in few.text
+    assert not D.check([sky(n, ()) for n in range(4)]).spots

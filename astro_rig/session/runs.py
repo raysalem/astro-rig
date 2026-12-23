@@ -9,9 +9,9 @@ from datetime import datetime
 from typing import Any, Callable, Mapping, NamedTuple, Protocol, Sequence
 
 from .place import Clock
-from .ports import Shot, Solved
+from .ports import DustFound, Shot, Solved
 from .storage import PhotoStore
-from .worker import Cancelled, SessionError
+from .worker import Cancelled, SessionError, plain
 
 log = logging.getLogger("astro_rig.session")
 
@@ -53,6 +53,8 @@ class Fitted(Protocol):
 
 Solve = Callable[[bytes, Shot, threading.Event], Solved]        # the event cancels
 FitModel = Callable[[Sequence[SolvedPoint]], Fitted]
+CheckDust = Callable[[Sequence[bytes]], DustFound]              # photos of different parts of the sky; slow
+MarkDust = Callable[[bytes, DustFound], bytes]                  # one of them with the spots circled
 Label = Callable[[SolvedPoint], bytes]                          # the photo with names drawn in
 Plan = Callable[[Position], Sequence[tuple[float, float]]]      # mount angles now -> where to take the photos
 
@@ -274,14 +276,25 @@ class _SkyRun(_Run):
         return fut
 
 
+@dataclass
+class _Dust:
+    """What the dust check says about one alignment."""
+    state: str = "running"    # running, done, failed
+    text: str = ""
+    photo: int | None = None  # with the spots circled
+
+
 class Alignment(_SkyRun):
     def __init__(self, rig: Rig, photos: PhotoStore, solve: Solve | None, fit_model: FitModel | None,
-                 label: Label | None, plan: Plan, clock: Clock, blocked: str, settle_s: float):
+                 label: Label | None, plan: Plan, clock: Clock, blocked: str, settle_s: float,
+                 check_dust: CheckDust | None = None, mark_dust: MarkDust | None = None):
         super().__init__(rig, photos, solve, label, clock, settle_s)
         self._fit, self._plan, self._blocked = fit_model, plan, blocked
         self._choice: str | None = None
         self._cond = threading.Condition()
         self.model: Fitted | None = None
+        self._check_dust, self._mark_dust = check_dust, mark_dust
+        self._dust: _Dust | None = None
 
     def missing(self) -> str:
         """Why alignment cannot work in this build, or ""."""
@@ -294,13 +307,45 @@ class Alignment(_SkyRun):
         return ""
 
     def start(self) -> None:
-        self._drop()
+        with self._end:
+            self._drop()
         self._choice = None
         self._launch()
 
     def _drop(self) -> None:
         super()._drop()
         self.model = None
+        if self._dust:
+            self.photos.drop(self._dust.photo)
+        self._dust = None                        # one still being worked out sees that it is not wanted
+
+    def _guard(self) -> None:
+        super()._guard()
+        if self._check_dust is None:
+            return
+        with self._end:
+            jpegs = [p.result.shot.jpeg for p in self.points if p.result]
+            if self.state != "done" or len(jpegs) < MIN_SOLVED:
+                return                           # or forgotten, or started again meanwhile
+            dust = self._dust = _Dust()
+        threading.Thread(target=self._look_for_dust, args=(dust, jpegs), name="dust", daemon=True).start()
+
+    def _look_for_dust(self, dust: _Dust, jpegs: list[bytes]) -> None:
+        """Beside everything else: nothing waits for it, and the alignment is what it is without it."""
+        photo = None
+        try:
+            found = self._check_dust(jpegs)
+            if found.spots and self._mark_dust and self._dust is dust:
+                photo = self.photos.add(self._mark_dust(jpegs[0], found))
+            state, text = "done", found.text
+        except Exception as exc:
+            log.warning("the dust check did not work: %s", exc)
+            state, text = "failed", f"Dust check did not work: {plain(exc, 'dust check')}"
+        with self._end:
+            if self._dust is dust:
+                dust.text, dust.photo, dust.state = text, photo, state
+            else:
+                self.photos.drop(photo)
 
     def answer(self, choice: str) -> None:
         with self._cond:
@@ -315,7 +360,9 @@ class Alignment(_SkyRun):
             self._cond.notify_all()
 
     def view(self) -> dict:
+        dust = self._dust
         return {"state": self.state, "message": self.message, "settings_error": self.settings_error,
+                "dust": dust and {"state": dust.state, "text": dust.text, "photo": dust.photo},
                 "points": [p.view() for p in list(self.points)],
                 "error_deg": self.model.error_deg if self.model else None,
                 "notes": list(self.model.notes) if self.model else []}

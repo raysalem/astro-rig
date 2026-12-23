@@ -14,7 +14,8 @@ from astro_rig.mount import MountError, MountStopped
 
 from .place import Place, Site
 from .ports import CameraPort, MountPort, Shot, StackPort
-from .runs import Alignment, Centring, Fitted, FitModel, Label, Objects, Plan, Position, Solve
+from .runs import (Alignment, Centring, CheckDust, Fitted, FitModel, Label, MarkDust, Objects, Plan, Position,
+                   Solve)
 from .sequence import PhotoSequence
 from .stacking import SolveFile, Stacking
 from .storage import PhotoStore, SetupFiles, Setups
@@ -56,6 +57,8 @@ class Parts:
     align_blocked: str = ""        # a reason to keep alignment and objects off although their parts are there
     setups: SetupFiles | None = None
     new_stack: Callable[[SolveFile], StackPort] | None = None
+    check_dust: CheckDust | None = None
+    mark_dust: MarkDust | None = None
     simulated: bool = False
     settle_s: float = 1.0
 
@@ -116,7 +119,8 @@ class Session:
                                    self._camera_opened, self._poll_camera)
         self.place = parts.place or Place(data_dir / "site.json")
         self.alignment = Alignment(self, self.photos, parts.solve, parts.fit_model, parts.label, parts.plan,
-                                   self.place.clock, parts.align_blocked, parts.settle_s)
+                                   self.place.clock, parts.align_blocked, parts.settle_s,
+                                   parts.check_dust, parts.mark_dust)
         self.centring = Centring(self, self.photos, parts.solve, parts.label, self.place.clock, parts.objects,
                                  parts.settle_s)
         self.stacking = Stacking(self.photos, parts.new_stack, parts.solve, parts.label,

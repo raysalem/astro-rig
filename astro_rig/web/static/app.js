@@ -356,7 +356,9 @@ function renderAlign(a, why, up) {
   toggle("align-skip", !!failed);
   toggle("align-stop", active);
   for (const id of ["align-retry", "align-skip", "align-stop"]) $(id).disabled = !up;
-  shots($("points"), a.points.map(p => ({ id: p.photo, text: `${p.n} ${STATES[p.state]}` })));
+  show("align-dust", !a.dust ? "" : a.dust.state === "running" ? "Checking for dust\u2026" : a.dust.text);
+  const dust = a.dust?.photo != null ? [{ id: a.dust.photo, text: "Dust spots" }] : [];
+  shots($("points"), [...a.points.map(p => ({ id: p.photo, text: `${p.n} ${STATES[p.state]}` })), ...dust]);
 }
 
 const degrees = (v, plus, minus) => `${Math.abs(v).toFixed(2)}° ${v < 0 ? minus : plus}`;
@@ -570,6 +572,7 @@ function photo(id) {
   if (id === STACK) return { src: status.stack.photo, labelled: status.stack.labelled, name: `Stack of ${status.stack.used} photos` };
   const point = status.alignment.points.find(p => p.photo === id);
   if (point) return { src: id, labelled: point.labelled, name: `Alignment photo, point ${point.n}` };
+  if (id === status.alignment.dust?.photo) return { src: id, name: "Dust spots, circled on an alignment photo" };
   const aim = status.centring.points.find(p => p.photo === id);
   if (aim) return { src: id, labelled: aim.labelled, name: `${status.centring.name}, photo ${aim.n}` };
   const one = taken().find(p => p.id === id);
@@ -579,7 +582,7 @@ function photo(id) {
 
 // Alignment photos go when the mount is connected again or the site changes, and photos with a new sequence.
 function gone(id) {
-  if (id == null || id === STACK || [...status.alignment.points, ...status.centring.points].some(p => p.photo === id)) return false;
+  if (id == null || id === STACK || id === status.alignment.dust?.photo || [...status.alignment.points, ...status.centring.points].some(p => p.photo === id)) return false;
   const all = taken();
   return all.length === status.sequence.taken && !all.some(p => p.id === id);     // else the list is still being read
 }
@@ -587,7 +590,7 @@ function gone(id) {
 // The pictures that "Previous" and "Next" go through: those of the same run.
 function neighbours(id) {
   for (const run of [status.alignment, status.centring]) {
-    const ids = run.points.map(p => p.photo).filter(p => p != null);
+    const ids = [...run.points.map(p => p.photo), run.dust?.photo].filter(p => p != null);
     if (ids.includes(id)) return ids;
   }
   const ids = taken().map(p => p.id);

@@ -8,7 +8,7 @@ from browser import Page, find_browser
 from fake_ports import FakeStack, jpeg, make_session, solved, wait_until
 
 from astro_rig.session.place import Place, Site
-from astro_rig.session.runs import _Point
+from astro_rig.session.runs import _Dust, _Point
 from astro_rig.session.worker import SessionError
 
 pytest.importorskip("websockets")
@@ -320,6 +320,25 @@ def test_a_picture_that_no_longer_exists_makes_way_for_live_view(page):
     align._drop()
     wait_until(lambda: page.js("pinned") is None)
     assert "/api/photos/" not in (page.js("document.querySelector('#view').getAttribute('src')") or "")
+
+
+def test_the_dust_line_and_its_picture(page):
+    align = page.session.alignment
+
+    def text():
+        return page.js("document.querySelector('#align-dust').textContent")
+    page.js("document.querySelector('#tab-align').click()")
+    align.points = [_Point(1, 0.0, 40.0, state="solved", photo=page.session.photos.add(jpeg()))]
+    align._dust = _Dust()
+    wait_until(lambda: text() == "Checking for dust\u2026")
+    align._dust = _Dust("done", "Dust check: 1 dark spot.", page.session.photos.add(jpeg((90, 60))))
+    wait_until(lambda: text() == "Dust check: 1 dark spot.")
+    page.js("document.querySelectorAll('#points button')[1].click()")
+    assert page.js("document.querySelector('#view').getAttribute('src')") == f"/api/photos/{align._dust.photo}.jpg"
+    assert page.js("document.querySelector('#view-caption').textContent").startswith("Dust spots")
+    assert page.js("document.querySelector('#names').hidden && !document.querySelector('#view-previous').disabled")
+    align._drop()
+    wait_until(lambda: page.js("pinned") is None and text() == "")
 
 
 def test_nothing_can_be_done_or_breaks_before_the_first_status(page):

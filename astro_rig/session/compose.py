@@ -50,7 +50,7 @@ def _real_parts(data_dir: Path) -> Parts:
     place = Place(data_dir / "site.json")
     solve, label = _solving_later(place)
     return Parts(open_mount, open_camera, solve=solve, label=label, new_stack=_new_stack, place=place,
-                 setups=_setups(data_dir), sun_alt=_sun_alt, align_blocked=NOT_CHECKED)
+                 check_dust=_check_dust, mark_dust=_mark_dust, setups=_setups(data_dir), sun_alt=_sun_alt, align_blocked=NOT_CHECKED)
 
 
 def _solving_later(place: Place):
@@ -75,6 +75,22 @@ def _new_stack(solve):
     except ImportError as exc:
         raise SessionError(f"The stack part cannot be loaded: {exc}") from exc
     return new_stack(solve)
+
+
+def _dust():
+    try:
+        from astro_rig import dust
+    except ImportError as exc:
+        raise SessionError(f"The dust part cannot be loaded: {exc}") from exc
+    return dust
+
+
+def _check_dust(jpegs):
+    return _dust().check(jpegs)
+
+
+def _mark_dust(jpeg, found):
+    return _dust().mark(jpeg, found)
 
 
 def _sun_alt(site: Site, when: datetime) -> float:
@@ -120,7 +136,7 @@ def simulated_parts(data_dir: Path, **mount_options) -> Parts:
     except ImportError as exc:
         blocked = f"Star solving cannot be loaded: {exc}"
     return Parts(open_mount, open_camera, **solving, sun_alt=_sun_alt, place=place, align_blocked=blocked,
-                 setups=_setups(data_dir), simulated=True)
+                 check_dust=_check_dust, mark_dust=_mark_dust, setups=_setups(data_dir), simulated=True)
 
 
 def _simulated_sky(clock: Clock, angles):

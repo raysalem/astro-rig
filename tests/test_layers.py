@@ -4,11 +4,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).parent.parent / "astro_rig"
 ALLOWED = {
     "mount": set(), "camera": set(), "solving": set(), "pointing": set(),
-    "annotate": {"solving"}, "stacking": {"solving"}, "sim": {"mount", "camera"},
-    "session": {"mount", "camera", "solving", "annotate", "stacking", "pointing", "sim"},
+    "annotate": {"solving"}, "stacking": {"solving"}, "dust": {"solving"}, "sim": {"mount", "camera"},
+    "session": {"mount", "camera", "solving", "annotate", "stacking", "dust", "pointing", "sim"},
     "web": {"session"},
 }
 
@@ -45,8 +47,8 @@ def test_imports_follow_the_plan():
 
 
 # astro-id (vendor/astro-id): only its library, and only through one small module per package.
-ASTRO_ID_USERS = {"solving/_astro_id.py", "annotate/_astro_id.py", "stacking/_astro_id.py"}
-ASTRO_ID_PARTS = {"core", "imageio", "combine"}
+ASTRO_ID_USERS = {"solving/_astro_id.py", "annotate/_astro_id.py", "stacking/_astro_id.py", "dust/_astro_id.py"}
+ASTRO_ID_PARTS = {"core", "imageio", "combine", "dust"}
 
 
 def astro_id_imports(path: Path) -> set[str]:
@@ -63,7 +65,7 @@ def astro_id_imports(path: Path) -> set[str]:
     return found
 
 
-def test_astro_id_is_used_as_a_library_in_three_places_only():
+def test_astro_id_is_used_as_a_library_in_four_places_only():
     for path in ROOT.glob("**/*.py"):
         found = astro_id_imports(path)
         if path.relative_to(ROOT).as_posix() in ASTRO_ID_USERS:
@@ -73,8 +75,11 @@ def test_astro_id_is_used_as_a_library_in_three_places_only():
             assert not found, f"{path} must not import astro_id"
 
 
-def test_astro_id_app_parts_are_not_loaded():
-    code = ("import sys, astro_rig.annotate, astro_rig.stacking; "
+@pytest.mark.parametrize("part", ["annotate", "stacking", "dust"])
+def test_astro_id_app_parts_are_not_loaded(part):
+    if part == "dust":
+        pytest.importorskip("astro_id.dust", reason="this astro-id in vendor/ has no dust check yet")
+    code = (f"import sys, astro_rig.{part}; "
             "print([m for m in sys.modules if m.startswith(('astro_id.facet', 'astro_id.cli', 'astro_id.session', 'astro_id.catalogs', "
             "'astro_id.sources', 'requests', 'rawpy', 'mcp'))])")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=ROOT.parent)

@@ -100,6 +100,12 @@ class Verdict(Protocol):
     usable: bool                   # False: no choice can bring it in (unreadable, another size, cannot be lined up)
 
 
+class DustFound(Protocol):
+    """dust.Dust"""
+    text: str                      # for the screen
+    spots: Sequence[object]
+
+
 class StackPort(Protocol):
     """stacking.PhotoStack: one stack. Slow; every call comes from one thread."""
 
