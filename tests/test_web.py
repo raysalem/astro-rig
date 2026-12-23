@@ -105,7 +105,9 @@ def test_no_cors_and_the_page_cannot_be_framed(rig):
 def test_page_has_version_token_and_the_kit_tokens(rig):
     page = rig.get("/").text
     assert rig.token in page and "astro-rig-test" in page and "%" not in page.split("<body>")[1].split("</header>")[0]
-    kit = Path(__file__).parent.parent / "dev-notes/kit/tokens.css"
+    kit = Path(__file__).parent.parent.parent / "dev-notes/kit/tokens.css"   # clone of the dev-notes repository beside this repo
+    if not kit.exists():
+        pytest.skip("dev-notes clone not beside this repo")
     assert rig.get("/static/tokens.css").content.split() == kit.read_bytes().split()
 
 
