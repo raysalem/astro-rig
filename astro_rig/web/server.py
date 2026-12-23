@@ -51,6 +51,11 @@ class Target(BaseModel):
     name: str = Field(max_length=100)
 
 
+class Choice(BaseModel):
+    n: int
+    use: bool | None
+
+
 class Photos(BaseModel):
     shutter: str | None = None
     count: int
@@ -102,8 +107,13 @@ def create_app(session: Session, version: str, port: int = PORT) -> FastAPI:
 
     @app.get("/api/photos/{pid}.jpg")
     async def photo(pid: int):
-        jpeg = session.photos.get(pid)
+        jpeg = await asyncio.to_thread(session.photos.get, pid)      # it may have to be made first
         return Response(jpeg, media_type="image/jpeg") if jpeg else Response(status_code=404)
+
+    @app.get("/api/sequence")
+    async def sequence():
+        """Every photo of the sequence; the status has only the last ones."""
+        return session.sequence.listing()
 
     @app.get("/api/objects")
     async def objects(q: str = ""):
@@ -172,6 +182,11 @@ def create_app(session: Session, version: str, port: int = PORT) -> FastAPI:
     @app.post("/api/photos/cancel", status_code=202)
     async def cancel_photos():
         session.sequence.cancel()
+        return {}
+
+    @app.post("/api/stack/choose", status_code=202)
+    async def choose_photo(body: Choice):
+        session.stacking.choose(body.n, body.use)
         return {}
 
     # -- status and hold-to-move --------------------------------------------------------------------

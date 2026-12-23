@@ -6,6 +6,7 @@ converts between them.
 """
 from __future__ import annotations
 
+from pathlib import Path
 from threading import Event
 from typing import Mapping, Protocol, Sequence
 
@@ -90,3 +91,32 @@ class Solved(Protocol):
 
 class SolverPort(Protocol):
     def solve(self, jpeg: bytes, shot: Shot) -> Solved: ...
+
+
+class Verdict(Protocol):
+    used: bool
+    reason: str                    # plain words; "" when there is nothing to say
+    quality: Mapping[str, object] | None
+
+
+class StackPort(Protocol):
+    """stacking.PhotoStack: one stack. Slow; every call comes from one thread."""
+
+    reference: int | None          # the photo whose framing the picture has
+    reference_solution: object | None            # where picture() looked, as Solved.solution
+
+    def add(self, key: int, path: Path, cancel: Event) -> None:
+        """Judge, align and add one photo. A bad photo gets a verdict and never raises. It asks the `solve` it
+        was made with only when it must: that takes many seconds. `cancel` ends it early."""
+    def solution(self, key: int) -> object | None:
+        """Where that photo looked, if it is known already."""
+    def choose(self, key: int, use: bool | None) -> None:
+        """The person's choice for one photo; None = automatic."""
+    def verdicts(self) -> Mapping[int, Verdict]:
+        """Of every photo so far. An older one may change when others arrive."""
+    def finish(self, cancel: Event) -> None:
+        """The last pass, which removes satellites and planes. Again after a later choose()."""
+    def picture(self) -> bytes | None:
+        """The stack now as a JPEG for the screen."""
+    def save(self, folder: Path, stem: str) -> list[Path]:
+        """Write it, never over an existing file."""

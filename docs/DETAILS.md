@@ -47,7 +47,13 @@ Code parts and what each may import: `docs/plans/2026-12-21-gui.md`, held by `te
 | 2026-12-21 | Only solver grades A and B count | Grade C can be a wrong position, and it decides where the mount points | Accepting every solve |
 | 2026-12-21 | astro-id as a pinned git submodule in `vendor/`, sparse, used only by `solving/` and `annotate/` | One copy of the solver; updates are a deliberate pin change | Copying its files (fixes would not travel); a shared repo now (later, once its core is separated) |
 
+| 2026-12-22 | The photo stack is astro-id's `combine.PhotoStack`; here only a thread and the page | Other programs can use the same engine (owner) | An engine of our own; Siril (GPL, no JPEG in live mode) |
+| 2026-12-22 | Stacking runs beside the photos and never delays them or STOP; a bad photo is left out with a reason, and a person can overrule it | A photo cannot be taken again, a stack can be made again | Stacking between two photos |
+| 2026-12-22 | With real devices photos are solved and named, while alignment, GoTo and objects stay off | Naming moves nothing | Waiting for the GoTo check |
+
 ## Gotchas
+- Import `astro_id.core` (and `astro_id.combine`), never the old module paths or `astro_id.catalogs`: those switch astro-id's downloads on again.
+- Stacking a 61-megapixel photo takes 6 to 20 s on a laptop, longer on battery, so the stack runs behind the camera.
 - The WiFi module likely accepts one TCP client: close the SkyPortal phone app before connecting.
 - AUX alt-az tracking needs rate updates (the INDI driver needed PID tuning); older SE motor boards (MC below 6.12) answer some AUX commands badly. Read the motor-board version first.
 - Alt-az frames rotate: keep subs short; the stacker derotates by solving each frame.

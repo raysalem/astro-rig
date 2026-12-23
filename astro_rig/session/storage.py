@@ -72,30 +72,82 @@ class Setups:
 
 
 class PhotoStore:
-    """Small copies of the latest photos for the page. An id is never used twice."""
+    """Small copies of photos for the page. An id is never used twice and stays good until drop().
 
-    def __init__(self, keep: int = 60, edge: int = 1600):
+    A photo that can be made again (from its file, or by drawing names on it) is only cached here.
+    """
+
+    def __init__(self, keep: int = 200, edge: int = 1600):
         self._keep, self._edge = keep, edge
-        self._items: OrderedDict[int, bytes] = OrderedDict()
+        self._fixed: dict[int, bytes] = {}
+        self._makers: dict[int, tuple[Callable[[], bytes], threading.Lock]] = {}
+        self._cache: OrderedDict[int, bytes] = OrderedDict()
         self._next = 1
         self._lock = threading.Lock()
 
-    def add(self, jpeg: bytes) -> int:
+    def add(self, jpeg: bytes, again: Callable[[], bytes] | None = None) -> int:
+        """`again` gives the same photo later; without it the small copy is kept."""
         small = self._shrink(jpeg)
         with self._lock:
-            pid, self._next = self._next, self._next + 1
-            self._items[pid] = small
-            while len(self._items) > self._keep:
-                self._items.popitem(last=False)
+            pid = self._new_id()
+            if again is None:
+                self._fixed[pid] = small
+            else:
+                self._makers[pid] = again, threading.Lock()
+                self._remember(pid, small)
         return pid
 
-    def get(self, pid: int) -> bytes | None:
+    def add_lazy(self, make: Callable[[], bytes]) -> int:
+        """`make` runs when the photo is first looked at. What it raises comes out of get() as a SessionError."""
         with self._lock:
-            return self._items.get(pid)
+            pid = self._new_id()
+            self._makers[pid] = make, threading.Lock()
+        return pid
+
+    def drop(self, pid: int | None) -> None:
+        with self._lock:
+            for where in (self._fixed, self._makers, self._cache):
+                where.pop(pid, None)
+
+    def get(self, pid: int) -> bytes | None:
+        """May take seconds: not for a thread that others wait for."""
+        found, maker = self._look(pid)
+        if found or not maker:
+            return found
+        make, once = maker
+        with once:
+            found, _ = self._look(pid)           # made while this one waited
+            if found:
+                return found
+            try:
+                small = self._shrink(make())
+            except Exception as exc:
+                raise SessionError(plain(exc, "photo")) from exc
+            with self._lock:
+                if pid in self._makers:
+                    self._remember(pid, small)
+            return small
+
+    def _look(self, pid: int):
+        with self._lock:
+            if pid in self._cache:
+                self._cache.move_to_end(pid)
+            return self._fixed.get(pid) or self._cache.get(pid), self._makers.get(pid)
+
+    def _new_id(self) -> int:
+        pid, self._next = self._next, self._next + 1
+        return pid
+
+    def _remember(self, pid: int, small: bytes) -> None:
+        self._cache[pid] = small
+        while len(self._cache) > self._keep:
+            self._cache.popitem(last=False)
 
     def _shrink(self, jpeg: bytes) -> bytes:
         try:
             with Image.open(io.BytesIO(jpeg)) as im:
+                if max(im.size) <= self._edge:
+                    return jpeg
                 im.draft("RGB", (self._edge, self._edge))
                 im.thumbnail((self._edge, self._edge))
                 out = io.BytesIO()

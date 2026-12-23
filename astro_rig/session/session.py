@@ -13,8 +13,10 @@ from typing import Callable, Mapping
 from astro_rig.mount import MountError, MountStopped
 
 from .place import Place, Site
-from .ports import CameraPort, MountPort, Shot
-from .runs import Alignment, Centring, Fitted, FitModel, Label, Objects, PhotoSequence, Plan, Position, Solve
+from .ports import CameraPort, MountPort, Shot, StackPort
+from .runs import Alignment, Centring, Fitted, FitModel, Label, Objects, Plan, Position, Solve
+from .sequence import PhotoSequence
+from .stacking import SolveFile, Stacking
 from .storage import PhotoStore, SetupFiles, Setups
 from .worker import Cancelled, DeviceWorker, SessionError, plain
 
@@ -53,6 +55,7 @@ class Parts:
     place: Place | None = None     # None: the site saved in the data folder and the PC clock
     align_blocked: str = ""        # a reason to keep alignment and objects off although their parts are there
     setups: SetupFiles | None = None
+    new_stack: Callable[[SolveFile], StackPort] | None = None
     simulated: bool = False
     settle_s: float = 1.0
 
@@ -116,7 +119,9 @@ class Session:
                                    self.place.clock, parts.align_blocked, parts.settle_s)
         self.centring = Centring(self, self.photos, parts.solve, parts.label, self.place.clock, parts.objects,
                                  parts.settle_s)
-        self.sequence = PhotoSequence(self, self.photos, data_dir / "photos")
+        self.stacking = Stacking(self.photos, parts.new_stack, parts.solve, parts.label,
+                                 lambda: self.alignment.running or self.centring.running)
+        self.sequence = PhotoSequence(self, self.photos, data_dir / "photos", self.place.clock, self.stacking)
         self._watchdog = threading.Thread(target=self._watch_hold, name="hold-watchdog", daemon=True)
         self._watchdog.start()
         self.sun = "unknown"        # "up", "down"
@@ -154,6 +159,7 @@ class Session:
                 return
             self._closed = True
         self._look_at_sun.set()
+        self.stacking.cancel()
         try:
             if self.stop("The program is closing").result(5) is False:
                 log.error("THE MOUNT DID NOT CONFIRM THE STOP. Switch the mount off now.")
@@ -173,6 +179,7 @@ class Session:
                 log.error("%s", left)
         self.camera.close()
         self.mount.close()
+        self.stacking.close()
 
     # -- stop -------------------------------------------------------------------------------------
 
@@ -653,6 +660,7 @@ class Session:
             return {"simulated": self.parts.simulated, "stop": stop, "mount": mount, "camera": camera,
                     "alignment": self.alignment.view(), "centring": self.centring.view(),
                     "place": self.place.view(), "sun": self.sun, "sequence": self.sequence.view(),
+                    "stack": self.stacking.view(),
                     "setups": {"names": sorted(self.setups.known, key=str.lower), "problems": self.setups.problems,
                                "current": self.setups.matching(settings) if settings else None},
                     "reasons": self.reasons()}

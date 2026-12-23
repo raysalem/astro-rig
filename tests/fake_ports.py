@@ -144,8 +144,73 @@ class FakeSetups:
         self.files[name] = dict(settings)
 
 
+class FakeStack:
+    """Fits StackPort. `gate` cleared = the next step hangs like heavy work; `bad` are the photos it leaves out."""
+
+    def __init__(self, bad=()):
+        self.log, self.bad, self.choices, self.seen, self.solutions = [], set(bad), {}, [], {}
+        self.solve = None                        # given by the session
+        self.gate, self.working = threading.Event(), threading.Event()
+        self.gate.set()
+        self.add_error = self.finish_error = ""
+
+    def _work(self, *what):
+        self.log.append(what)
+        self.working.set()
+        self.gate.wait(5)
+
+    def add(self, key, path, cancel):
+        self._work("add", key)
+        if self.add_error:
+            raise ValueError(self.add_error)
+        assert path.exists()
+        self.seen.append(key)
+        if not any(self.solutions.values()):     # only the first good photo
+            self.solutions[key] = self.solve(path, cancel)
+
+    def solution(self, key):
+        return self.solutions.get(key)
+
+    @property
+    def reference_solution(self):
+        return next(filter(None, self.solutions.values()), None)
+
+    def choose(self, key, use):
+        self._work("choose", key, use)
+        self.choices[key] = use
+
+    def verdicts(self):
+        out = {}
+        for key in self.seen:
+            use = self.choices.get(key)
+            used = key not in self.bad if use is None else use
+            out[key] = SimpleNamespace(used=used, reason="" if used else "Clouds." if use is None else "You left it out.",
+                                       quality=None)
+        return out
+
+    @property
+    def reference(self):
+        return next((k for k, v in self.verdicts().items() if v.used), None)
+
+    def finish(self, cancel):
+        self._work("finish")
+        if self.finish_error:
+            raise ValueError(self.finish_error)
+
+    def picture(self):
+        return jpeg((90, 60)) if self.reference else None
+
+    def save(self, folder, stem):
+        self.log.append(("save", stem))
+        n = sum(x[0] == "save" for x in self.log)
+        path = folder / f"{stem}-{n}.jpg"
+        path.write_bytes(jpeg())
+        return [path]
+
+
 def solved(ok=True, reason=""):
-    return SimpleNamespace(ok=ok, reason=reason, ra_deg=1.0, dec_deg=2.0, rotation_deg=0.0, width_deg=20.0)
+    return SimpleNamespace(ok=ok, reason=reason, ra_deg=1.0, dec_deg=2.0, rotation_deg=0.0, width_deg=20.0,
+                           solution="where it looked" if ok else None)
 
 
 def make_session(tmp_path, mount=None, camera=None, connect=True, level=True, **parts):

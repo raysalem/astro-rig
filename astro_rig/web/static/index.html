@@ -47,7 +47,14 @@
           <button id="connect-all" class="primary" hidden disabled>Connect devices</button>
         </div>
       </div>
-      <figcaption><span id="view-caption"></span><button id="back-live" hidden>Show live</button></figcaption>
+      <figcaption>
+        <span><span id="view-caption"></span> <span id="view-why" class="problem"></span></span>
+        <button id="view-previous" title="Previous picture (P)" hidden disabled>Previous</button>
+        <button id="view-next" title="Next picture (N)" hidden disabled>Next</button>
+        <button id="view-use" hidden disabled>Leave out</button>
+        <button id="names" hidden disabled>Hide names</button>
+        <button id="back-live" hidden>Show live</button>
+      </figcaption>
     </figure>
 
     <div class="pane" role="tabpanel" id="panel-align" aria-labelledby="tab-align">
@@ -105,6 +112,8 @@
       </div>
       <p id="photo-text"></p>
       <p class="why" id="photo-trails"></p>
+      <p id="stack-text"></p>
+      <ol id="stack" class="shots"></ol>
       <ol id="photos" class="shots"></ol>
     </div>
   </section>

@@ -5,9 +5,10 @@ import time
 
 import pytest
 from browser import Page, find_browser
-from fake_ports import make_session, wait_until
+from fake_ports import FakeStack, jpeg, make_session, solved, wait_until
 
 from astro_rig.session.place import Place, Site
+from astro_rig.session.worker import SessionError
 
 pytest.importorskip("websockets")
 uvicorn = pytest.importorskip("uvicorn")
@@ -16,11 +17,24 @@ pytestmark = pytest.mark.skipif(find_browser() is None, reason="needs Chrome or 
 UP = "[data-arrow=ArrowUp]"
 
 
+def label(point):
+    if point.shot.name == "no names":
+        raise SessionError("The list of names is missing.")
+    return jpeg((80, 40))
+
+
+def new_stack(solve):
+    stack = FakeStack(bad={2})
+    stack.solve = solve
+    return stack
+
+
 @pytest.fixture(scope="module")
 def page(tmp_path_factory):
     from astro_rig.web.server import create_app
     tmp = tmp_path_factory.mktemp("page")
-    session = make_session(tmp, place=Place(tmp / "site.json"), sun_alt=lambda site, when: 30.0)
+    session = make_session(tmp, place=Place(tmp / "site.json"), sun_alt=lambda site, when: 30.0,
+                           solve=lambda photo, shot, cancel: solved(), new_stack=new_stack, label=label)
     with socket.socket() as s:                   # any free port, never the usual one
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -244,6 +258,53 @@ def test_site_form_and_time_lead_to_the_sun_warning(page):
     page.js("document.querySelector('#time-ok').click()")
     wait_until(lambda: text("sun").startswith("The Sun is up"))
     assert page.js("document.querySelector('#sun').className") == "warning"
+
+
+def test_stack_and_single_photos(page):
+    s = page.session
+
+    def text(name):
+        return page.js(f"document.querySelector('#{name}').textContent")
+
+    def src():
+        return page.js("document.querySelector('#view').getAttribute('src')")
+
+    def click(name):
+        page.js(f"document.querySelector('#{name}').click()")
+    click("tab-photos")
+    page.js("document.querySelector('#photo-count').value = 60")
+    click("photo-start")
+    wait_until(lambda: s.stacking.view()["state"] == "done", 20)
+    wait_until(lambda: "59 of 60 photos used" in text("stack-text"))
+    stack = s.stacking.view()
+    wait_until(lambda: src() == f"/api/photos/{stack['labelled']}.jpg")             # the final stack, with names
+    assert text("view-caption") == "Stack of 59 photos"
+    wait_until(lambda: page.js("document.querySelectorAll('#photos li').length") == 60)       # more than the status has
+    photos = s.sequence.listing()["photos"]
+
+    click("names")
+    wait_until(lambda: src() == f"/api/photos/{stack['photo']}.jpg")
+    assert page.js("localStorage.getItem('names')") == "0" and text("names") == "Show names"
+    page.key("n", 78)                                                               # stack, photo 1, photo 2
+    page.key("n", 78, "keyUp")
+    click("view-next")
+    wait_until(lambda: src() == f"/api/photos/{photos[1]['id']}.jpg")
+    assert "left out: Clouds." in text("view-caption") and text("view-use") == "Use photo"
+    click("names")
+    wait_until(lambda: src() == f"/api/photos/{photos[1]['labelled']}.jpg")
+    click("view-use")
+    wait_until(lambda: "60 of 60 photos used" in text("stack-text"))
+    wait_until(lambda: text("view-use") == "Leave out")
+    assert page.js("document.querySelector('#photos').children[1].textContent").endswith("used")
+
+    s.sequence.items[2].shot.name = "no names"
+    page.js("document.querySelector('#photos').children[2].querySelector('button').click()")
+    wait_until(lambda: "names is missing" in text("view-why"))
+    assert src() == f"/api/photos/{photos[2]['id']}.jpg"
+    assert page.js("document.documentElement.scrollWidth <= innerWidth")
+    click("back-live")
+    assert page.js("document.querySelector('#names').hidden && document.querySelector('#view-next').hidden")
+    page.errors[:] = [e for e in page.errors if "409" not in str(e)]
 
 
 def test_nothing_can_be_done_or_breaks_before_the_first_status(page):

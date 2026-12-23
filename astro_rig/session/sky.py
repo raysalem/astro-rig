@@ -72,9 +72,10 @@ class Sky:
         return self._pointing.radec_to_altaz(p.solved.ra_deg, p.solved.dec_deg, self._site(), p.when)
 
     def label(self, p: SolvedPoint) -> bytes:
-        site = self._site()
+        """Works without a site too; then nothing is checked against the horizon."""
+        site = self._place.site
         found = self._annotate.annotate(p.solved.solution, p.when,
-                                        self._annotate.Site(site.lat_deg, site.lon_deg, site.height_m),
+                                        site and self._annotate.Site(site.lat_deg, site.lon_deg, site.height_m),
                                         jpeg=p.shot.jpeg, clock_confirmed=self._place.time_ok)
         return self._annotate.draw(p.shot.jpeg, found, width=1600)
 

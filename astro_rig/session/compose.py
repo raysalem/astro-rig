@@ -1,6 +1,7 @@
 """The one place that chooses which parts a session runs with."""
 from __future__ import annotations
 
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -45,7 +46,35 @@ def _real_parts(data_dir: Path) -> Parts:
         except ImportError as exc:
             raise SessionError(f"The camera part cannot be loaded: {exc}") from exc
         return SonyCamera()
-    return Parts(open_mount, open_camera, setups=_setups(data_dir), sun_alt=_sun_alt, align_blocked=NOT_CHECKED)
+    # Solving and names are for photos only. No sun_check, plan or objects: alignment and every GoTo stay off.
+    place = Place(data_dir / "site.json")
+    solve, label = _solving_later(place)
+    return Parts(open_mount, open_camera, solve=solve, label=label, new_stack=_new_stack, place=place,
+                 setups=_setups(data_dir), sun_alt=_sun_alt, align_blocked=NOT_CHECKED)
+
+
+def _solving_later(place: Place):
+    """solve and label, loaded with the first photo: loading takes long, and arrows must work without it."""
+    made: list[Sky] = []
+    once = threading.Lock()
+
+    def sky() -> Sky:
+        with once:
+            if not made:
+                try:
+                    made.append(Sky(place))
+                except ImportError as exc:
+                    raise SessionError(f"Star solving cannot be loaded: {exc}") from exc
+            return made[0]
+    return (lambda jpeg, shot, cancel: sky().solve(jpeg, shot, cancel)), (lambda point: sky().label(point))
+
+
+def _new_stack(solve):
+    try:
+        from astro_rig.stacking import new_stack
+    except ImportError as exc:
+        raise SessionError(f"The stack part cannot be loaded: {exc}") from exc
+    return new_stack(solve)
 
 
 def _sun_alt(site: Site, when: datetime) -> float:
@@ -87,7 +116,7 @@ def simulated_parts(data_dir: Path, **mount_options) -> Parts:
         if missing([HIPPARCOS]):
             blocked = NO_CATALOGUE
         else:
-            solving = Sky(place).parts()
+            solving = {**Sky(place).parts(), "new_stack": _new_stack}
     except ImportError as exc:
         blocked = f"Star solving cannot be loaded: {exc}"
     return Parts(open_mount, open_camera, **solving, sun_alt=_sun_alt, place=place, align_blocked=blocked,

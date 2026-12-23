@@ -1,4 +1,4 @@
-"""Alignment run and photo sequence. Both work through the few calls of `Rig`, never with a device."""
+"""Alignment and centring. Both work through the few calls of `Rig`, never with a device."""
 from __future__ import annotations
 
 import logging
@@ -6,12 +6,11 @@ import threading
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 from datetime import datetime
-from pathlib import Path
 from typing import Any, Callable, Mapping, NamedTuple, Protocol, Sequence
 
 from .place import Clock
 from .ports import Shot, Solved
-from .storage import PhotoStore, photo_folder, save_photo
+from .storage import PhotoStore
 from .worker import Cancelled, SessionError
 
 log = logging.getLogger("astro_rig.session")
@@ -63,6 +62,18 @@ class Objects(Protocol):
     def listing(self, text: str, fitted: Fitted | None) -> list[dict]: ...
     def aim(self, name: str, fitted: Fitted, now: Position, seen: SolvedPoint | None) -> tuple[float, float]: ...
     def off_centre(self, name: str, seen: SolvedPoint) -> float: ...
+
+
+_naming = threading.Lock()                      # one at a time: it is heavy work next to a moving mount
+
+
+def name_later(photos: PhotoStore, label: Label, point: Callable[[], SolvedPoint]) -> int:
+    """The id of the photo with names. They are drawn when somebody looks at it."""
+    def draw() -> bytes:
+        where = point()                          # may have to solve first, which must not hold up other names
+        with _naming:
+            return label(where)
+    return photos.add_lazy(draw)
 
 
 def wait_for(fut: Future, cancel: threading.Event) -> Any:
@@ -183,7 +194,7 @@ class _Point:
     state: str = "waiting"    # waiting, moving, settling, photo, solving, solved, failed, skipped
     reason: str = ""
     photo: int | None = None
-    labelled: int | None = None        # the same photo with names, a little later
+    labelled: int | None = None        # the same photo with names
     off_deg: float | None = None       # object to the middle of the photo
     result: SolvedPoint | None = field(default=None, repr=False)
 
@@ -200,16 +211,21 @@ class _SkyRun(_Run):
                  settle_s: float):
         super().__init__(rig, photos)
         self._solve, self._label, self._clock, self._settle_s = solve, label, clock, settle_s
-        self._labelling = threading.Lock()       # one at a time: it is heavy work next to a moving mount
-        self.label_problem = ""
         self.points: list[_Point] = []
 
     def _drop(self) -> None:
+        for p in self.points:
+            self._drop_photo(p)
         self.points = []
+
+    def _drop_photo(self, p: _Point) -> None:
+        self.photos.drop(p.photo)
+        self.photos.drop(p.labelled)
 
     def _observe(self, p: _Point) -> SolvedPoint:
         """Go, settle, photo, solve. Raises SessionError; the point then says what went wrong."""
         cancel = self.cancel_event
+        self._drop_photo(p)
         p.reason, p.photo, p.labelled, p.result = "", None, None, None
         try:
             p.state = "moving"
@@ -239,17 +255,9 @@ class _SkyRun(_Run):
         return p.result
 
     def _name_things(self, p: _Point) -> None:
+        result = p.result
         if self._label:
-            threading.Thread(target=self._add_labels, args=(p, p.result), name="label", daemon=True).start()
-
-    def _add_labels(self, p: _Point, result: SolvedPoint) -> None:
-        """Beside the run: a photo without names must not hold up or fail the run."""
-        with self._labelling:
-            try:
-                p.labelled = self.photos.add(self._label(result))
-            except Exception as exc:
-                log.warning("no labels for point %d: %s", p.n, exc)
-                self.label_problem = f"The photos have no names: {exc}"
+            p.labelled = name_later(self.photos, self._label, lambda: result)
 
     def _solve_aside(self, shot: Shot, cancel: threading.Event) -> Future:
         """Solve on its own thread, so a slow solver never delays a cancel."""
@@ -286,7 +294,8 @@ class Alignment(_SkyRun):
         return ""
 
     def start(self) -> None:
-        self.points, self.model, self._choice, self.label_problem = [], None, None, ""
+        self._drop()
+        self._choice = None
         self._launch()
 
     def _drop(self) -> None:
@@ -309,7 +318,7 @@ class Alignment(_SkyRun):
         return {"state": self.state, "message": self.message, "settings_error": self.settings_error,
                 "points": [p.view() for p in list(self.points)],
                 "error_deg": self.model.error_deg if self.model else None,
-                "notes": [*(self.model.notes if self.model else ()), *filter(None, [self.label_problem])]}
+                "notes": list(self.model.notes) if self.model else []}
 
     def _work(self, original):
         now = wait_for(self.rig.position(), self.cancel_event)
@@ -362,14 +371,15 @@ class Centring(_SkyRun):
         self._fitted: Fitted | None = None
 
     def start(self, name: str, fitted: Fitted) -> None:
-        self.name, self._fitted, self.points, self.label_problem = name, fitted, [], ""
+        self._drop()
+        self.name, self._fitted = name, fitted
         self._launch()
 
     def view(self) -> dict:
         off = self.points[-1].off_deg if self.points else None
         return {"state": self.state, "message": self.message, "settings_error": self.settings_error,
                 "name": self.name, "points": [p.view() for p in list(self.points)], "off_deg": off,
-                "centred": off is not None and off <= CENTRED_DEG, "notes": [*filter(None, [self.label_problem])]}
+                "centred": off is not None and off <= CENTRED_DEG}
 
     def _work(self, original):
         self._change(original, "size", ALIGN_SIZE, must=False)
@@ -386,43 +396,4 @@ class Centring(_SkyRun):
             if p.off_deg <= CENTRED_DEG:
                 break
         self._name_things(p)
-        return "done", ""
-
-
-class PhotoSequence(_Run):
-    """N photos with one exposure, each saved on this machine as it arrives."""
-
-    def __init__(self, rig: Rig, photos: PhotoStore, folder: Path):
-        super().__init__(rig, photos)
-        self.folder = folder
-        self.shutter: str | None = None
-        self.count = self.taken = 0
-        self.items: list[dict] = []
-        self._saved_in: Path | None = None
-
-    def start(self, shutter: str | None, count: int) -> None:
-        self.shutter, self.count, self.taken, self.items = shutter, count, 0, []
-        self._saved_in = None
-        self._launch()
-
-    def view(self) -> dict:
-        return {"state": self.state, "message": self.message, "settings_error": self.settings_error,
-                "count": self.count, "taken": self.taken, "folder": str(self._saved_in or photo_folder(self.folder)),
-                "photos": list(self.items[-50:])}
-
-    def _work(self, original):
-        if self.shutter:
-            self._change(original, "shutter", self.shutter, must=True)
-        for n in range(1, self.count + 1):
-            if self.cancel_event.is_set():
-                raise Cancelled("Stopped.")
-            try:
-                # Not cut short by cancel: a photo already being taken is still saved.
-                shot = self.rig.shoot().result()
-                path = save_photo(self.folder, shot.name, shot.jpeg)
-            except (SessionError, OSError) as exc:
-                raise SessionError(f"Photo {n} of {self.count} failed: {exc}") from exc
-            self._saved_in = path.parent
-            self.items = [*self.items, {"id": self.photos.add(shot.jpeg), "name": path.name}]
-            self.taken = n
         return "done", ""

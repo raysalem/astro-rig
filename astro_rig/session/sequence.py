@@ -1,0 +1,68 @@
+"""The photo sequence. It works through the few calls of `Rig`, never with a device."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from .place import Clock
+from .runs import Rig, _Run
+from .stacking import Photo, Stacking, without_picture
+from .storage import PhotoStore, photo_folder, save_photo
+from .worker import Cancelled, SessionError
+
+IN_STATUS = 50            # photos in every status; the page asks for the whole list when it changed
+
+
+class PhotoSequence(_Run):
+    """N photos with one exposure, each saved on this machine as it arrives and then handed to the stack."""
+
+    def __init__(self, rig: Rig, photos: PhotoStore, folder: Path, clock: Clock, stacking: Stacking):
+        super().__init__(rig, photos)
+        self.folder, self._clock, self._stacking = folder, clock, stacking
+        self.shutter: str | None = None
+        self.count = self.taken = 0
+        self.items: list[Photo] = []
+        self._stack = None
+        self._saved_in: Path | None = None
+
+    def start(self, shutter: str | None, count: int) -> None:
+        self.shutter, self.count, self.taken, self.items = shutter, count, 0, []
+        self._saved_in = None
+        self._stack = self._stacking.begin(count)
+        self._launch()
+
+    def view(self) -> dict:
+        return {"state": self.state, "message": self.message, "settings_error": self.settings_error,
+                "count": self.count, "taken": self.taken, "folder": str(self._saved_in or photo_folder(self.folder)),
+                "photos": [p.view() for p in self.items[-IN_STATUS:]]}
+
+    def listing(self) -> dict:
+        """All photos. The revision is read first: a change meanwhile makes the page ask again."""
+        return {"revision": self._stacking.revision, "photos": [p.view() for p in list(self.items)]}
+
+    def _guard(self) -> None:
+        stack = self._stack                      # a new sequence may start as soon as this one has ended
+        try:
+            super()._guard()
+        finally:
+            self._stacking.end(stack)
+
+    def _work(self, original):
+        if self.shutter:
+            self._change(original, "shutter", self.shutter, must=True)
+        for n in range(1, self.count + 1):
+            if self.cancel_event.is_set():
+                raise Cancelled("Stopped.")
+            try:
+                when = self._clock()
+                # Not cut short by cancel: a photo already being taken is still saved.
+                shot = self.rig.shoot().result()
+                path = save_photo(self.folder, shot.name, shot.jpeg)
+            except (SessionError, OSError) as exc:
+                raise SessionError(f"Photo {n} of {self.count} failed: {exc}") from exc
+            self._saved_in = path.parent
+            photo = Photo(n, self.photos.add(shot.jpeg, again=path.read_bytes), path, when, without_picture(shot))
+            self.items = [*self.items, photo]
+            self.taken = n
+            self._stacking.add(self._stack, photo)
+            self._stacking.changed()
+        return "done", ""

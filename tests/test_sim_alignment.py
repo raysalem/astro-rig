@@ -150,6 +150,7 @@ def test_real_devices_keep_alignment_off(tmp_path):
     parts = installed_parts(False, tmp_path)                 # opens nothing
     assert parts.align_blocked == "Not checked on the real mount yet." and not parts.simulated
     assert parts.sun_check is None                           # so every GoTo is refused
+    assert parts.solve and parts.label and parts.new_stack   # photos are solved, named and stacked all the same
     s = build_session(parts, tmp_path)
     try:
         assert s.reasons()["align"] == s.reasons()["object"] == compose.NOT_CHECKED

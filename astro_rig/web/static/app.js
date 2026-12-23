@@ -18,7 +18,9 @@ let socket = null;
 let lastMessage = 0;
 let takenOver = false;
 let stopFailed = null;             // a STOP request nobody confirmed: the count of confirmed stops back then
-let pinned = null;                 // photo the user chose to look at
+let pinned = null;                 // photo the user chose to look at, or STACK
+let awaiting = null;               // the last photo of a sequence, shown until its stack is ready
+const STACK = "stack";             // its picture changes, so it goes by this name
 let refusal = "";                  // why the last arrow press did nothing
 
 // False until the first status: before it nothing is known, so nothing may be done except STOP.
@@ -53,7 +55,9 @@ function connect() {
     const message = JSON.parse(event.data);
     if (message.type === "status") {
       if (status?.sequence.state === "running" && message.sequence.state !== "running")
-        pinned = message.sequence.photos.at(-1)?.id ?? null;       // the last photo stays until "Show live"
+        pinned = awaiting = message.sequence.photos.at(-1)?.id ?? null;       // stays until "Show live"
+      if (message.stack.state === "done" && message.stack.photo != null && awaiting != null && pinned === awaiting) pinned = STACK;
+      if (message.stack.state === "done" || pinned !== awaiting) awaiting = null;
       if (["running", "waiting"].includes(status?.alignment.state) && message.alignment.state === "done")
         pinned = message.alignment.points.findLast(p => p.photo != null)?.photo ?? null;
       if (status?.centring.state === "running" && message.centring.state !== "running")
@@ -63,6 +67,7 @@ function connect() {
       status = message;
       endLostHold();
       render();
+      readSequence();
     }
     if (message.type === "refused") { release(); refusal = message.message; render(); }
   };
@@ -350,7 +355,7 @@ function renderAlign(a, why, up) {
   toggle("align-skip", !!failed);
   toggle("align-stop", active);
   for (const id of ["align-retry", "align-skip", "align-stop"]) $(id).disabled = !up;
-  shots($("points"), a.points.map(p => ({ id: p.photo, src: p.labelled ?? p.photo, text: `${p.n} ${STATES[p.state]}` })));
+  shots($("points"), a.points.map(p => ({ id: p.photo, text: `${p.n} ${STATES[p.state]}` })));
 }
 
 const degrees = (v, plus, minus) => `${Math.abs(v).toFixed(2)}° ${v < 0 ? minus : plus}`;
@@ -421,8 +426,8 @@ function renderObject(c, why, up) {
         + (c.centred ? "" : "That is as close as three tries came. Press Go there to try again.")
       : c.state === "failed" ? `Did not reach ${c.name}: ${c.message}`
       : c.state === "cancelled" ? `Stopped on the way to ${c.name}.${c.message === "Stopped." ? "" : ` ${c.message}`}` : "",
-    c.settings_error, ...c.notes].filter(Boolean).join(" "));
-  shots($("tries"), c.points.map(p => ({ id: p.photo, src: p.labelled ?? p.photo,
+    c.settings_error].filter(Boolean).join(" "));
+  shots($("tries"), c.points.map(p => ({ id: p.photo,
     text: p.off_deg == null ? `${p.n} ${STATES[p.state]}` : `${p.n}: ${p.off_deg.toFixed(2)}° off` })));
   const lens = status.camera.lens;
   const trails = "The mount does not follow the sky yet, so the object drifts away and long exposures show stars as trails. "
@@ -471,7 +476,41 @@ function renderPhotos(q, camera, why, up) {
       : q.state === "done" ? `${progress}, saved in ${q.folder}.`
       : q.state === "cancelled" ? `Stopped. ${progress}.` : `${q.message} ${progress}.`,
     q.settings_error].filter(Boolean).join(" "));
-  shots($("photos"), q.photos.map(p => ({ id: p.id, src: p.id, text: p.name })));
+  const s = status.stack;
+  show("stack-text", stackText(s));
+  shots($("stack"), s.photo == null ? [] : [{ id: STACK, src: s.photo, text: s.state === "done" ? "Stack" : "Stack so far" }]);
+  shots($("photos"), taken().map(p => ({ id: p.id, out: p.state === "left_out",
+    text: p.state === "left_out" ? `${p.name}: left out. ${p.reason}` : [p.name, PHOTO[p.state]].filter(Boolean).join(": ") })));
+}
+
+const PHOTO = { "": "", waiting: "waiting for the stack", working: "being added", used: "used" };
+
+function stackText(s) {
+  if (s.state === "idle") return "";
+  if (s.state === "failed") return `No stack: ${s.message} The photos are saved.`;
+  const used = `${s.used} of ${s.done} ${s.done === 1 ? "photo" : "photos"} used`;
+  return [s.state === "done" ? `Stack finished: ${used}.`
+      : s.state === "finishing" ? `Finishing the stack: ${used}.`
+      : s.done ? `Stacking: ${used} so far.` : "The stack starts with the first photo.",
+    s.files.length && s.state === "done" ? `Saved beside the photos as ${s.files.join(" and ")}.` : "", s.message].filter(Boolean).join(" ");
+}
+
+let earlier = { revision: -1, photos: [] };      // the whole sequence; the status has only its last photos
+let reading = false;
+
+function taken() {
+  const last = status.sequence.photos, first = last[0]?.n ?? 1;
+  return first === 1 ? last : [...earlier.photos.filter(p => p.n < first), ...last];
+}
+
+async function readSequence() {
+  if (reading || (status.sequence.photos[0]?.n ?? 1) === 1 || earlier.revision === status.stack.revision) return;
+  reading = true;
+  try {
+    earlier = await (await fetch("/api/sequence")).json();
+    render();
+  } catch { /* the next status asks again */ }
+  setTimeout(() => { reading = false; }, 1000);
 }
 
 function shots(list, items) {
@@ -482,9 +521,9 @@ function shots(list, items) {
   while (list.children.length > items.length) list.lastChild.remove();
   items.forEach((item, i) => {
     let li = list.children[i];
-    if (!li || li.dataset.id !== String(item.src)) {
+    if (!li || li.dataset.id !== String(item.id)) {
       const fresh = document.createElement("li");
-      fresh.dataset.id = item.src;
+      fresh.dataset.id = item.id;
       if (item.id == null) {
         const blank = document.createElement("div");
         blank.className = "blank";
@@ -492,10 +531,10 @@ function shots(list, items) {
       } else {
         const button = document.createElement("button");
         const img = document.createElement("img");
-        img.src = `/api/photos/${item.src}.jpg`;
+        img.loading = "lazy";
         img.alt = "";
         button.append(img);
-        button.onclick = () => { pinned = item.id; render(); };
+        button.onclick = () => look(item.id);
         fresh.append(button);
       }
       fresh.append(document.createElement("p"));
@@ -503,8 +542,11 @@ function shots(list, items) {
       li = fresh;
     }
     li.lastChild.textContent = item.text;
+    li.classList.toggle("out", !!item.out);
     const button = li.querySelector("button");
     if (button) {
+      const src = `/api/photos/${item.src ?? item.id}.jpg`, img = button.firstChild;
+      if (img.getAttribute("src") !== src) img.src = src;
       button.setAttribute("aria-label", `Show ${item.text}`);
       button.setAttribute("aria-current", item.id === chosen);
     }
@@ -513,21 +555,58 @@ function shots(list, items) {
 
 // The photo to show instead of live view: the chosen one, or the newest while a run is going.
 function shownPhoto() {
-  if (pinned != null) return pinned;
+  if (pinned != null && (pinned !== STACK || status.stack.photo != null)) return pinned;
   const a = status.alignment, q = status.sequence, c = status.centring;
   if (c.state === "running") return c.points.map(p => p.photo).filter(id => id != null).pop() ?? null;
   if (a.state === "running" || a.state === "waiting") return a.points.map(p => p.photo).filter(id => id != null).pop() ?? null;
-  if (q.state === "running") return q.photos.at(-1)?.id ?? null;
+  if (q.state === "running") return status.stack.photo != null ? STACK : q.photos.at(-1)?.id ?? null;
   return null;
 }
 
-function photoName(id) {
+// What the viewer needs to know about a photo: its picture, the one with names, and what it is.
+function photo(id) {
+  if (id === STACK) return { src: status.stack.photo, labelled: status.stack.labelled, name: `Stack of ${status.stack.used} photos` };
   const point = status.alignment.points.find(p => p.photo === id);
-  if (point) return `Alignment photo, point ${point.n}`;
+  if (point) return { src: id, labelled: point.labelled, name: `Alignment photo, point ${point.n}` };
   const aim = status.centring.points.find(p => p.photo === id);
-  if (aim) return `${status.centring.name}, photo ${aim.n}`;
-  const photo = status.sequence.photos.find(p => p.id === id);
-  return photo ? `Photo ${photo.name}` : "Earlier photo";
+  if (aim) return { src: id, labelled: aim.labelled, name: `${status.centring.name}, photo ${aim.n}` };
+  const one = taken().find(p => p.id === id);
+  if (!one) return { src: id, name: "Earlier photo" };
+  return { src: id, labelled: one.labelled, one, name: `Photo ${one.name}${one.state === "left_out" ? `, left out: ${one.reason}` : one.state === "used" ? ", used" : ""}` };
+}
+
+// The pictures that "Previous" and "Next" go through: those of the same run.
+function neighbours(id) {
+  for (const run of [status.alignment, status.centring]) {
+    const ids = run.points.map(p => p.photo).filter(p => p != null);
+    if (ids.includes(id)) return ids;
+  }
+  const ids = taken().map(p => p.id);
+  return status.stack.photo != null ? [STACK, ...ids] : ids;
+}
+
+function look(id) { pinned = id; viewError = ""; render(); }
+
+function step(by) {
+  if (!online()) return;
+  const ids = neighbours(shownPhoto()), at = ids.indexOf(shownPhoto());
+  if (at >= 0 && ids[at + by] != null) look(ids[at + by]);
+}
+
+// Names are worked out when a photo is first looked at, which can take half a minute. Until then the plain photo is
+// shown. One at a time: a browser has few connections, and the computer is busy enough with one.
+let namesOn = localStorage.getItem("names") !== "0";
+let viewError = "";
+const drawn = new Map();           // id of a picture with names: true when ready, or why there is none
+let drawing = false;
+
+function drawNames(id) {
+  if (drawing || drawn.has(id)) return;
+  drawing = true;
+  fetch(`/api/photos/${id}.jpg`).then(async reply => {
+    if (reply.ok) { await reply.blob(); drawn.set(id, true); }
+    else if (reply.status !== 404) drawn.set(id, `No names: ${(await reply.json()).error}`);     // 404: a newer stack is there
+  }).catch(() => {}).then(() => setTimeout(() => { drawing = false; render(); }, drawn.has(id) ? 0 : 1000));
 }
 
 function renderView() {
@@ -535,16 +614,34 @@ function renderView() {
   const { camera, mount } = status;
   const id = shownPhoto();
   const live = id == null && camera.state === "ready" && !camera.live.error ? liveUrl : null;
-  const labelled = [...status.alignment.points, ...status.centring.points].find(p => p.photo === id)?.labelled;     // comes a little later
-  const src = id != null ? `/api/photos/${labelled ?? id}.jpg` : live;
+  const now = id != null ? photo(id) : null;
   const img = $("view");
+  const names = namesOn && now?.labelled != null;
+  if (names && online()) drawNames(now.labelled);
+  const ready = names && drawn.get(now.labelled);
+  let src = now ? `/api/photos/${ready === true ? now.labelled : now.src}.jpg` : live;
+  // a growing stack keeps its last names until the new ones are drawn
+  if (id === STACK && names && !ready && img.dataset.named === STACK) src = img.getAttribute("src");
+  else img.dataset.named = ready === true ? id : "";
   if (!src) img.removeAttribute("src");
   else if (img.getAttribute("src") !== src) img.src = src;
-  img.alt = id != null ? photoName(id) : "Live view";
+  img.alt = now ? now.name : "Live view";
   toggle("view", !!src);
   toggle("view-empty", !src);
   toggle("back-live", pinned != null);
-  show("view-caption", id != null ? photoName(id)
+  const ids = now ? neighbours(id) : [], at = ids.indexOf(id), up = online(), one = now?.one;
+  for (const [button, to] of [["view-previous", at - 1], ["view-next", at + 1]]) {
+    toggle(button, ids.length > 1 && at >= 0);
+    $(button).disabled = !up || ids[to] == null;
+  }
+  toggle("view-use", !!one && !["idle", "failed"].includes(status.stack.state));
+  enable("view-use", !up ? NO_LINK : one && !["used", "left_out"].includes(one.state) ? "The stack has not looked at this photo yet." : "");
+  show("view-use", one?.state === "left_out" ? "Use photo" : "Leave out");
+  toggle("names", now?.labelled != null);
+  $("names").disabled = !up;
+  show("names", namesOn ? "Hide names" : "Show names");
+  show("view-why", viewError || (typeof ready === "string" ? ready : ""));
+  show("view-caption", now ? now.name + (names && !ready ? " (working out the names)" : "")
     : !live ? "" : !online() ? "Last live picture, not current" : camera.live.paused ? "Live view, paused during the photo" : "Live view");
   const off = camera.state === "off" || camera.state === "lost";
   show("view-empty-text", camera.state === "connecting" ? "Connecting the camera."
@@ -565,7 +662,29 @@ $("mount-connect").onclick = () => connectDevice("mount");
 $("level-ok").onclick = () => post("/api/mount/confirm-level").catch(e => { refusal = e.message; render(); });
 $("camera-connect").onclick = () => connectDevice("camera");
 $("connect-all").onclick = () => { if (online()) for (const d of ["mount", "camera"]) if (status[d].state !== "ready") connectDevice(d); };
-$("back-live").onclick = () => { pinned = null; render(); };
+$("back-live").onclick = () => look(null);
+$("view-previous").onclick = () => step(-1);
+$("view-next").onclick = () => step(1);
+$("names").onclick = () => {
+  if (!online()) return;
+  namesOn = !namesOn;
+  localStorage.setItem("names", namesOn ? "1" : "0");
+  render();
+};
+$("view-use").onclick = async () => {
+  if (!online()) return;
+  const { one } = photo(shownPhoto());
+  if (!one) return;
+  viewError = "";
+  try { await post("/api/stack/choose", { n: one.n, use: one.state === "left_out" }); } catch (e) { viewError = e.message; }
+  render();
+};
+// Letters, because the arrow keys move the mount and the tabs.
+addEventListener("keydown", event => {
+  const by = { p: -1, n: 1 }[event.key.toLowerCase()];
+  if (!by || event.ctrlKey || event.altKey || event.metaKey || event.target.closest?.("input, select")) return;
+  step(by);
+});
 $("take-over").onclick = connect;
 
 async function align(action) {

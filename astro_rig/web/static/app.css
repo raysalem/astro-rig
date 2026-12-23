@@ -47,7 +47,8 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: var(--sp
 .screen { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; aspect-ratio: 3 / 2; max-height: 50vh; width: 100%; background: #000; border: var(--border); border-radius: var(--radius); overflow: hidden; }
 .screen img { width: 100%; height: 100%; object-fit: contain; }
 .empty { display: grid; justify-items: center; gap: var(--space-3); padding: var(--space-4); text-align: center; max-width: 60ch; }
-figcaption { display: flex; align-items: center; justify-content: space-between; min-height: var(--control-h); color: var(--text-muted); }
+figcaption { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-height: var(--control-h); color: var(--text-muted); }
+figcaption > span { flex: 1 1 240px; overflow-wrap: anywhere; }
 /* Night: every picture is shown in red light only. */
 [data-night] .screen:not(:has(img[hidden])), [data-night] .shots button { background: #f00; }
 [data-night] img { mix-blend-mode: multiply; filter: grayscale(1); background: #000; }
@@ -70,6 +71,12 @@ figcaption { display: flex; align-items: center; justify-content: space-between;
 .shots p { overflow-wrap: anywhere; }
 .shots button { display: block; width: 120px; height: 80px; padding: 0; overflow: hidden; }
 .shots img { width: 100%; height: 100%; object-fit: cover; }
+.shots .out img { filter: brightness(.4); }
+[data-night] .shots .out img { filter: grayscale(1) brightness(.4); }
+#photo-text, #stack-text { overflow-wrap: anywhere; }
+#photos { width: 100%; max-height: 480px; overflow-y: auto; }
+#stack li, #stack button { width: 240px; }
+#stack button { height: 160px; }
 .shots .blank { width: 120px; height: 80px; border: 1px dashed var(--line); border-radius: var(--radius); }
 .shots [aria-current=true] { border: 2px solid var(--accent); }
 
@@ -100,4 +107,5 @@ figcaption { display: flex; align-items: center; justify-content: space-between;
   .pad { grid-template: "a up b" 64px "left c right" 64px "d down e" 64px / 80px 80px 80px; }
   .pad button { height: 64px; }
   .speed label, .objects label { min-height: 44px; }
+  figcaption > span { flex-basis: 100%; }
 }
