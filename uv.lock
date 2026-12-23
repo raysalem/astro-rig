@@ -47,7 +47,7 @@ wheels = [
 
 [[package]]
 name = "astro-id"
-version = "0.17.4"
+version = "0.17.0"
 source = { editable = "vendor/astro-id" }
 dependencies = [
     { name = "astropy" },
