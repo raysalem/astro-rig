@@ -53,8 +53,9 @@ class Fitted(Protocol):
 
 Solve = Callable[[bytes, Shot, threading.Event], Solved]        # the event cancels
 FitModel = Callable[[Sequence[SolvedPoint]], Fitted]
-CheckDust = Callable[[Sequence[bytes], threading.Event], DustFound]  # photos of different parts of the sky; slow;
-                                                                # the event set = no longer wanted, asked before each photo
+CheckDust = Callable[[Sequence[bytes | Sequence[bytes]], threading.Event], DustFound]  # one item per place in the sky
+                                                                # (its photo or photos); slow; the event set = no longer
+                                                                # wanted, asked before each photo
 MarkDust = Callable[[bytes, DustFound], bytes]                  # one of them with the spots circled
 Label = Callable[[SolvedPoint], bytes]                          # the photo with names drawn in
 Plan = Callable[[Position], Sequence[tuple[float, float]]]      # mount angles now -> where to take the photos
@@ -323,12 +324,18 @@ class Alignment(_SkyRun):
             self.photos.drop(self._dust.photo)
         self._dust = None
 
+    def stop_dust(self) -> None:
+        """The program is closing: a dust check still being worked out stops before its next photo."""
+        dust = self._dust
+        if dust:
+            dust.stop.set()
+
     def _guard(self) -> None:
         super()._guard()
         if self._check_dust is None:
             return
         with self._end:
-            jpegs = [p.result.shot.jpeg for p in self.points if p.result]
+            jpegs = [p.result.shot.jpeg for p in self.points if p.result]   # one per point: each after a slew
             if self.state != "done" or len(jpegs) < MIN_SOLVED:
                 return                           # or forgotten, or started again meanwhile
             dust = self._dust = _Dust()
@@ -341,8 +348,8 @@ class Alignment(_SkyRun):
             if dust.stop.is_set():
                 return                           # forgotten while the older one was stopping
             try:
-                found = self._check_dust(jpegs, dust.stop)
-                if found.spots and self._mark_dust and not dust.stop.is_set():
+                found = self._check_dust([[jpeg] for jpeg in jpegs], dust.stop)   # each point is a view of its own
+                if (found.spots or found.unsure) and self._mark_dust and not dust.stop.is_set():
                     photo = self.photos.add(self._mark_dust(jpegs[0], found))
                 state, text = "done", found.text
             except Exception as exc:

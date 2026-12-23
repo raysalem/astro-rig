@@ -357,7 +357,7 @@ function renderAlign(a, why, up) {
   toggle("align-stop", active);
   for (const id of ["align-retry", "align-skip", "align-stop"]) $(id).disabled = !up;
   show("align-dust", !a.dust ? "" : a.dust.state === "running" ? "Checking for dust\u2026" : a.dust.text);
-  const dust = a.dust?.photo != null ? [{ id: a.dust.photo, text: "Dust spots" }] : [];
+  const dust = a.dust?.photo != null ? [{ id: a.dust.photo, text: "Dust check" }] : [];
   shots($("points"), [...a.points.map(p => ({ id: p.photo, text: `${p.n} ${STATES[p.state]}` })), ...dust]);
 }
 
@@ -572,7 +572,7 @@ function photo(id) {
   if (id === STACK) return { src: status.stack.photo, labelled: status.stack.labelled, name: `Stack of ${status.stack.used} photos` };
   const point = status.alignment.points.find(p => p.photo === id);
   if (point) return { src: id, labelled: point.labelled, name: `Alignment photo, point ${point.n}` };
-  if (id === status.alignment.dust?.photo) return { src: id, name: "Dust spots, circled on an alignment photo" };
+  if (id === status.alignment.dust?.photo) return { src: id, name: "Dust check on an alignment photo: spots in yellow, uncertain places (trees or a roof near) in blue with ?" };
   const aim = status.centring.points.find(p => p.photo === id);
   if (aim) return { src: id, labelled: aim.labelled, name: `${status.centring.name}, photo ${aim.n}` };
   const one = taken().find(p => p.id === id);

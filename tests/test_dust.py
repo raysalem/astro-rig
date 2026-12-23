@@ -13,7 +13,7 @@ from astro_rig.session.worker import SessionError
 
 
 def dust(*spots, text="Dust check: found."):
-    return SimpleNamespace(text=text, spots=spots, enough=True)
+    return SimpleNamespace(text=text, spots=spots, enough=True, unsure=())
 
 
 @pytest.fixture
@@ -44,7 +44,7 @@ def test_spots_are_told_and_shown_and_a_new_alignment_forgets_them(make):
     s = make(lambda jpegs, stop: got.append(jpegs) or dust("a spot"))
     align(s)
     wait_until(lambda: seen(s) and seen(s)["state"] == "done")
-    assert got == [[jpeg()] * 5] and seen(s)["text"] == "Dust check: found."
+    assert got == [[[jpeg()]] * 5] and seen(s)["text"] == "Dust check: found."   # each point a view of its own
     old = seen(s)["photo"]
     assert s.photos.get(old) == jpeg((50, 30))
     s.fm.goto_waits = True
@@ -140,15 +140,28 @@ def test_a_new_alignment_stops_the_old_check_and_only_one_runs_at_a_time(make):
     assert seen(s)["text"] == "checked 5"
 
 
-def test_closing_does_not_wait_for_it(make):
-    go = threading.Event()
-    s = make(lambda jpegs, stop: go.wait(8) and dust())
+def test_closing_does_not_wait_for_it_and_stops_it(make):
+    go, stops = threading.Event(), []
+
+    def check(jpegs, stop):
+        stops.append(stop)
+        return go.wait(8) and dust()
+    s = make(check)
     align(s)
-    wait_until(lambda: seen(s))
+    wait_until(lambda: seen(s) and stops)
     began = time.monotonic()
     s.close()
+    assert stops[0].is_set(), "a check still running stops before its next photo"
     go.set()
     assert time.monotonic() - began < 3
+
+
+def test_uncertain_places_alone_get_a_picture(make):
+    s = make(lambda jpegs, stop: SimpleNamespace(text="Trees or a roof in the picture.", spots=(), enough=True,
+                                                  unsure=("a place",)))
+    align(s)
+    wait_until(lambda: seen(s) and seen(s)["state"] == "done")
+    assert seen(s)["photo"] is not None and seen(s)["text"] == "Trees or a roof in the picture."
 
 
 def test_too_few_solved_photos_are_not_checked(make):
@@ -203,6 +216,41 @@ def test_the_real_check_finds_circles_and_words():
     few = D.check(photos[:2])
     assert not few.enough and not few.spots and "front of the lens" not in few.text
     assert not D.check([sky(n, ()) for n in range(4)]).spots
+
+
+def test_the_adapter_says_which_photo_starts_a_view(monkeypatch):
+    """astro-id 0.17.1: the first photo used of each place is a new view, more of that place are not."""
+    from astro_rig import dust as D
+    told = []
+
+    class Check:
+        def add(self, photo, new_view=None):
+            told.append(new_view)
+            return "it is too small" if photo.size == (8, 8) else ""
+
+        def report(self):
+            return SimpleNamespace(text="Dust check: 2 views.", spots=(), enough=False, unsure=())
+    monkeypatch.setattr(D, "DustCheck", Check)
+    tiny = jpeg((8, 8))
+    found = D.check([jpeg(), [jpeg(), jpeg()], [tiny, jpeg(), jpeg()], b"not a photo"])
+    assert told == [True, True, False, True, True, False]   # a photo left out starts nothing: the next one does
+    assert found.unsure == () and not found.enough
+
+
+def test_the_mark_circles_uncertain_places_in_blue():
+    from astro_rig import dust as D
+    place = SimpleNamespace(x=0.5, y=0.5, width=0.05)
+    marked = Image.open(io.BytesIO(D.mark(sky(1, ()), D.Dust("x", (), True, (place,)))))
+    r, g, b = np.asarray(marked).astype(int).transpose(2, 0, 1)
+    blue = (r < 90) & (g > 150) & (b > 180)
+    assert marked.size == (1000, 667) and blue[290:380, 450:560].sum() > 30 and ((r > 180) & (g > 150) & (b < 90)).sum() < 30
+
+
+def test_the_real_check_counts_a_place_whose_first_photo_was_left_out():
+    pytest.importorskip("astro_id.dust", reason="this astro-id in vendor/ has no dust check yet")
+    from astro_rig import dust as D
+    found = D.check([[b"not a photo", sky(0)], [sky(1), sky(1)], sky(2), [sky(3)]])
+    assert found.enough and len(found.spots) == 3, found.text   # four places, so four views
 
 
 def test_the_real_check_asks_before_each_photo_whether_it_is_still_wanted(monkeypatch):

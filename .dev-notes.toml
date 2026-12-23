@@ -1,0 +1,9 @@
+# .dev-notes.toml (optional, repo root): settings for the dev-notes check (tools/check.py in a dev-notes clone)
+# tracker = "auto"        # "github": plans in PRs, bugs in GitHub Issues; "files": docs/plans/, docs/ISSUES.md; "auto": github when a remote is on github.com
+skip_folders = []         # added to the built-in list; files in these folders never count as code (D6)
+# code_extensions = [".py", ".ts"]   # replaces the built-in list
+extra_required_docs = []   # e.g. ["docs/CONTRACT.md"]
+
+[size_limits]              # overrides STANDARD.md 2.3, by path from the repo root
+# "docs/USAGE.md" = 600
+# "AGENTS.md" = 150

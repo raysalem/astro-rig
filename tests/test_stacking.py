@@ -183,12 +183,15 @@ def test_close_does_not_wait_for_somebody_looking_at_names(make):
 def test_choose_during_and_after_the_sequence(make, tmp_path):
     stack, camera = FakeStack(bad={1}), FakeCamera()
     s = make(stack, camera=camera)
-    s.start_photos(None, 3)
-    wait_until(lambda: s.sequence.taken >= 1)
+    stack.gate.clear()                            # the stacker stays on photo 1 until the choice is in (GitHub #3):
+    s.start_photos(None, 3)                       # else the choice can come after the first finish and save
+    wait_until(lambda: s.sequence.taken >= 1 and stack.working.is_set())
     s.stacking.choose(1, True)
+    stack.gate.set()
     wait_until(lambda: view(s)["state"] == "done")
-    assert view(s)["used"] == 3
+    assert view(s)["used"] == 3 and view(s)["files"] == ["DSC001-stack-1.jpg"]
     passes = stack.log.count(("finish",))
+    assert passes == 1, stack.log
     s.stacking.choose(2, False)
     assert view(s)["state"] == "finishing"
     wait_until(lambda: view(s)["state"] == "done")

@@ -163,6 +163,7 @@ class Session:
                 return
             self._closed = True
         self._look_at_sun.set()
+        self.alignment.stop_dust()
         self.stacking.cancel()
         try:
             if self.stop("The program is closing").result(5) is False:

@@ -104,6 +104,7 @@ class DustFound(Protocol):
     """dust.Dust"""
     text: str                      # for the screen
     spots: Sequence[object]
+    unsure: Sequence[object]       # places near trees or a roof that dust or leaves could explain; circled with "?"
 
 
 class StackPort(Protocol):

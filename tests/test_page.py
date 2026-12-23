@@ -335,7 +335,7 @@ def test_the_dust_line_and_its_picture(page):
     wait_until(lambda: text() == "Dust check: 1 dark spot.")
     page.js("document.querySelectorAll('#points button')[1].click()")
     assert page.js("document.querySelector('#view').getAttribute('src')") == f"/api/photos/{align._dust.photo}.jpg"
-    assert page.js("document.querySelector('#view-caption').textContent").startswith("Dust spots")
+    assert page.js("document.querySelector('#view-caption').textContent").startswith("Dust check on an alignment photo")
     assert page.js("document.querySelector('#names').hidden && !document.querySelector('#view-previous').disabled")
     align._drop()
     wait_until(lambda: page.js("pinned") is None and text() == "")
