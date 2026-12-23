@@ -19,7 +19,7 @@ from .runs import (Alignment, Centring, CheckDust, Fitted, FitModel, Label, Mark
 from .sequence import PhotoSequence
 from .stacking import SolveFile, Stacking
 from .storage import PhotoStore, SetupFiles, Setups
-from .worker import Cancelled, DeviceWorker, SessionError, plain
+from .worker import Cancelled, DeviceWorker, PartOfShot, SessionError, plain
 
 log = logging.getLogger("astro_rig.session")
 
@@ -32,8 +32,9 @@ SPEEDS = ("slow", "medium", "fast")
 GOTO_RUNS = "GoTo running: press STOP to take over."
 NO_WATCHDOG = "The safety watch of this program has ended. Restart the program."
 NOT_LEVEL = "First confirm how the mount stood when it was switched on."
+RAW_ONLY = "The camera saves RAW only. Set the file type to RAW + JPEG or JPEG."
 PIXEL_UM = 3.76             # full-frame sensor with 61 million pixels
-SETTINGS = ("shutter", "iso", "fnumber", "wb", "focus", "size")
+SETTINGS = ("shutter", "iso", "fnumber", "wb", "focus", "format", "quality", "size")
 
 
 @dataclass(frozen=True)
@@ -516,7 +517,12 @@ class Session:
             self._shooting += 1                  # live view pauses from here on
 
         def job(port: CameraPort) -> Shot:
-            shot = port.shoot()
+            try:
+                shot = port.shoot()
+            except Exception as exc:
+                if files := getattr(exc, "files", None):
+                    raise PartOfShot(plain(exc, "camera"), files) from None
+                raise
             self._lens = {"lens": shot.lens, "focal_mm": shot.focal_mm, "fnumber": shot.fnumber}
             return shot
 
@@ -604,6 +610,9 @@ class Session:
             self.alignment.start()
 
     def start_photos(self, shutter: str | None, count: int) -> None:
+        self._refuse("shoot")
+        if 1 <= count <= 999:                    # asks the disk, so not under the lock that STOP needs
+            self.sequence.check_room(count, raw=self._settings.get("format") == "raw+jpeg")
         with self._lock:
             self._refuse("shoot")
             if not 1 <= count <= 999:
@@ -641,7 +650,7 @@ class Session:
         no_objects = "" if self.parts.objects else "Choosing an object is not in this build yet."
         return {"jog": mount or steering or busy,
                 "settings": camera or busy,
-                "shoot": camera or busy or held,
+                "shoot": camera or busy or held or (RAW_ONLY if self._settings.get("format") == "raw" else ""),
                 "align": never or moving,
                 "object": never or no_objects or aligned or moving}
 

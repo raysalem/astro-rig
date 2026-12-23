@@ -229,6 +229,8 @@ const WORDS = {
   fnumber: v => v,
   wb: v => v.charAt(0).toUpperCase() + v.slice(1),
   focus: v => v.toUpperCase(),
+  format: v => ({ raw: "RAW only (no photos from here)", "raw+jpeg": "RAW + JPEG (needed to stack from RAW)", jpeg: "JPEG" }[v] || v),
+  quality: v => v.charAt(0).toUpperCase() + v.slice(1),
   size: v => ({ L: "L (largest)", S: "S (smallest)" }[v] || v),
 };
 const STATES = { waiting: "to do", moving: "moving", settling: "settling", photo: "taking photo",
@@ -483,9 +485,10 @@ function renderPhotos(q, camera, why, up) {
   show("stack-text", stackText(s));
   shots($("stack"), s.photo == null ? [] : [{ id: STACK, src: s.photo, text: s.state === "done" ? "Stack" : "Stack so far" }]);
   shots($("photos"), taken().map(p => ({ id: p.id, out: p.state === "left_out",
-    text: p.state === "left_out" ? `${p.name}: left out. ${p.reason}` : [p.name, PHOTO[p.state]].filter(Boolean).join(": ") })));
+    text: p.state === "left_out" ? `${files(p)}: left out. ${p.reason}` : [files(p), PHOTO[p.state]].filter(Boolean).join(": ") })));
 }
 
+const files = p => p.raw ? `${p.name} + RAW` : p.name;
 const PHOTO = { "": "", waiting: "waiting for the stack", working: "being added", used: "used" };
 
 function stackText(s) {
@@ -493,9 +496,10 @@ function stackText(s) {
   if (s.state === "failed") return s.files.length ? `The stack stopped: ${s.message} ${s.files.join(" and ")}, beside the photos.`
     : `No stack: ${s.message} The photos are saved.`;
   const used = `${s.used} of ${s.done} ${s.done === 1 ? "photo" : "photos"} used`;
-  return [s.state === "done" ? `Stack finished: ${used}.`
-      : s.state === "finishing" ? `Finishing the stack: ${used}.`
-      : s.done ? `Stacking: ${used} so far.` : "The stack starts with the first photo.",
+  const from = s.raw ? " from RAW" : "";
+  return [s.state === "done" ? `Stack${from} finished: ${used}.`
+      : s.state === "finishing" ? `Finishing the stack${from}: ${used}.`
+      : s.done ? `Stacking${from}: ${used} so far.` : `The stack${from} starts with the first photo.`,
     s.files.length && s.state === "done" ? `Saved beside the photos as ${s.files.join(" and ")}.` : "", s.message].filter(Boolean).join(" ");
 }
 

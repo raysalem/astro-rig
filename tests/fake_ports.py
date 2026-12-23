@@ -85,7 +85,8 @@ class FakeMount:
 
 class FakeCamera:
     def __init__(self):
-        self.now = {"shutter": "2", "iso": "1600", "fnumber": "2.8", "wb": "auto", "focus": "mf", "size": "L"}
+        self.now = {"shutter": "2", "iso": "1600", "fnumber": "2.8", "wb": "auto", "focus": "mf", "size": "L",
+                    "format": "jpeg", "quality": "fine"}
         self.log, self.shots = [], 0
         self.shoot_error = ""
         self.shutter_open = threading.Event()
@@ -101,7 +102,8 @@ class FakeCamera:
 
     def choices(self):
         return {"shutter": ["1/250", "2", "30"], "iso": ["auto", "1600"], "fnumber": ["2.8", "4"],
-                "wb": ["auto", "daylight"], "focus": ["mf", "af-s"], "size": ["L", "M", "S"]}
+                "wb": ["auto", "daylight"], "focus": ["mf", "af-s"], "size": ["L", "M", "S"],
+                "format": ["raw", "raw+jpeg", "jpeg"], "quality": ["extra fine", "fine", "standard"]}
 
     def apply(self, changes):
         self.log.append(dict(changes))
@@ -123,8 +125,9 @@ class FakeCamera:
             raise SessionError(self.shoot_error)
         self.shots += 1
         self.log.append("shoot")
+        raw = b"raw" if self.now["format"] == "raw+jpeg" else None
         return SimpleNamespace(jpeg=jpeg(), name="DSC001.JPG", lens="Fake 24-70mm", focal_mm=24.0, fnumber=2.8,
-                               exposure_s=2.0, iso=1600, taken_at=None)
+                               exposure_s=2.0, iso=1600, taken_at=None, raw=raw, raw_name=raw and "DSC001.ARW")
 
     def close(self):
         self.log.append("close")
@@ -149,7 +152,7 @@ class FakeStack:
 
     def __init__(self, bad=(), unusable=()):
         self.log, self.bad, self.choices, self.seen, self.solutions = [], set(bad), {}, [], {}
-        self.solve = None                        # given by the session
+        self.solve, self.paths = None, []        # solve is given by the session
         self.gate, self.working = threading.Event(), threading.Event()
         self.gate.set()
         self.unusable, self.finish_waits = set(unusable), False
@@ -166,6 +169,7 @@ class FakeStack:
             raise ValueError(self.add_error)
         assert path.exists()
         self.seen.append(key)
+        self.paths.append(path)
         if not any(self.solutions.values()):     # only the first good photo
             self.solutions[key] = self.solve(path, cancel)
 

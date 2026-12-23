@@ -217,6 +217,11 @@ class _SkyRun(_Run):
         self._solve, self._label, self._clock, self._settle_s = solve, label, clock, settle_s
         self.points: list[_Point] = []
 
+    def _small_jpeg(self, original: dict[str, str]) -> None:
+        """No RAW here: it takes seconds more and nobody looks at it. First, because a body set to RAW may lock the size."""
+        self._change(original, "format", "jpeg", must=False)
+        self._change(original, "size", ALIGN_SIZE, must=False)
+
     def _drop(self) -> None:
         for p in self.points:
             self._drop_photo(p)
@@ -384,7 +389,7 @@ class Alignment(_SkyRun):
     def _work(self, original):
         now = wait_for(self.rig.position(), self.cancel_event)
         self.points = [_Point(i, *target) for i, target in enumerate(self._plan(now), 1)]
-        self._change(original, "size", ALIGN_SIZE, must=False)
+        self._small_jpeg(original)
         for point in self.points:
             while not self._try(point):
                 if self._ask() == "skip":
@@ -443,7 +448,7 @@ class Centring(_SkyRun):
                 "centred": off is not None and off <= CENTRED_DEG}
 
     def _work(self, original):
-        self._change(original, "size", ALIGN_SIZE, must=False)
+        self._small_jpeg(original)
         seen = None
         for n in range(1, CENTRE_TRIES + 1):
             now = wait_for(self.rig.position(), self.cancel_event)

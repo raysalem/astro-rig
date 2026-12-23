@@ -176,7 +176,7 @@ def create_app(session: Session, version: str, port: int = PORT) -> FastAPI:
 
     @app.post("/api/photos/start", status_code=202)
     async def start_photos(body: Photos):
-        session.start_photos(body.shutter, body.count)
+        await asyncio.to_thread(session.start_photos, body.shutter, body.count)
         return {}
 
     @app.post("/api/photos/cancel", status_code=202)
