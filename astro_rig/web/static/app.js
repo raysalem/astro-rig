@@ -65,6 +65,7 @@ function connect() {
       if (status?.alignment.state !== message.alignment.state) setTimeout(listObjects);   // what is in reach may change
       if (!status) setTimeout(listObjects);
       status = message;
+      if (gone(pinned)) pinned = null;
       endLostHold();
       render();
       readSequence();
@@ -487,7 +488,8 @@ const PHOTO = { "": "", waiting: "waiting for the stack", working: "being added"
 
 function stackText(s) {
   if (s.state === "idle") return "";
-  if (s.state === "failed") return `No stack: ${s.message} The photos are saved.`;
+  if (s.state === "failed") return s.files.length ? `The stack stopped: ${s.message} ${s.files.join(" and ")}, beside the photos.`
+    : `No stack: ${s.message} The photos are saved.`;
   const used = `${s.used} of ${s.done} ${s.done === 1 ? "photo" : "photos"} used`;
   return [s.state === "done" ? `Stack finished: ${used}.`
       : s.state === "finishing" ? `Finishing the stack: ${used}.`
@@ -575,6 +577,13 @@ function photo(id) {
   return { src: id, labelled: one.labelled, one, name: `Photo ${one.name}${one.state === "left_out" ? `, left out: ${one.reason}` : one.state === "used" ? ", used" : ""}` };
 }
 
+// Alignment photos go when the mount is connected again or the site changes, and photos with a new sequence.
+function gone(id) {
+  if (id == null || id === STACK || [...status.alignment.points, ...status.centring.points].some(p => p.photo === id)) return false;
+  const all = taken();
+  return all.length === status.sequence.taken && !all.some(p => p.id === id);     // else the list is still being read
+}
+
 // The pictures that "Previous" and "Next" go through: those of the same run.
 function neighbours(id) {
   for (const run of [status.alignment, status.centring]) {
@@ -585,7 +594,12 @@ function neighbours(id) {
   return status.stack.photo != null ? [STACK, ...ids] : ids;
 }
 
-function look(id) { pinned = id; viewError = ""; render(); }
+function look(id) {
+  pinned = id;
+  viewError = "";
+  for (const [key, how] of drawn) if (how !== true) drawn.delete(key);      // it may work this time
+  render();
+}
 
 function step(by) {
   if (!online()) return;
@@ -635,7 +649,8 @@ function renderView() {
     $(button).disabled = !up || ids[to] == null;
   }
   toggle("view-use", !!one && !["idle", "failed"].includes(status.stack.state));
-  enable("view-use", !up ? NO_LINK : one && !["used", "left_out"].includes(one.state) ? "The stack has not looked at this photo yet." : "");
+  enable("view-use", !up ? NO_LINK : one && !["used", "left_out"].includes(one.state) ? "The stack has not looked at this photo yet."
+    : one && !one.usable ? `This photo cannot be used: ${one.reason}` : "");
   show("view-use", one?.state === "left_out" ? "Use photo" : "Leave out");
   toggle("names", now?.labelled != null);
   $("names").disabled = !up;
@@ -663,6 +678,12 @@ $("level-ok").onclick = () => post("/api/mount/confirm-level").catch(e => { refu
 $("camera-connect").onclick = () => connectDevice("camera");
 $("connect-all").onclick = () => { if (online()) for (const d of ["mount", "camera"]) if (status[d].state !== "ready") connectDevice(d); };
 $("back-live").onclick = () => look(null);
+$("view").onclick = event => {                    // twice as large, with the place that was clicked in the middle
+  const img = event.target, box = img.parentElement;
+  const x = event.offsetX / img.clientWidth, y = event.offsetY / img.clientHeight;
+  img.title = box.classList.toggle("large") ? "Click to make smaller" : "Click to enlarge";
+  box.scrollTo(img.clientWidth * x - box.clientWidth / 2, img.clientHeight * y - box.clientHeight / 2);
+};
 $("view-previous").onclick = () => step(-1);
 $("view-next").onclick = () => step(1);
 $("names").onclick = () => {

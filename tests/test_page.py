@@ -8,6 +8,7 @@ from browser import Page, find_browser
 from fake_ports import FakeStack, jpeg, make_session, solved, wait_until
 
 from astro_rig.session.place import Place, Site
+from astro_rig.session.runs import _Point
 from astro_rig.session.worker import SessionError
 
 pytest.importorskip("websockets")
@@ -24,7 +25,7 @@ def label(point):
 
 
 def new_stack(solve):
-    stack = FakeStack(bad={2})
+    stack = FakeStack(bad={2}, unusable={5})
     stack.solve = solve
     return stack
 
@@ -34,7 +35,7 @@ def page(tmp_path_factory):
     from astro_rig.web.server import create_app
     tmp = tmp_path_factory.mktemp("page")
     session = make_session(tmp, place=Place(tmp / "site.json"), sun_alt=lambda site, when: 30.0,
-                           solve=lambda photo, shot, cancel: solved(), new_stack=new_stack, label=label)
+                           solve=lambda photo, shot, cancel, limit_s: solved(), new_stack=new_stack, label=label)
     with socket.socket() as s:                   # any free port, never the usual one
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -275,10 +276,10 @@ def test_stack_and_single_photos(page):
     page.js("document.querySelector('#photo-count').value = 60")
     click("photo-start")
     wait_until(lambda: s.stacking.view()["state"] == "done", 20)
-    wait_until(lambda: "59 of 60 photos used" in text("stack-text"))
+    wait_until(lambda: "58 of 60 photos used" in text("stack-text"))
     stack = s.stacking.view()
     wait_until(lambda: src() == f"/api/photos/{stack['labelled']}.jpg")             # the final stack, with names
-    assert text("view-caption") == "Stack of 59 photos"
+    assert text("view-caption") == "Stack of 58 photos"
     wait_until(lambda: page.js("document.querySelectorAll('#photos li').length") == 60)       # more than the status has
     photos = s.sequence.listing()["photos"]
 
@@ -293,7 +294,7 @@ def test_stack_and_single_photos(page):
     click("names")
     wait_until(lambda: src() == f"/api/photos/{photos[1]['labelled']}.jpg")
     click("view-use")
-    wait_until(lambda: "60 of 60 photos used" in text("stack-text"))
+    wait_until(lambda: "59 of 60 photos used" in text("stack-text"))
     wait_until(lambda: text("view-use") == "Leave out")
     assert page.js("document.querySelector('#photos').children[1].textContent").endswith("used")
 
@@ -301,10 +302,24 @@ def test_stack_and_single_photos(page):
     page.js("document.querySelector('#photos').children[2].querySelector('button').click()")
     wait_until(lambda: "names is missing" in text("view-why"))
     assert src() == f"/api/photos/{photos[2]['id']}.jpg"
+    page.js("document.querySelector('#photos').children[4].querySelector('button').click()")
+    assert page.js("document.querySelector('#view-use').disabled")
+    assert page.js("document.querySelector('#view-use').title") == "This photo cannot be used: Clouds."
     assert page.js("document.documentElement.scrollWidth <= innerWidth")
     click("back-live")
     assert page.js("document.querySelector('#names').hidden && document.querySelector('#view-next').hidden")
     page.errors[:] = [e for e in page.errors if "409" not in str(e)]
+
+
+def test_a_picture_that_no_longer_exists_makes_way_for_live_view(page):
+    align = page.session.alignment
+    align.points = [_Point(1, 0.0, 40.0, state="solved", photo=page.session.photos.add(jpeg()))]
+    wait_until(lambda: page.js("document.querySelectorAll('#points button').length") == 1)
+    page.js("document.querySelector('#points button').click()")
+    assert page.js("document.querySelector('#view-caption').textContent") == "Alignment photo, point 1"
+    align._drop()
+    wait_until(lambda: page.js("pinned") is None)
+    assert "/api/photos/" not in (page.js("document.querySelector('#view').getAttribute('src')") or "")
 
 
 def test_nothing_can_be_done_or_breaks_before_the_first_status(page):

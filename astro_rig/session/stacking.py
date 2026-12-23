@@ -25,6 +25,9 @@ log = logging.getLogger("astro_rig.session")
 PREVIEW_S = 5.0           # while photos wait, a new picture of the stack at most this often
 CLOSE_S = 30.0            # adding one photo and writing the files can take this long
 MIN_USED = 2              # fewer is no stack
+SOLVE_S = 60.0            # nobody waits beside the mount for these, unlike alignment
+# Solved.code of a photo that will not solve next time either. After anything else, such as a timeout, it is tried again.
+NOT_RECOGNISED = {"cloud", "too_few_stars", "too_small", "no_focal", "no_match", "weak", "bad_photo"}
 
 SolveFile = Callable[[Path, threading.Event], object | None]       # a photo's file -> Solved.solution or None
 
@@ -39,6 +42,7 @@ class Photo:
     shot: SimpleNamespace         # what the photo's own data says, without the picture
     state: str = ""               # "", waiting, working, used, left_out
     reason: str = ""
+    usable: bool = True           # False: no choice can bring it in
     choice: bool | None = None    # the person's: use it, leave it out, or automatic
     labelled: int | None = None
     solution: object | None = field(default=None, repr=False)      # Solved.solution, once somebody needed it
@@ -46,7 +50,7 @@ class Photo:
 
     def view(self) -> dict:
         return {"n": self.n, "id": self.id, "name": self.path.name, "labelled": self.labelled, "state": self.state,
-                "reason": self.reason, "choice": self.choice}
+                "reason": self.reason, "usable": self.usable, "choice": self.choice}
 
 
 def without_picture(shot) -> SimpleNamespace:
@@ -59,10 +63,15 @@ class _Stack:
     total: int
     state: str = "running"        # running, finishing, done, failed
     message: str = ""
-    problem: str = ""             # something that did not work, although the stack goes on
+    problem: str = ""             # what did not work, although the stack goes on: solving,
+    unclean: str = ""             # the last pass,
+    unsaved: str = ""             # writing the files
     photos: dict[int, Photo] = field(default_factory=dict)
     port: StackPort | None = None
+    jobs: deque[Callable[[], None]] = field(default_factory=deque)
     ended: bool = False           # no more photos will come
+    unfinished: bool = False      # wants a last pass once its jobs are done
+    dirty: bool = False           # holds something the files do not
     done: int = 0                 # looked at
     used: int = 0
     left_out: int = 0
@@ -83,8 +92,8 @@ class Stacking:
         self._store, self._new, self._solve, self._label, self._busy = photos, new_stack, solve, label, busy
         self.revision = 0                        # goes up with every change to the photos or the stack
         self._now: _Stack | None = None          # the newest; older ones are only finished
-        self._open: list[_Stack] = []            # not finished yet, oldest first
-        self._jobs: deque[tuple[_Stack, Callable[[], None]]] = deque()
+        self._open: list[_Stack] = []            # those that are not released, oldest first
+        self._stop_pass = threading.Event()      # ends the last pass that is running
         self._cond = threading.Condition()
         self._closing = threading.Event()
         self._solving = threading.Lock()         # solving uses the whole computer: one at a time
@@ -100,11 +109,10 @@ class Stacking:
     def begin(self, total: int) -> _Stack:
         fresh = _Stack(total)
         with self._cond:
-            old, self._now = self._now, fresh
+            self._now = fresh
             self._open.append(fresh)
             self.revision += 1
-            if old and old not in self._open:
-                self._put(old, lambda: self._release(old))
+            self._stop_pass.set()                # the new photos go first; that pass comes again later
         return fresh
 
     def add(self, stack: _Stack, photo: Photo) -> None:
@@ -118,7 +126,8 @@ class Stacking:
 
     def end(self, stack: _Stack) -> None:
         with self._cond:
-            self._put(stack, lambda: self._finish(stack))
+            stack.ended, stack.unfinished = True, stack.state != "failed"
+            self._cond.notify_all()
 
     def choose(self, n: int, use: bool | None) -> None:
         with self._cond:
@@ -128,19 +137,21 @@ class Stacking:
             photo = stack.photos.get(n)
             if photo is None:
                 raise SessionError("That photo is not in this stack.")
+            if use and not photo.usable:
+                raise SessionError(f"This photo cannot be used: {photo.reason}")
             photo.choice = use
             if stack.state == "done":
                 stack.state = "finishing"
             self.revision += 1
             self._put(stack, lambda: self._apply(stack, photo, use))
+            self._stop_pass.set()                # it would be out of date
 
     def _stacks(self, stack: _Stack) -> bool:
         return self._new is not None and stack.wanted and stack.state != "failed"
 
     def _put(self, stack: _Stack, job: Callable[[], None]) -> None:
-        if not self._closing.is_set():
-            self._jobs.append((stack, job))
-            self._cond.notify_all()
+        stack.jobs.append(job)
+        self._cond.notify_all()
 
     def view(self) -> dict:
         s = self._now
@@ -148,8 +159,11 @@ class Stacking:
             return {"state": "idle", "message": "", "name": "", "total": 0, "done": 0, "used": 0, "left_out": 0,
                     "photo": None, "labelled": None, "files": [], "revision": self.revision}
         first = next(iter(s.photos.values()), None) if s.photos else None
-        earlier = self._open and self._open[0] is not s and not s.done
-        message = " ".join(filter(None, [s.message, s.problem, earlier and "The stack before this one is finished first."]))
+        older = [o for o in list(self._open) if o is not s]
+        waits = any(o.jobs or o.unfinished or not o.ended for o in older)
+        message = " ".join(filter(None, [
+            s.message, s.problem, s.unclean, s.unsaved, waits and "The stack before this one is finished after it.",
+            *(f"The stack before this one: {o.unsaved}" for o in older if o.unsaved)]))
         return {"state": s.state, "message": message, "name": first.path.stem if first else "", "total": s.total,
                 "done": s.done, "used": s.used, "left_out": s.left_out, "photo": s.pictures[-1] if s.pictures else None,
                 "labelled": s.labelled, "files": [f.name for f in s.files], "revision": self.revision}
@@ -158,6 +172,7 @@ class Stacking:
         """The program is closing: end the solver, start nothing new."""
         self._closing.set()
         with self._cond:
+            self._stop_pass.set()
             self._cond.notify_all()
 
     def close(self, timeout: float = CLOSE_S) -> None:
@@ -169,35 +184,55 @@ class Stacking:
     # -- stacking thread --------------------------------------------------------------------------
 
     def _run(self) -> None:
-        while not self._closing.is_set():
+        while True:
             with self._cond:
                 if self._closing.is_set():
                     break
-                if not self._jobs:
-                    self._cond.wait()
+                busy = self._busy()
+                stack, job = (None, None) if busy else self._next()
+                if job is None:
+                    self._cond.wait(0.5 if busy else None)
                     continue
-                if self._busy():
-                    self._cond.wait(0.5)
-                    continue
-                stack, job = self._jobs.popleft()
             try:
                 job()
-            except Cancelled:
-                pass
             except Exception as exc:
                 self._fail(stack, plain(exc, "stack"))
             self.changed()
         for stack in list(self._open):           # what there is, without the last pass
-            try:
-                self._save(stack)
-            except Exception as exc:
-                log.warning("the stack was not saved: %s", exc)
+            if stack.dirty:
+                self._try_save(stack)
+
+    def _next(self) -> tuple[_Stack | None, Callable[[], None] | None]:
+        """The newest stack goes first and older ones fill the gaps. A last pass takes minutes, so an older stack's
+        waits until no more photos are coming."""
+        now, older = self._now, [s for s in self._open if s is not self._now]
+        for s in filter(None, [now, *older]):
+            if s.jobs:
+                return s, s.jobs.popleft()
+            if s.unfinished and now.ended:
+                s.unfinished, self._stop_pass = False, threading.Event()
+                stop = self._stop_pass
+                return s, lambda: self._finish(s, stop)
+            if s is not now and s.ended and not s.unfinished and not s.dirty:
+                self._open.remove(s)
+                return s, lambda: self._release(s)
+        return None, None
 
     def _fail(self, stack: _Stack, why: str) -> None:
-        log.warning("no stack: %s", why)
-        stack.state, stack.message, stack.port = "failed", why, None
-        for p in list(stack.photos.values()):
-            p.state = p.reason = ""
+        """The engine is not to be trusted any more: keep what it had, and stop."""
+        log.warning("the stack stopped: %s", why)
+        if stack.files:
+            why += " The stack saved before that is kept."
+        elif stack.port is not None and stack.used >= MIN_USED:
+            self._try_save(stack)
+            why += f" {stack.unsaved}" if stack.unsaved else " What was combined until then is saved."
+        with self._cond:
+            stack.jobs.clear()
+            stack.unfinished = stack.dirty = False
+            stack.state, stack.message, stack.unsaved, stack.port = "failed", why, "", None
+            for p in stack.photos.values():
+                if not stack.files or p.state in ("waiting", "working"):
+                    p.state = p.reason = ""
 
     def _release(self, stack: _Stack) -> None:
         """It holds hundreds of megabytes, and nobody can change it any more."""
@@ -209,23 +244,20 @@ class Stacking:
             self._store.drop(p.labelled)
 
     def _take(self, stack: _Stack, photo: Photo) -> None:
-        if not self._stacks(stack):
-            photo.state = ""
-            return
-        photo.state = "working"
+        photo.state, stack.dirty = "working", True
         self.changed()
         if stack.port is None:
             stack.port = self._new(lambda path, cancel: self._solve_file(stack, path, cancel))
         stack.port.add(photo.n, photo.path, self._closing)
         self._judge(stack)
-        if not self._jobs or time.monotonic() - stack.shown_at > PREVIEW_S:
+        if not stack.jobs or time.monotonic() - stack.shown_at > PREVIEW_S:
             self._show(stack)
 
-    def _solve_file(self, stack: _Stack, path: Path, cancel: threading.Event) -> object | None:
+    def _solve_file(self, stack: _Stack, path: Path, cancel: threading.Event | None) -> object | None:
         """For the engine, on the stacking thread."""
         photo = next(p for p in list(stack.photos.values()) if p.path == path)
         try:
-            return self._solved(photo, cancel)
+            return self._solved(photo, cancel or self._closing)[0]
         except Cancelled:
             return None
         except Exception as exc:
@@ -235,18 +267,24 @@ class Stacking:
 
     # -- solving and naming: the stacking thread, or whoever looks at a picture with names --------
 
-    def _solved(self, photo: Photo, cancel: threading.Event) -> object | None:
-        """Solves a photo once, whoever asks first. None: its stars were not recognised."""
+    def _solved(self, photo: Photo, cancel: threading.Event) -> tuple[object | None, str]:
+        """(where the photo looked, or None; why not). Whoever asks first lets it be solved."""
         with self._solving:
-            if photo.solution is None and not photo.unsolved and self._solve:
-                photo.solution, photo.unsolved = self._ask(photo.path.read_bytes(), photo.shot, cancel)
-            return photo.solution
+            if photo.solution is not None or photo.unsolved or not self._solve:
+                return photo.solution, photo.unsolved
+            photo.solution, why, for_good = self._ask(photo.path.read_bytes(), photo.shot, cancel)
+            if for_good:
+                photo.unsolved = why
+            return photo.solution, why
 
-    def _ask(self, jpeg: bytes, shot: SimpleNamespace, cancel: threading.Event) -> tuple[object | None, str]:
-        found = self._solve(jpeg, shot, cancel)
+    def _ask(self, jpeg: bytes, shot: SimpleNamespace, cancel: threading.Event) -> tuple[object | None, str, bool]:
+        """(solution, why there is none, whether that stays so)."""
+        found = self._solve(jpeg, shot, cancel, limit_s=SOLVE_S)
+        if found.ok:
+            return found.solution, "", True
         if cancel.is_set():
-            raise Cancelled("The program is closing.")
-        return (found.solution, "") if found.ok else (None, found.reason or "no reason given")
+            raise Cancelled("Solving was stopped.")
+        return None, found.reason or "No reason given.", found.code in NOT_RECOGNISED
 
     @staticmethod
     def _point(photo: Photo, jpeg: bytes, solution: object) -> SolvedPoint:
@@ -255,9 +293,9 @@ class Stacking:
                            SimpleNamespace(ok=True, reason="", solution=solution))
 
     def _photo_point(self, photo: Photo) -> SolvedPoint:
-        solution = photo.solution or self._solved(photo, self._closing)
+        solution, why = (photo.solution, "") if photo.solution else self._solved(photo, self._closing)
         if solution is None:
-            raise SessionError(f"The stars in this photo were not recognised: {photo.unsolved}")
+            raise SessionError(f"The stars in this photo were not recognised: {why}")
         return self._point(photo, photo.path.read_bytes(), solution)
 
     def _finished_point(self, first: Photo, picture: bytes, known: object | None) -> SolvedPoint:
@@ -266,7 +304,7 @@ class Stacking:
         if self._solve:
             try:
                 with self._solving:
-                    solution, _ = self._ask(picture, first.shot, self._closing)
+                    solution, *_ = self._ask(picture, first.shot, self._closing)
             except Cancelled:
                 raise
             except Exception as exc:
@@ -283,19 +321,18 @@ class Stacking:
         for n, v in verdicts.items():
             p = stack.photos[n]
             p.state, p.reason = "used" if v.used else "left_out", v.reason
+            p.usable = v.usable
             p.solution = p.solution or stack.port.solution(n)
         stack.done, stack.used = len(verdicts), sum(v.used for v in verdicts.values())
         stack.left_out = stack.done - stack.used
 
     def _apply(self, stack: _Stack, photo: Photo, use: bool | None) -> None:
-        if stack.port is None:
-            return
-        stack.port.choose(photo.n, use)
+        stack.dirty = True
+        stack.port.choose(photo.n, use, self._closing)
         self._judge(stack)
-        if not stack.ended:
+        if not stack.jobs:
             self._show(stack)
-        elif not any(s is stack for s, _ in self._jobs):     # several changes in a row: one last pass
-            self._finish(stack)
+        stack.unfinished = stack.ended
 
     def _show(self, stack: _Stack, finished: bool = False) -> None:
         picture, known = stack.port.picture(), stack.port.reference_solution
@@ -317,34 +354,34 @@ class Stacking:
         while len(stack.pictures) > count:
             self._store.drop(stack.pictures.pop(0))
 
-    def _finish(self, stack: _Stack) -> None:
-        stack.ended = True
-        try:
-            if stack.state == "failed":
+    def _finish(self, stack: _Stack, stop: threading.Event) -> None:
+        if stack.port is not None:
+            stack.state, stack.unclean = "finishing", ""
+            self.changed()
+            try:
+                stack.port.finish(stop)
+            except Exception as exc:             # hours of photos: what is there is still shown and saved
+                log.warning("the last pass failed", exc_info=exc)
+                stack.unclean = f"Satellites and planes were not removed. {plain(exc, 'stack')}"
+            if stop.is_set():
+                stack.unfinished, stack.unclean = True, ""
                 return
-            if stack.port is not None:
-                stack.state = "finishing"
-                self.changed()
-                try:
-                    stack.port.finish(self._closing)
-                except Exception as exc:         # hours of photos: what is there is still shown and saved
-                    log.warning("the last pass failed", exc_info=exc)
-                    stack.problem = f"Satellites and planes were not removed. {plain(exc, 'stack')}"
-                if self._closing.is_set():
-                    raise Cancelled("The program is closing.")
-                self._judge(stack)
-                self._show(stack, finished=True)
-                self._save(stack)
-            few = stack.used < MIN_USED
-            stack.message = "" if not few else (
-                "None of the photos could be used." if not stack.used else "Only one photo could be used.")
-            stack.state = "done"
-        finally:
-            if not self._closing.is_set():
-                if stack in self._open:
-                    self._open.remove(stack)
-                if stack is not self._now:
-                    self._release(stack)
+            self._judge(stack)
+            self._show(stack, finished=True)
+            self._try_save(stack)
+        stack.message = "" if stack.used >= MIN_USED else (
+            "None of the photos could be used." if not stack.used else "Only one photo could be used.")
+        with self._cond:
+            stack.state = "finishing" if stack.jobs else "done"
+
+    def _try_save(self, stack: _Stack) -> None:
+        """A full disk is no reason to lose the stack: the next choice, or closing, tries again."""
+        try:
+            self._save(stack)
+            stack.unsaved, stack.dirty = "", False
+        except Exception as exc:
+            log.warning("the stack was not saved", exc_info=exc)
+            stack.unsaved = f"It could not be saved. {plain(exc, 'stack')}"
 
     def _save(self, stack: _Stack) -> None:
         """Beside the photos. A changed stack replaces its own older files."""

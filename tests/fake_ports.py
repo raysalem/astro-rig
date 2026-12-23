@@ -147,12 +147,13 @@ class FakeSetups:
 class FakeStack:
     """Fits StackPort. `gate` cleared = the next step hangs like heavy work; `bad` are the photos it leaves out."""
 
-    def __init__(self, bad=()):
+    def __init__(self, bad=(), unusable=()):
         self.log, self.bad, self.choices, self.seen, self.solutions = [], set(bad), {}, [], {}
         self.solve = None                        # given by the session
         self.gate, self.working = threading.Event(), threading.Event()
         self.gate.set()
-        self.add_error = self.finish_error = ""
+        self.unusable, self.finish_waits = set(unusable), False
+        self.add_error = self.finish_error = self.save_error = ""
 
     def _work(self, *what):
         self.log.append(what)
@@ -175,7 +176,7 @@ class FakeStack:
     def reference_solution(self):
         return next(filter(None, self.solutions.values()), None)
 
-    def choose(self, key, use):
+    def choose(self, key, use, cancel=None):
         self._work("choose", key, use)
         self.choices[key] = use
 
@@ -183,9 +184,9 @@ class FakeStack:
         out = {}
         for key in self.seen:
             use = self.choices.get(key)
-            used = key not in self.bad if use is None else use
+            used = key not in self.unusable and (key not in self.bad if use is None else use)
             out[key] = SimpleNamespace(used=used, reason="" if used else "Clouds." if use is None else "You left it out.",
-                                       quality=None)
+                                       quality=None, usable=key not in self.unusable)
         return out
 
     @property
@@ -194,6 +195,9 @@ class FakeStack:
 
     def finish(self, cancel):
         self._work("finish")
+        if self.finish_waits:
+            cancel.wait(5)
+            self.log.append(("finish ended", cancel.is_set()))
         if self.finish_error:
             raise ValueError(self.finish_error)
 
@@ -201,6 +205,8 @@ class FakeStack:
         return jpeg((90, 60)) if self.reference else None
 
     def save(self, folder, stem):
+        if self.save_error:
+            raise OSError(self.save_error)
         self.log.append(("save", stem))
         n = sum(x[0] == "save" for x in self.log)
         path = folder / f"{stem}-{n}.jpg"
@@ -208,8 +214,8 @@ class FakeStack:
         return [path]
 
 
-def solved(ok=True, reason=""):
-    return SimpleNamespace(ok=ok, reason=reason, ra_deg=1.0, dec_deg=2.0, rotation_deg=0.0, width_deg=20.0,
+def solved(ok=True, reason="", code="no_match"):
+    return SimpleNamespace(ok=ok, reason=reason, code="" if ok else code, ra_deg=1.0, dec_deg=2.0, rotation_deg=0.0, width_deg=20.0,
                            solution="where it looked" if ok else None)
 
 

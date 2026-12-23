@@ -46,6 +46,9 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: var(--sp
 
 .screen { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; aspect-ratio: 3 / 2; max-height: 50vh; width: 100%; background: #000; border: var(--border); border-radius: var(--radius); overflow: hidden; }
 .screen img { width: 100%; height: 100%; object-fit: contain; }
+.screen img { cursor: zoom-in; }
+.screen.large { display: block; overflow: auto; }
+.screen.large img { display: block; width: 200%; height: auto; cursor: zoom-out; }
 .empty { display: grid; justify-items: center; gap: var(--space-3); padding: var(--space-4); text-align: center; max-width: 60ch; }
 figcaption { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-height: var(--control-h); color: var(--text-muted); }
 figcaption > span { flex: 1 1 240px; overflow-wrap: anywhere; }

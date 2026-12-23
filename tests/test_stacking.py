@@ -1,8 +1,12 @@
 """The photo stack beside the sequence, on fakes: it never delays or fails the photos."""
+import io
 import threading
 import time
+from pathlib import Path
 
+import numpy as np
 import pytest
+from PIL import Image
 from fake_ports import FakeCamera, FakeStack, jpeg, make_session, solved, wait_until
 
 from astro_rig.session.storage import PhotoStore
@@ -14,7 +18,7 @@ def make(tmp_path):
     made = []
 
     def build(*stacks, **kw):
-        kw.setdefault("solve", lambda jpeg, shot, cancel: solved())
+        kw.setdefault("solve", lambda jpeg, shot, cancel, limit_s: solved())
         kw.setdefault("label", lambda point: jpeg((70, 50)))
         waiting = list(stacks)
 
@@ -66,7 +70,7 @@ def test_one_photo_is_no_stack_but_gets_names(make):
 
 def test_a_photo_is_solved_only_when_needed_and_only_once(make):
     solves = []
-    s = make(FakeStack(), solve=lambda picture, shot, cancel: solves.append(1) or solved())
+    s = make(FakeStack(), solve=lambda picture, shot, cancel, limit_s: solves.append(1) or solved())
     run(s, 4)
     assert len(solves) == 1                       # the engine's
     photos = s.sequence.listing()["photos"]
@@ -118,7 +122,7 @@ def test_a_failed_last_pass_still_saves_and_says_so(make):
 def test_photos_that_do_not_solve_are_stacked_and_say_why_they_have_no_names(make):
     solves = []
 
-    def solve(picture, shot, cancel):
+    def solve(picture, shot, cancel, limit_s):
         solves.append(1)
         return solved(False, "too few stars")
     s = make(FakeStack(), solve=solve)
@@ -134,7 +138,7 @@ def test_photos_that_do_not_solve_are_stacked_and_say_why_they_have_no_names(mak
 
 
 def test_a_solver_that_does_not_work_is_shown(make):
-    def solve(picture, shot, cancel):
+    def solve(picture, shot, cancel, limit_s):
         raise SessionError("The star catalogue is missing.")
     s = make(FakeStack(), solve=solve)
     run(s, 2)
@@ -144,7 +148,7 @@ def test_a_solver_that_does_not_work_is_shown(make):
 def test_the_finished_stack_is_solved_itself_or_uses_the_solution_of_its_first_photo(make):
     seen = []
 
-    def solve(picture, shot, cancel):
+    def solve(picture, shot, cancel, limit_s):
         seen.append(picture == jpeg((90, 60)))
         return solved(not seen[-1], "too few stars")
     s = make(FakeStack(), solve=solve)
@@ -156,7 +160,7 @@ def test_the_finished_stack_is_solved_itself_or_uses_the_solution_of_its_first_p
 def test_close_does_not_wait_for_somebody_looking_at_names(make):
     asked = threading.Event()
 
-    def solve(picture, shot, cancel):
+    def solve(picture, shot, cancel, limit_s):
         asked.set()
         cancel.wait(5)
         return solved(False)
@@ -165,7 +169,7 @@ def test_close_does_not_wait_for_somebody_looking_at_names(make):
     wait_until(lambda: s.sequence.state == "done")
 
     def look():
-        with pytest.raises(SessionError, match="closing"):
+        with pytest.raises(SessionError, match="stopped"):
             s.photos.get(s.sequence.items[0].labelled)
     looking = threading.Thread(target=look)
     looking.start()
@@ -183,12 +187,13 @@ def test_choose_during_and_after_the_sequence(make, tmp_path):
     wait_until(lambda: s.sequence.taken >= 1)
     s.stacking.choose(1, True)
     wait_until(lambda: view(s)["state"] == "done")
-    assert view(s)["used"] == 3 and stack.log.count(("finish",)) == 1
+    assert view(s)["used"] == 3
+    passes = stack.log.count(("finish",))
     s.stacking.choose(2, False)
     assert view(s)["state"] == "finishing"
     wait_until(lambda: view(s)["state"] == "done")
     assert view(s)["used"] == 2 and s.sequence.listing()["photos"][1]["reason"] == "You left it out."
-    assert stack.log.count(("finish",)) == 2 and view(s)["files"] == ["DSC001-stack-2.jpg"]
+    assert stack.log.count(("finish",)) == passes + 1 and view(s)["files"] == ["DSC001-stack-2.jpg"]
     assert len(list(tmp_path.rglob("*stack*"))) == 1             # the older version is replaced
     s.stacking.choose(1, None)
     wait_until(lambda: view(s)["state"] == "done" and view(s)["used"] == 1)
@@ -210,19 +215,100 @@ def test_close_in_the_middle_saves_what_there_is(make, tmp_path):
     assert time.monotonic() - began < 3 and list(tmp_path.rglob("*stack*"))
 
 
-def test_a_second_sequence_finishes_the_first_stack_before_its_own(make, tmp_path):
+def test_a_second_sequence_goes_first_and_the_older_stack_is_still_finished(make, tmp_path):
     first, second = FakeStack(), FakeStack()
     first.gate.clear()
     s = make(first, second)
-    s.start_photos(None, 2)
-    wait_until(lambda: s.sequence.state == "done")
     s.start_photos(None, 3)
-    wait_until(lambda: s.sequence.state == "done")
-    assert view(s)["done"] == 0 and "before this one" in view(s)["message"]
+    wait_until(lambda: s.sequence.state == "done" and first.working.is_set())
+    s.fc.shutter_open.clear()                     # the second sequence stays in its first photo for now
+    s.start_photos(None, 2)
     first.gate.set()
+    wait_until(lambda: len(first.seen) == 3)      # the older stack uses the gap
+    time.sleep(0.1)
+    assert ("finish",) not in first.log and "finished after it" in view(s)["message"]
+    s.fc.shutter_open.set()
+    wait_until(lambda: view(s)["state"] == "done" and first.log[-1][0] == "save")
+    wait_until(lambda: view(s)["message"] == "")
+    assert view(s)["used"] == 2 and len(list(tmp_path.rglob("*stack*"))) == 2
+
+
+def test_a_new_sequence_interrupts_a_last_pass_which_comes_again(make):
+    first, second = FakeStack(), FakeStack()
+    first.finish_waits = True
+    s = make(first, second)
+    s.start_photos(None, 2)
+    wait_until(lambda: ("finish",) in first.log)
+    first.finish_waits, began = False, time.monotonic()      # the one that runs still waits for its cancel
+    s.start_photos(None, 2)
+    wait_until(lambda: view(s)["done"] == 2)
+    assert time.monotonic() - began < 2
+    wait_until(lambda: first.log[-1][0] == "save")
+    assert first.log.count(("finish",)) == 2 and ("finish ended", True) in first.log
+    assert second.log.count(("finish",)) == 1
+
+
+def test_a_choice_interrupts_the_last_pass(make):
+    stack = FakeStack(bad={1})
+    stack.finish_waits = True
+    s = make(stack)
+    s.start_photos(None, 3)
+    wait_until(lambda: ("finish",) in stack.log)
+    stack.finish_waits = False
+    s.stacking.choose(1, True)
+    wait_until(lambda: view(s)["state"] == "done", 2)
+    assert view(s)["used"] == 3 and stack.log.count(("finish",)) == 2 and len(view(s)["files"]) == 1
+
+
+def test_an_engine_error_saves_what_was_combined_before(make, tmp_path):
+    stack = FakeStack()
+    s = make(stack)
+    s.start_photos(None, 200)
+    wait_until(lambda: len(stack.seen) >= 3)
+    stack.add_error = "broken"
+    wait_until(lambda: view(s)["state"] == "failed")
+    s.sequence.cancel()
+    v = view(s)
+    assert "broken" in v["message"] and "until then is saved" in v["message"]
+    assert [p.name for p in tmp_path.rglob("*stack*")] == v["files"] and v["photo"]
+
+
+def test_a_full_disk_keeps_the_stack_and_a_later_choice_saves_it(make):
+    stack = FakeStack()
+    stack.save_error = "no space left"
+    s = make(stack)
+    run(s, 3)
+    assert "could not be saved" in view(s)["message"] and view(s)["files"] == [] and view(s)["photo"]
+    stack.save_error = ""
+    s.stacking.choose(1, False)
     wait_until(lambda: view(s)["state"] == "done")
-    assert view(s)["used"] == 3 and first.log[-1][0] == "save"
-    assert len(list(tmp_path.rglob("*stack*"))) == 2
+    assert view(s)["files"] and view(s)["message"] == ""
+
+
+def test_a_photo_that_cannot_be_used_is_refused_with_the_reason(make):
+    stack = FakeStack(unusable={2})
+    s = make(stack)
+    run(s, 3)
+    assert [p["usable"] for p in s.sequence.listing()["photos"]] == [True, False, True]
+    with pytest.raises(SessionError, match="cannot be used: Clouds"):
+        s.stacking.choose(2, True)
+    assert view(s)["state"] == "done"
+
+
+@pytest.mark.parametrize("code,tries", [("timeout", 2), ("astap_failed", 2), ("error", 2), ("no_match", 1), ("cloud", 1)])
+def test_only_a_real_not_recognised_is_remembered(make, code, tries):
+    limits = []
+
+    def solve(picture, shot, cancel, limit_s):
+        limits.append(limit_s)
+        return solved(False, "No position.", code)
+    s = make(solve=solve)
+    s.start_photos(None, 1)
+    wait_until(lambda: s.sequence.state == "done")
+    for _ in range(2):
+        with pytest.raises(SessionError, match="No position"):
+            s.photos.get(s.sequence.items[0].labelled)
+    assert limits == [60.0] * tries
 
 
 def test_every_photo_of_a_long_sequence_can_still_be_looked_at(make):
@@ -264,3 +350,72 @@ def test_names_that_cannot_be_drawn_say_why_and_the_photo_stays(make):
     with pytest.raises(SessionError, match="names is missing"):
         s.photos.get(photo["labelled"])
     assert s.photos.get(photo["id"])
+
+
+# ---- the real engine
+
+class StarCamera(FakeCamera):
+    """The same made-up stars in every photo, a little further each time. Photo 2 is out of focus."""
+
+    def shoot(self):
+        shot = super().shoot()
+        w, h, rng = 1200, 800, np.random.default_rng(8)
+        xs, ys, light = rng.uniform(20, w - 20, 350), rng.uniform(20, h - 20, 350), 60 * 10 ** rng.uniform(0, 1, 350)
+        sigma = 4.5 if self.shots == 2 else 1.4
+        img = np.random.default_rng(self.shots).normal(40, 3, (h, w))
+        yy, xx = np.mgrid[-24:25, -24:25]
+        for x, y, f in zip(xs + 3 * self.shots, ys - 2 * self.shots, light):
+            x0, y0 = int(x), int(y)
+            rows, cols = slice(max(0, y0 - 24), y0 + 25), slice(max(0, x0 - 24), x0 + 25)
+            star = f * (1.4 / sigma) ** 2 * np.exp(-((xx - x + x0) ** 2 + (yy - y + y0) ** 2) / 2 / sigma ** 2)
+            part = img[rows, cols]
+            top, left = max(0, 24 - y0), max(0, 24 - x0)
+            part += star[top:top + part.shape[0], left:left + part.shape[1]]
+        out = io.BytesIO()
+        Image.fromarray(np.clip(img, 0, 255).astype(np.uint8)).convert("RGB").save(out, "JPEG", quality=95)
+        shot.jpeg = out.getvalue()
+        return shot
+
+
+def real(tmp_path):
+    from astro_rig.stacking import new_stack
+    return make_session(tmp_path, camera=StarCamera(), new_stack=new_stack, label=lambda point: point.shot.jpeg,
+                        solve=lambda photo, shot, cancel, limit_s: solved(False, "too few stars"))
+
+
+def test_the_real_engine_stacks_culls_takes_a_choice_and_saves(tmp_path):
+    s = real(tmp_path)
+    try:
+        s.start_photos(None, 5)                   # with four good ones the last pass has something to compare
+        wait_until(lambda: view(s)["state"] == "done", 60)
+        states = [p["state"] for p in s.sequence.listing()["photos"]]
+        assert states == ["used", "left_out", "used", "used", "used"], s.sequence.listing()
+        assert "focus" in s.sequence.items[1].reason and s.sequence.items[1].usable
+        assert Image.open(io.BytesIO(s.photos.get(view(s)["photo"]))).size == (1200, 800)
+        first = view(s)["files"]
+        assert sorted(Path(f).suffix for f in first) == [".fits", ".jpg"]
+        s.stacking.choose(3, False)
+        wait_until(lambda: view(s)["state"] == "done", 60)
+        assert view(s)["used"] == 3 and view(s)["message"] == ""
+        assert sorted(p.name for p in tmp_path.rglob("*stack*")) == sorted(view(s)["files"]) != sorted(first)
+    finally:
+        s.close()
+
+
+def test_an_error_inside_the_real_engine_keeps_what_it_had(tmp_path, monkeypatch):
+    from astro_rig.stacking._astro_id import PhotoStack
+    plain_add = PhotoStack.add
+
+    def add(self, key, path, cancel=None):
+        if key == 4:
+            raise MemoryError("not enough memory")
+        plain_add(self, key, path, cancel)
+    monkeypatch.setattr(PhotoStack, "add", add)
+    s = real(tmp_path)
+    try:
+        s.start_photos(None, 4)
+        wait_until(lambda: view(s)["state"] == "failed", 60)
+        assert "not enough memory" in view(s)["message"] and "is saved" in view(s)["message"]
+        assert len(view(s)["files"]) == 2 == len(list(tmp_path.rglob("*stack*"))) and s.sequence.state == "done"
+    finally:
+        s.close()

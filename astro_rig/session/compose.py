@@ -66,7 +66,7 @@ def _solving_later(place: Place):
                 except ImportError as exc:
                     raise SessionError(f"Star solving cannot be loaded: {exc}") from exc
             return made[0]
-    return (lambda jpeg, shot, cancel: sky().solve(jpeg, shot, cancel)), (lambda point: sky().label(point))
+    return (lambda *photo, **limit: sky().solve(*photo, **limit)), (lambda point: sky().label(point))
 
 
 def _new_stack(solve):

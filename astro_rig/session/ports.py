@@ -97,6 +97,7 @@ class Verdict(Protocol):
     used: bool
     reason: str                    # plain words; "" when there is nothing to say
     quality: Mapping[str, object] | None
+    usable: bool                   # False: no choice can bring it in (unreadable, another size, cannot be lined up)
 
 
 class StackPort(Protocol):
@@ -110,12 +111,13 @@ class StackPort(Protocol):
         was made with only when it must: that takes many seconds. `cancel` ends it early."""
     def solution(self, key: int) -> object | None:
         """Where that photo looked, if it is known already."""
-    def choose(self, key: int, use: bool | None) -> None:
-        """The person's choice for one photo; None = automatic."""
+    def choose(self, key: int, use: bool | None, cancel: Event) -> None:
+        """The person's choice for one photo; None = automatic. May read, solve and line it up again."""
     def verdicts(self) -> Mapping[int, Verdict]:
         """Of every photo so far. An older one may change when others arrive."""
     def finish(self, cancel: Event) -> None:
-        """The last pass, which removes satellites and planes. Again after a later choose()."""
+        """The last pass, which removes satellites and planes. Again after a later choose(), or after `cancel`
+        ended it."""
     def picture(self) -> bytes | None:
         """The stack now as a JPEG for the screen."""
     def save(self, folder: Path, stem: str) -> list[Path]:

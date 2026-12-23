@@ -17,6 +17,7 @@ MOUNT_LOW, MOUNT_HIGH = -5.0, 80.0     # the limits mount.Mount has by default
 CABLE_LIMIT_DEG = 270.0
 SUN_DOWN_ALT_DEG = -1.0                # as in pointing: the whole disc is gone
 SUN_MARGIN_DEG = 1.0                   # on top of the 20 degrees, once aligned
+LABEL_WIDTH = 640                      # about as wide as the page shows it: the names keep their size, so they can be read
 SUN_TEXT = "Not moved: the way there may come too close to the Sun."
 
 
@@ -49,8 +50,8 @@ class Sky:
 
     # -- alignment --------------------------------------------------------------------------------
 
-    def solve(self, jpeg: bytes, shot: Shot, cancel: threading.Event):
-        return self._solver.solve(jpeg, shot, cancel=cancel)
+    def solve(self, jpeg: bytes, shot: Shot, cancel: threading.Event, limit_s: float | None = None):
+        return self._solver.solve(jpeg, shot, cancel=cancel, limit_s=limit_s)
 
     def plan(self, now: Position) -> list[tuple[float, float]]:
         sun = self._pointing.sun_position(self._site(), self._place.clock())
@@ -77,7 +78,7 @@ class Sky:
         found = self._annotate.annotate(p.solved.solution, p.when,
                                         site and self._annotate.Site(site.lat_deg, site.lon_deg, site.height_m),
                                         jpeg=p.shot.jpeg, clock_confirmed=self._place.time_ok)
-        return self._annotate.draw(p.shot.jpeg, found, width=1600)
+        return self._annotate.draw(p.shot.jpeg, found, width=LABEL_WIDTH, legend=[])
 
     def sun_check(self, now: Position, to_az: float, to_alt: float, fitted: FittedModel | None) -> str:
         """ "" or why the slew is not allowed."""

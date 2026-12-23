@@ -30,7 +30,7 @@ Alignment also needs the free solver [ASTAP](https://www.hnsky.org/astap.htm) wi
 - **Photos:** exposure and count, saved on this computer. The mount does not follow the sky yet, so the page shows the longest exposure without star trails. While photos come in, they are lined up and combined into one picture; blurred or clouded ones are left out, with the reason, and you can overrule that. Every photo can be opened on its own, with or without the names of what is in it. The combined picture is saved beside the photos (`.jpg` and `.fits`).
 - **Always there:** STOP, live view, camera settings, saved setups, and the arrows, diagonals included: hold a button, or one or two arrow keys (frozen while Align or Object moves the mount).
 
-Planned: following the sky, a map of clear and blocked sky, live stacking, use from a phone, more mounts and cameras.
+Planned: following the sky, a map of clear and blocked sky, use from a phone, more mounts and cameras.
 
 ## Learn more
 [How it works](docs/DETAILS.md) · [Plans](docs/plans/) · [TODO](docs/TODO.md) · [Issues](docs/ISSUES.md)
