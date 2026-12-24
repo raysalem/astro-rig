@@ -50,7 +50,8 @@ class FakeMount:
         return SimpleNamespace(az_deg=self.az, alt_deg=self.alt, cable_travel_deg=0.0,
                                needs_reconnect=self.needs_reconnect, moving=self.moving, link="fake",
                                activity="jog" if self.moving else "idle",
-                               firmware={"AZM": "5.20"}, stop_unconfirmed=self.stop_unconfirmed, note=self.note)
+                               firmware={"AZM": "5.20"}, stop_unconfirmed=self.stop_unconfirmed, note=self.note,
+                               off_deg=None, off_kind="")
 
     def jog(self, az, alt, speed):
         self.threads.add(threading.get_ident())

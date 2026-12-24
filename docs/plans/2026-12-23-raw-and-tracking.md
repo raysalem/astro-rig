@@ -1,6 +1,6 @@
 # Plan: RAW files and following the sky
 
-Status: started 2026-12-23. RAW is in progress on branch `raw-files` (astro-id: `raw-stack`); tracking is designed, not built.
+Status: started 2026-12-23. RAW is in progress on branch `raw-files` (astro-id: `raw-stack`); following is built, tests and review open.
 
 ## Measured on the real camera (A7R IV, 2026-12-23)
 - 0xD253 file type: 1 RAW, 2 RAW+JPEG, 3 JPEG. 0xD252 JPEG quality: 1, 2, 3 = 15.3, 6.6, 3.7 MB for the same photo. Both can be set.
@@ -10,7 +10,12 @@ Status: started 2026-12-23. RAW is in progress on branch `raw-files` (astro-id: 
 
 ## Mount, 2026-12-23
 The hand control echoed at 9600 baud, but the azimuth motor board did not answer GET_VER. Moments later the hand control did not
-echo either, and nothing answered at 115200. Read only, nothing was moved.
+echo either, and nothing answered at 115200. Read only, nothing was moved. Cause (owner): the mount had no power. USB alone starts
+the hand control, so a lit hand control that even answers version requests says nothing about the mount.
+
+With power, `Mount.track` ran on the real mount for the first time (owner present): each axis both ways at 60 arcsec/s and both
+together at 15 arcsec/s, about 9 s each. Direction and unit are right, the path was held to about 10 arcsec, and nothing moved
+after a stop.
 
 ## Tracking design
 - `protocol.guide(axis, value)`: commands 0x06 / 0x07 by sign, 3 bytes, unit 1/1024 arcsec/s (INDI celestronaux.h).

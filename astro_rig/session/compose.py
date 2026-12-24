@@ -11,7 +11,6 @@ from .session import Parts, Session
 from .sky import Sky
 from .worker import SessionError
 
-NOT_CHECKED = "Not checked on the real mount yet."
 NO_CATALOGUE = ("The star catalogue is not on this computer, so the simulated stars are random "
                 "and cannot be solved.")
 SIM_SITE = Site(40.0, 0.0)                                   # nobody's home
@@ -46,27 +45,35 @@ def _real_parts(data_dir: Path) -> Parts:
         except ImportError as exc:
             raise SessionError(f"The camera part cannot be loaded: {exc}") from exc
         return SonyCamera()
-    # Solving and names are for photos only. No sun_check, plan or objects: alignment and every GoTo stay off.
     place = Place(data_dir / "site.json")
-    solve, label = _solving_later(place)
-    return Parts(open_mount, open_camera, solve=solve, label=label, new_stack=_new_stack, place=place,
-                 check_dust=_check_dust, mark_dust=_mark_dust, setups=_setups(data_dir), sun_alt=_sun_alt, align_blocked=NOT_CHECKED)
+    sky = _SkyLater(place)
+    return Parts(open_mount, open_camera, solve=sky.solve, label=sky.label, plan=sky.plan, sun_check=sky.sun_check,
+                 fit_model=sky.fit_model, objects=sky, follow=sky.follow, new_stack=_new_stack, place=place,
+                 check_dust=_check_dust, mark_dust=_mark_dust, setups=_setups(data_dir), sun_alt=_sun_alt, calibrate=True)
 
 
-def _solving_later(place: Place):
-    """solve and label, loaded with the first photo: loading takes long, and arrows must work without it."""
-    made: list[Sky] = []
-    once = threading.Lock()
+class _SkyLater:
+    """Sky, loaded when something first asks for it: loading takes long, and arrows must work without it."""
 
-    def sky() -> Sky:
-        with once:
-            if not made:
+    def __init__(self, place: Place):
+        self._place, self._sky, self._once = place, None, threading.Lock()
+
+    def _loaded(self) -> Sky:
+        with self._once:
+            if self._sky is None:
                 try:
-                    made.append(Sky(place))
+                    self._sky = Sky(self._place)
                 except ImportError as exc:
                     raise SessionError(f"Star solving cannot be loaded: {exc}") from exc
-            return made[0]
-    return (lambda *photo, **limit: sky().solve(*photo, **limit)), (lambda point: sky().label(point))
+            return self._sky
+
+
+def _pass_on(name: str):
+    return lambda self, *args, **kw: getattr(self._loaded(), name)(*args, **kw)
+
+
+for _name in ("solve", "label", "plan", "sun_check", "fit_model", "follow", "listing", "aim", "off_centre"):
+    setattr(_SkyLater, _name, _pass_on(_name))
 
 
 def _new_stack(solve):
@@ -135,7 +142,7 @@ def simulated_parts(data_dir: Path, **mount_options) -> Parts:
             solving = {**Sky(place).parts(), "new_stack": _new_stack}
     except ImportError as exc:
         blocked = f"Star solving cannot be loaded: {exc}"
-    return Parts(open_mount, open_camera, **solving, sun_alt=_sun_alt, place=place, align_blocked=blocked,
+    return Parts(open_mount, open_camera, **solving, sun_alt=_sun_alt, place=place, align_blocked=blocked, calibrate=True,
                  check_dust=_check_dust, mark_dust=_mark_dust, setups=_setups(data_dir), simulated=True)
 
 

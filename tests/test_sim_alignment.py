@@ -36,7 +36,7 @@ def worst_error(model) -> float:
 
 @contextmanager
 def aligned(parts, tmp_path, timeout):
-    s = build_session(parts, tmp_path)
+    s = build_session(dataclasses.replace(parts, calibrate=False), tmp_path)      # test_calibration.py has that
     try:
         s.connect("mount").result(10)
         s.connect("camera").result(20)
@@ -51,6 +51,7 @@ def aligned(parts, tmp_path, timeout):
 
 
 def go(s, name, timeout):
+    s.stop().result(5)                                     # it may still follow the object before
     wait_until(lambda: not s.reasons()["object"], 5)
     s.start_centring(name)
     wait_until(lambda: not s.centring.running, timeout)
@@ -146,18 +147,16 @@ def test_without_the_catalogue_alignment_is_off_and_says_why(tmp_path, monkeypat
     assert camera.live_frame()
 
 
-def test_real_devices_keep_alignment_off(tmp_path):
+def test_real_devices_have_everything_behind_the_calibration(tmp_path):
     parts = installed_parts(False, tmp_path)                 # opens nothing
-    assert parts.align_blocked == "Not checked on the real mount yet." and not parts.simulated
-    assert parts.sun_check is None                           # so every GoTo is refused
-    assert parts.solve and parts.label and parts.new_stack   # photos are solved, named and stacked all the same
+    assert parts.calibrate and not parts.simulated and not parts.align_blocked
+    assert parts.sun_check and parts.plan and parts.fit_model and parts.objects and parts.follow
+    assert parts.solve and parts.label and parts.new_stack
     s = build_session(parts, tmp_path)
     try:
-        assert s.reasons()["align"] == s.reasons()["object"] == compose.NOT_CHECKED
-        with pytest.raises(SessionError, match="Not checked"):
-            s.start_centring("Jupiter")
-        with pytest.raises(SessionError, match="Not checked"):
-            s.list_objects("")
+        for start in (s.start_alignment, s.start_calibration, s.start_following, lambda: s.start_centring("Jupiter")):
+            with pytest.raises(SessionError):
+                start()
     finally:
         s.close()
 

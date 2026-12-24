@@ -266,6 +266,7 @@ function render() {
   renderDevice("camera", camera, up);
   toggle("mount-level", mount.state === "ready" && !mount.level_ok);
   $("level-ok").disabled = !up;
+  renderCalibration(status.calibration, mount, why("calibrate"), up);
   $("mount-connect").classList.toggle("primary", camera.state === "ready" && mount.state !== "ready");
 
   const known = mount.state !== "off" && mount.az_deg != null;
@@ -284,6 +285,43 @@ function render() {
   renderObject(status.centring, why("object"), up);
   renderPhotos(status.sequence, camera, why("shoot"), up);
   renderView();
+}
+
+const small = deg => deg < 0.05 ? `${(deg * 3600).toFixed(0)}\u2033` : `${deg.toFixed(2)}°`;
+const within = (error, limit) => `${small(error)} (limit ${small(limit)})`;
+
+function renderCalibration(c, mount, no, up) {
+  const active = c.state === "running", done = c.state === "done";
+  toggle("calibration", mount.calibrate && mount.state === "ready" && mount.level_ok);
+  show("calibration-text", active ? `Calibrating: ${c.step}. Stay near the mount's switch.`
+    : c.state === "failed" ? `Not calibrated. ${c.message}`
+    : done && mount.camera_on ? "Calibrated: every error is inside its limit."
+    : done ? "Calibrated: every error is inside its limit. Now attach the camera without turning the mount, connect it and check its cables."
+    : `${c.message && c.message !== "Stopped." ? `${c.message} ` : ""}Take the camera off the mount and keep the space around it free. `
+      + "It moves by itself for about a minute, at most 5° each way, and measures its errors.");
+  const list = $("calibration-checks"), key = JSON.stringify(c.checks);
+  if (list.dataset.shown !== key) {
+    list.dataset.shown = key;
+    list.replaceChildren(...c.checks.map(k => {
+      const row = document.createElement("li");
+      row.textContent = `${k.name}: ${within(k.error_deg, k.limit_deg)}${k.ok ? "" : ", outside the limit"}`;
+      if (!k.ok) row.className = "problem";
+      return row;
+    }));
+  }
+  toggle("calibrate", !active);
+  enable("calibrate", no);
+  show("calibrate", done ? "Camera is off: calibrate again" : "The camera is off: calibrate");
+  $("calibrate").classList.toggle("primary", !no && !done);
+  toggle("calibrate-stop", active);
+  toggle("camera-on", done && !mount.camera_on);
+  $("camera-on").disabled = !up;
+  $("camera-on").classList.toggle("primary", done);
+  const measured = mount.state === "ready" && mount.off_deg != null && !active;
+  const out = measured && !(mount.off_deg <= mount.off_limit_deg);
+  show("mount-error-now", !measured ? "" : `${mount.off_kind === "track" ? "Following" : "Last GoTo"} error: `
+    + `${within(mount.off_deg, mount.off_limit_deg)}${out ? ", outside the limit" : ""}`);
+  $("mount-error-now").className = out ? "problem" : "small";
 }
 
 function renderDevice(name, device, up) {
@@ -433,7 +471,14 @@ function renderObject(c, why, up) {
   shots($("tries"), c.points.map(p => ({ id: p.photo,
     text: p.off_deg == null ? `${p.n} ${STATES[p.state]}` : `${p.n}: ${p.off_deg.toFixed(2)}° off` })));
   const lens = status.camera.lens;
-  const trails = "The mount does not follow the sky yet, so the object drifts away and long exposures show stars as trails. "
+  const f = status.following, follows = f.state === "running";
+  $("follow").textContent = follows ? "Stop following" : "Follow the sky";
+  enable("follow", follows ? (up ? "" : NO_LINK) : why("follow"));
+  show("follow-text", follows ? `Following ${f.name || "the sky"}. Arrows are off until you stop it.`
+    : f.state === "failed" ? `Following stopped: ${f.message}` : "");
+  const trails = follows ? "The mount follows the sky. The picture still turns slowly around its middle"
+      + (f.sharp_s ? `, so the corners stay sharp up to about ${sharp(f.sharp_s)} s.` : ".")
+    : "The mount does not follow the sky now, so the object drifts away and long exposures show stars as trails. "
     + (lens?.sharp_s ? `At ${lens.focal_mm} mm and f/${lens.fnumber} (last photo) stars stay points up to about ${sharp(lens.sharp_s)} s.`
       : "After the first photo the longest exposure without trails is shown here.");
   show("trails", trails);
@@ -679,6 +724,10 @@ const connectDevice = device => post("/api/connect", { device }).catch(e => { lo
 $("mount-connect").onclick = () => connectDevice("mount");
 $("level-ok").onclick = () => post("/api/mount/confirm-level").catch(e => { refusal = e.message; render(); });
 $("camera-connect").onclick = () => connectDevice("camera");
+const tell = path => post(path).catch(e => { refusal = e.message; render(); });
+$("calibrate").onclick = () => tell("/api/mount/calibrate");
+$("calibrate-stop").onclick = stop;
+$("camera-on").onclick = () => tell("/api/mount/confirm-camera");
 $("connect-all").onclick = () => { if (online()) for (const d of ["mount", "camera"]) if (status[d].state !== "ready") connectDevice(d); };
 $("back-live").onclick = () => look(null);
 $("view").onclick = event => {                    // twice as large, with the place that was clicked in the middle
@@ -754,6 +803,12 @@ $("object-go").onclick = async () => {
   render();
 };
 $("object-stop").onclick = stop;
+$("follow").onclick = async () => {
+  objectError = "";
+  try { await post(`/api/follow/${status.following.state === "running" ? "stop" : "start"}`); }
+  catch (e) { objectError = e.message; }
+  render();
+};
 $("object-photos").onclick = () => {
   if (!online()) return;
   openTab("photos");

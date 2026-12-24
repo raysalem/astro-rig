@@ -137,6 +137,16 @@ def create_app(session: Session, version: str, port: int = PORT) -> FastAPI:
         session.confirm_level()
         return {}
 
+    @app.post("/api/mount/calibrate", status_code=202)
+    async def calibrate():
+        session.start_calibration()
+        return {}
+
+    @app.post("/api/mount/confirm-camera")
+    async def confirm_camera():
+        session.confirm_camera()
+        return {}
+
     @app.post("/api/camera/settings")
     async def settings(body: Settings):
         return {"settings": await asyncio.wrap_future(session.change_settings(body.changes))}
@@ -174,6 +184,14 @@ def create_app(session: Session, version: str, port: int = PORT) -> FastAPI:
         await asyncio.to_thread(session.start_centring, body.name)
         return {}
 
+    @app.post("/api/follow/{action}", status_code=202)
+    async def follow(action: Literal["start", "stop"]):
+        if action == "start":
+            session.start_following()
+        else:
+            session.stop("Following was stopped.", photos=False)
+        return {}
+
     @app.post("/api/photos/start", status_code=202)
     async def start_photos(body: Photos):
         session.start_photos(body.shutter, body.count)
@@ -197,7 +215,7 @@ def create_app(session: Session, version: str, port: int = PORT) -> FastAPI:
         await sock.accept(subprotocol=SUBPROTOCOL)
         old, page = page, sock
         if old is not None:
-            session.stop("The page was opened a second time.", photos=False)
+            session.page_gone("The page was opened a second time.")
             session.set_live(False)
         sending = asyncio.Lock()
 
@@ -237,7 +255,7 @@ def create_app(session: Session, version: str, port: int = PORT) -> FastAPI:
                 pusher.cancel()
             if page is sock:
                 page = None
-                session.stop(photos=False)
+                session.page_gone()
                 session.set_live(False)
 
     return app

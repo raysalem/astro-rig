@@ -96,6 +96,9 @@ class SimPort:
         if p.cmd in (Cmd.MOVE_POS, Cmd.MOVE_NEG):
             axis.target = None
             axis.wanted = RATE_DEG_S[p.data[0]] * (1 if p.cmd == Cmd.MOVE_POS else -1)
+        elif p.cmd in (Cmd.SET_POS_GUIDERATE, Cmd.SET_NEG_GUIDERATE):
+            axis.target = None
+            axis.wanted = p.value / aux.GUIDE_PER_DEG_S * (1 if p.cmd == Cmd.SET_POS_GUIDERATE else -1)
         elif p.cmd in (Cmd.GOTO_FAST, Cmd.GOTO_SLOW):
             way = (aux.steps_to_deg(p.value) - axis.deg + 180.0) % 360.0 - 180.0
             axis.target, axis.wanted = axis.deg + way, 0.0

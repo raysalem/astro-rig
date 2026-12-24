@@ -1,10 +1,10 @@
-"""Mount: position, hold-to-move, GoTo and stop, safe to use from several threads.
+"""Mount: position, hold-to-move, GoTo, following a path and stop, safe to use from several threads.
 
 One command is on the wire at a time. Whoever holds the line (`_line`, `_stop`) is `_owner`; a stop
 waits for the command in flight only, and everybody else waits for the stop. `_gen` counts stops: a
 motion command carries the count from when it was asked for and is not sent if a stop came since.
 `_asked_stops` counts only the caller's stops, for the time a jog spends in its own internal stop.
-`_claimed` says who may start a motion: a GoTo holds it from the call to the end of its stop, a jog
+`_claimed` says who may start a motion: a GoTo or track() holds it from the call to the end of its stop, a jog
 while it starts, so of two that start together exactly one wins and the other changes nothing.
 While `_motion` is set, a missing reply to any command stops the mount before the line is released.
 """
@@ -49,6 +49,13 @@ AZ_SLACK_DEG = 2.0
 WRONG_WAY_DEG = 3.0                # a GoTo that leaves the way from start to target by more is stopped
 GOTO_STALE_S = 3.0                 # like LIMIT_STALE_S; a GoTo asks more between two positions
 
+TRACK_POLL_S = 1.0
+TRACK_PULL_S = 4.0                 # an error is taken out over this long: smooth enough for a photo
+TRACK_MAX_DEG_S = 0.1              # 24 times the sky; only straight overhead is faster
+TRACK_LOST_DEG = 0.3               # farther off than this and the mount does not do what it is told
+TRACK_STEP_DEG_S = 0.2 / 3600      # a smaller change of speed is not sent
+TRACK_STALE_S = 10.0               # like GOTO_STALE_S, at a speed that does no harm
+
 # Position changes while nothing was asked to move: more than this is a power cycle, not the arrow keys.
 JUMP_DEG = 1.0
 TOP_DEG_S = 5.0
@@ -56,8 +63,11 @@ IDLE_S, AFTER_STOP_S = 2.0, 6.0    # longest time at TOP_DEG_S that counts as an
 
 GOTO_RUNNING = "A GoTo is running. Press STOP first."
 JOG_RUNNING = "An arrow move is running. Release the arrow first."
+TRACK_RUNNING = "The mount is following the sky. Press STOP first."
 JUMPED = ("the position jumped, was the mount switched off? The cable count restarts at zero when you "
           "connect again: first check that the cables are not wound around the mount")
+NO_POWER = ("the hand control answers, but the mount's motors do not. USB alone powers the hand control, so its screen "
+            "says nothing about the mount: check the mount's own switch and light, and the hand control's plug in the base")
 SWITCH_OFF = "the stop was not confirmed: switch the mount off"
 
 
@@ -73,10 +83,12 @@ class MountStatus:
     moving: bool                   # a move started here is running
     link: str
     firmware: Mapping[str, str]
-    activity: str = "idle"         # "idle", "jog", "goto" or "stopping"
+    activity: str = "idle"         # "idle", "jog", "goto", "track" or "stopping"
     stop_unconfirmed: bool = False # True: tell the user to switch the mount off
     note: str = ""                 # why the last move was stopped
     needs_reconnect: bool = False  # True: the position jumped, only a new Mount may move again
+    off_deg: float | None = None   # by the motors' counters: from the path now, or from the target of the last GoTo
+    off_kind: str = ""             # "track" or "goto"
 
 
 @dataclass
@@ -84,12 +96,14 @@ class _Motion:
     gen: int
     alt_low: float                 # measured altitude must stay inside these
     alt_high: float
-    jog: tuple[int, int, str] | None = None            # az, alt, speed; None = GoTo
+    jog: tuple[int, int, str] | None = None            # az, alt, speed; None = GoTo or track
     press: str = ""                # which button press may keep the jog alive
     ended: str | None = None       # why it was stopped: the first reason counts; "" = somebody asked
     started: float = field(default_factory=time.monotonic)
     alive: float = field(default_factory=time.monotonic)
     checked: float = field(default_factory=time.monotonic)
+    kind: str = "goto"             # what to call it when there is no jog
+    stale_s: float = GOTO_STALE_S
 
 
 def _signed(deg: float) -> float:
@@ -124,11 +138,12 @@ class Mount:
         self._deadlines: dict[object, tuple[float, int]] = {}  # running stops: when to report, _stops_done then
         self._gen = 0
         self._asked_stops = 0
-        self._claimed = ""                     # "goto", "jog" or ""
+        self._claimed = ""                     # "goto", "track", "jog" or ""
         self._motion: _Motion | None = None
         self._unconfirmed = False
         self._closed = False
         self._note = ""                        # why the last move ended, "" if as asked
+        self._off: tuple[float | None, str] = None, ""
         self._why = ""                         # why the last stop came
         self._jumped = ""                      # not "": the position is no longer trusted
         self._link: Link | None = None         # line owner only, like the next four
@@ -170,7 +185,7 @@ class Mount:
             return MountStatus(aux.steps_to_deg(self._steps[Dev.AZM]), self._alt(), self._travel,
                                self._motion is not None or self._stopping, self._endpoint.label,
                                dict(self.firmware), self._activity(), self._unconfirmed,
-                               self._jumped or self._note, bool(self._jumped))
+                               self._jumped or self._note, bool(self._jumped), *self._off)
 
     def _activity(self) -> str:
         if self._stop_pending():
@@ -249,9 +264,63 @@ class Mount:
             for n in range(1, legs + 1):
                 self._slew(motion, az0, start + (end - start) * n / legs, alt_deg, True, until, cancel)
             self._slew(motion, az0, end, alt_deg, False, until, cancel)
+            d_az, d_alt = _signed(az_deg - aux.steps_to_deg(self._steps[Dev.AZM])), alt_deg - self._alt()
+            self._off = math.hypot(d_az * math.cos(math.radians(alt_deg)), d_alt), "goto"
             with self._cv:
                 self._check_gen(gen)
                 self._motion = None
+
+    def track(self, path: Callable[[float], tuple[float, float]], cancel: Event) -> None:
+        """Follow `path` until stop() or cancel (MountStopped) or a fault (MountError). `path(s)` gives the azimuth
+        and altitude wanted `s` seconds from now (may be negative). It has to start where the mount is.
+        The motors keep turning by themselves between two commands, at the speed of the sky."""
+        with self._claim("track") as (asked, _, _):
+            self._run_track(self._begin(asked), path, cancel)
+
+    def _run_track(self, gen: int, path: Callable[[float], tuple[float, float]], cancel: Event) -> None:
+        self._read_position(gen)
+        if cancel.is_set():
+            raise MountStopped("cancelled")
+        self._track_rates(path)                # says at once what is not possible
+        alt = self._alt()
+        motion = _Motion(gen, min(self.alt_floor, alt) - 0.1, max(self.alt_ceiling, alt) + 0.1, kind="track",
+                         stale_s=TRACK_STALE_S)
+        self._set_motion(motion)
+        with self._stop_on_error(motion):
+            sent: dict[int, float] = {}
+            while True:
+                for axis, rate in self._track_rates(path).items():
+                    if axis not in sent or abs(rate - sent[axis]) > TRACK_STEP_DEG_S:
+                        self._ask(aux.guide(axis, rate), gen=gen)
+                        sent[axis] = rate
+                if cancel.wait(TRACK_POLL_S):
+                    raise MountStopped("cancelled")
+                travel = self._travel
+                self._read_position(gen)
+                motion.checked = time.monotonic()
+                why = self._outside(motion, self._alt(), self._travel)
+                if why is None and abs(self._travel) > self.az_travel and self._travel * (self._travel - travel) > 0:
+                    why = f"cable limit, {self.az_travel:g} degrees from the start"
+                if why:
+                    raise MountError(f"stopped at the {why}")
+
+    def _track_rates(self, path: Callable[[float], tuple[float, float]]) -> dict[int, float]:
+        """Speed per axis: that of the path, and a pull towards it."""
+        now = time.monotonic()
+        (az, alt), (az_next, alt_next) = path(0.0), path(TRACK_POLL_S)
+        rates, off = {}, []
+        for axis, here, there in ((Dev.AZM, az, az_next), (Dev.ALT, alt, alt_next)):
+            speed = _signed(there - here) / TRACK_POLL_S
+            if not abs(speed) <= 0.9 * TRACK_MAX_DEG_S:            # also when it is no number
+                raise MountError("this is too close to straight overhead to follow")
+            wanted = here + speed * (self._read_at[axis] - now)    # when the motor said where it is
+            error = _signed(wanted - aux.steps_to_deg(self._steps[axis]))
+            off.append(error * (math.cos(math.radians(alt)) if axis == Dev.AZM else 1.0))
+            rates[axis] = max(-TRACK_MAX_DEG_S, min(TRACK_MAX_DEG_S, speed + error / TRACK_PULL_S))
+        self._off = math.hypot(*off), "track"
+        if math.hypot(*off) > TRACK_LOST_DEG:
+            raise MountError(f"the mount is {math.hypot(*off):.1f} degrees from where it should be")
+        return rates
 
     def stop(self) -> bool:
         with self._cv:
@@ -361,9 +430,10 @@ class Mount:
         with self._cv:
             if self._unconfirmed:              # at once, not after a stop that may hang
                 raise MountError(SWITCH_OFF)
-            if self._claimed == "goto" or (self._motion and not self._motion.jog):
-                raise MountError(GOTO_RUNNING)
-            if self._claimed or (self._motion and kind == "goto"):
+            if self._claimed in ("goto", "track") or (self._motion and not self._motion.jog):
+                what = self._claimed if self._claimed in ("goto", "track") else self._motion.kind
+                raise MountError(TRACK_RUNNING if what == "track" else GOTO_RUNNING)
+            if self._claimed or (self._motion and kind != "jog"):
                 raise MountError(JOG_RUNNING)
             if self._stop_pending():           # its end would take this claim away again
                 raise MountStopped("a stop is in progress")
@@ -395,13 +465,15 @@ class Mount:
         with self._cv:
             self._check_gen(motion.gen)
             if self._motion:
-                raise MountError(JOG_RUNNING if self._motion.jog else GOTO_RUNNING)
+                raise MountError(JOG_RUNNING if self._motion.jog else
+                                 TRACK_RUNNING if self._motion.kind == "track" else GOTO_RUNNING)
             if self._jumped:                   # seen while reading the start position
                 raise MountError(self._jumped)
             if not all(thread.is_alive() for thread in self._watchers):
                 raise MountError("the safety watch is not running: connect again")
             self._motion = motion
             self._note = ""
+            self._off = None, ""
 
     # ---- stopping ----
 
@@ -465,7 +537,7 @@ class Mount:
                 self._waiting = {t: c for t, c in self._waiting.items() if c and not closing}
                 self._explained_s = AFTER_STOP_S
                 self._closed = self._closed or closing
-                if self._claimed == "goto":    # over now, even if its thread has yet to notice
+                if self._claimed != "jog":     # over now, even if its thread has yet to notice
                     self._claimed = ""
                 self._cv.notify_all()
             self._deadlines.pop(warn, None)
@@ -539,7 +611,7 @@ class Mount:
     def _watch_time(self, m: _Motion) -> str | None:
         now = time.monotonic()
         if m.jog is None:
-            return "the position could not be checked" if now - m.checked > GOTO_STALE_S else None
+            return "the position could not be checked" if now - m.checked > m.stale_s else None
         if now - m.alive > KEEP_ALIVE_S:
             return "nobody holds the button any more"
         if now - m.started > JOG_MAX_S:
@@ -638,7 +710,12 @@ class Mount:
 
     def _read_firmware(self) -> None:
         for axis in aux.AXES:
-            self.firmware[axis.name] = self._ask(aux.get_version(axis), aux.parse_version)
+            try:
+                self.firmware[axis.name] = self._ask(aux.get_version(axis), aux.parse_version)
+            except MountError as e:
+                with self._line():
+                    alive = isinstance(self._link, HandControlLink) and self._link.resync()
+                raise MountError(NO_POWER) from e if alive else e
         with self._line():
             if isinstance(self._link, HandControlLink) and (v := self._link.command(b"V", 2)):
                 self.firmware["HC"] = f"{v[0]}.{v[1]:02d}"

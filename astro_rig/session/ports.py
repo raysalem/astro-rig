@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from threading import Event
-from typing import Mapping, Protocol, Sequence
+from typing import Callable, Mapping, Protocol, Sequence
 
 
 class MountStatus(Protocol):
@@ -18,11 +18,13 @@ class MountStatus(Protocol):
     moving: bool
     link: str                      # e.g. "COM5, hand control"
     firmware: Mapping[str, str]
-    activity: str                  # "idle", "jog", "goto" or "stopping"
+    activity: str                  # "idle", "jog", "goto", "track" or "stopping"
     stop_unconfirmed: bool         # True: tell the person to switch the mount off
     note: str                      # why the last move ended, in plain words; "" if as asked
     needs_reconnect: bool          # True: the position jumped (power cycle); motion is refused until a new
                                    # connection is made, whatever happens to `note`
+    off_deg: float | None          # by the motors' counters: from the path now, or from the last GoTo's target
+    off_kind: str                  # "track", "goto" or ""
 
 
 class MountPort(Protocol):
@@ -45,6 +47,10 @@ class MountPort(Protocol):
         ceiling and while an arrow move runs, stops on cancel or timeout, raises MountError.
         Azimuth goes the short way (exactly 180: the negative way), unless cable_travel_deg would
         then pass 270 either side: then it goes the other way round."""
+    def track(self, path: Callable[[float], tuple[float, float]], cancel: Event) -> None:
+        """Follow `path(seconds from now)` -> mount az, alt, which starts where the mount is. Never returns by
+        itself: MountStopped after stop() or cancel, MountError after a limit or fault. Refuses other motion
+        meanwhile."""
     def stop(self) -> bool:
         """Any thread, any time, goes before everything else. True only if every stop was acknowledged
         and both axes stand still. False: motion is refused until a later stop() returns True."""

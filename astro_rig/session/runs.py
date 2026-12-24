@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -17,7 +18,10 @@ log = logging.getLogger("astro_rig.session")
 
 MIN_SOLVED = 3
 CENTRED_DEG, CENTRE_TRIES = 0.1, 3
+ALIGN_LIMIT_DEG = 0.3     # rms of the alignment photos; 0.1 on the first real night
 LOST_DEG = 5.0            # farther off than this is no pointing error: the mount was turned
+FOLLOW_AGAIN_S = 60.0      # a lost reply after this long of following is no reason to lose the night: start again
+LOST_REPLY = ("did not answer", "connection to the mount", "unexpected reply")
 ALIGN_SIZE = "S"          # 4752x3168 solves as well as 61 MP and downloads in 0.2 s
 
 
@@ -28,8 +32,14 @@ class Position(NamedTuple):
     travel_deg: float
 
 
+Path = Callable[[float], tuple[float, float]]    # seconds from now -> mount angles
+
+
 class Rig(Protocol):
-    def goto(self, az_deg: float, alt_deg: float, cancel: threading.Event) -> Future: ...
+    # bare: no camera is on the mount, so the Sun does not matter
+    def goto(self, az_deg: float, alt_deg: float, cancel: threading.Event, bare: bool = False) -> Future: ...
+    def track(self, path: Path, cancel: threading.Event, bare: bool = False) -> Future: ...    # ends only by a stop or fault
+    def off_path(self) -> float | None: ...                # degrees, while track() runs
     def position(self) -> Future: ...                      # Position
     def shoot(self) -> Future: ...                         # Shot
     def read_settings(self) -> Future: ...
@@ -59,6 +69,15 @@ CheckDust = Callable[[Sequence[bytes | Sequence[bytes]], threading.Event], DustF
 MarkDust = Callable[[bytes, DustFound], bytes]                  # one of them with the spots circled
 Label = Callable[[SolvedPoint], bytes]                          # the photo with names drawn in
 Plan = Callable[[Position], Sequence[tuple[float, float]]]      # mount angles now -> where to take the photos
+
+
+class Follow(Protocol):
+    """How to hold what is in the middle now, from session.sky.Sky.follow."""
+    path: Path
+    sharp_s: float            # the picture turns while the mount follows: longer exposures smear its corners
+
+
+StartFollow = Callable[[Position, Fitted], Follow]
 
 
 class Objects(Protocol):
@@ -396,6 +415,9 @@ class Alignment(_SkyRun):
         model = self._fit(good)
         if self.cancel_event.is_set():
             raise Cancelled("Stopped.")
+        if not model.error_deg <= ALIGN_LIMIT_DEG:
+            return "failed", (f"The photos agree only to {model.error_deg:.2f}\u00b0, and the limit is {ALIGN_LIMIT_DEG:g}\u00b0. "
+                              "Check that the camera sits tight and nothing pulls on it, then align again.")
         self.model = model
         return "done", ""
 
@@ -430,11 +452,19 @@ class Centring(_SkyRun):
         self._objects = objects
         self.name = ""
         self._fitted: Fitted | None = None
+        self._then: Callable[[], None] = lambda: None
 
-    def start(self, name: str, fitted: Fitted) -> None:
+    def start(self, name: str, fitted: Fitted, then: Callable[[], None] = lambda: None) -> None:
+        """`then` runs once the object was reached."""
         self._drop()
-        self.name, self._fitted = name, fitted
+        self.name, self._fitted, self._then = name, fitted, then
         self._launch()
+
+    def _guard(self) -> None:
+        then = self._then
+        super()._guard()
+        if self.state == "done":
+            then()
 
     def view(self) -> dict:
         off = self.points[-1].off_deg if self.points else None
@@ -458,3 +488,42 @@ class Centring(_SkyRun):
                 break
         self._name_things(p)
         return "done", ""
+
+
+class Following(_Run):
+    """Keeps in the middle what is there when it starts, until STOP. Photos are taken meanwhile."""
+
+    def __init__(self, rig: Rig, photos: PhotoStore, follow: StartFollow | None):
+        super().__init__(rig, photos)
+        self._follow = follow
+        self.name = ""
+        self._fitted: Fitted | None = None
+        self.sharp_s: float | None = None
+
+    def missing(self) -> str:
+        return "" if self._follow else "Following the sky is not in this build yet."
+
+    def start(self, name: str, fitted: Fitted) -> None:
+        self.name, self._fitted, self.sharp_s = name, fitted, None
+        self._launch()
+
+    def _drop(self) -> None:
+        self.sharp_s = None
+
+    def view(self) -> dict:
+        return {"state": self.state, "message": self.message, "name": self.name, "sharp_s": self.sharp_s}
+
+    def _work(self, original):
+        cancel = self.cancel_event
+        follow = self._follow(wait_for(self.rig.position(), cancel), self._fitted)
+        self.sharp_s = follow.sharp_s
+        while True:
+            began = time.monotonic()
+            try:
+                wait_for(self.rig.track(follow.path, cancel), cancel)
+            except Cancelled:
+                raise
+            except SessionError as exc:          # the mount has stopped, and said so
+                if time.monotonic() - began < FOLLOW_AGAIN_S or not any(t in str(exc) for t in LOST_REPLY):
+                    raise
+                log.warning("following starts again after: %s", exc)

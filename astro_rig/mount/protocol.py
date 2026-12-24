@@ -1,6 +1,6 @@
 """Celestron AUX packets: encode, decode, stream framing, command builders.
 
-Copied unchanged from spikes/auxproto.py. Protocol facts from the INDI celestron_aux driver (see
+Copied from spikes/auxproto.py, plus guide(). Protocol facts from the INDI celestron_aux driver (see
 docs/plans/2026-12-20-phase0-spikes.md, "Code read"); none of its code.
 
 Packet: 3B len src dst cmd data... cs
@@ -15,6 +15,7 @@ from enum import IntEnum
 PREAMBLE = 0x3B
 STEPS_PER_REV = 1 << 24
 MAX_DATA = 255 - 3
+GUIDE_PER_DEG_S = 1024 * 3600    # guide rates count in 1/1024 arcsec/s
 
 
 class Dev(IntEnum):
@@ -205,6 +206,12 @@ def move(axis: int, rate: int) -> Packet:
         raise AuxError(f"rate must be -9..9, not {rate}")
     cmd = Cmd.MOVE_NEG if rate < 0 else Cmd.MOVE_POS
     return Packet(Dev.APP, _axis(axis), cmd, int_to_bytes(abs(rate), 1))
+
+
+def guide(axis: int, deg_s: float) -> Packet:
+    """Turn at a steady slow speed until told otherwise; the sign is the direction."""
+    cmd = Cmd.SET_NEG_GUIDERATE if deg_s < 0 else Cmd.SET_POS_GUIDERATE
+    return Packet(Dev.APP, _axis(axis), cmd, int_to_bytes(round(abs(deg_s) * GUIDE_PER_DEG_S), 3))
 
 
 def goto(axis: int, steps: int, fast: bool = True) -> Packet:
