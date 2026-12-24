@@ -475,7 +475,7 @@ function renderObject(c, why, up) {
   const lens = status.camera.lens;
   const f = status.following, follows = f.state === "running";
   $("follow").textContent = follows ? "Stop following" : "Follow the sky";
-  enable("follow", follows ? (up ? "" : NO_LINK) : why("follow"));
+  enable("follow", !up ? NO_LINK : follows ? "" : status.reasons.follow);
   show("follow-text", follows ? `Following ${f.name || "the sky"}. Arrows are off until you stop it.`
     : f.state === "failed" ? `Following stopped: ${f.message}` : "");
   const trails = follows ? "The mount follows the sky. The picture still turns slowly around its middle"
