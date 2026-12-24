@@ -422,3 +422,42 @@ def test_an_error_inside_the_real_engine_keeps_what_it_had(tmp_path, monkeypatch
         assert len(view(s)["files"]) == 2 == len(list(tmp_path.rglob("*stack*"))) and s.sequence.state == "done"
     finally:
         s.close()
+
+
+# ---- RAW
+
+class MixedCamera(FakeCamera):
+    """`raws`: the photos that come with a RAW, whatever the setting."""
+
+    def __init__(self, raws):
+        super().__init__()
+        self.raws = raws
+
+    def shoot(self):
+        shot = super().shoot()
+        shot.raw, shot.raw_name = (b"raw", "DSC001.ARW") if self.shots in self.raws else (None, None)
+        return shot
+
+
+@pytest.mark.parametrize("raws, kinds, raw", [
+    ({1, 2, 3}, [".ARW", ".ARW", ".ARW"], True), ({1, 3}, [".ARW", ".JPG", ".ARW"], True),
+    ({2, 3}, [".JPG", ".JPG", ".JPG"], False), ((), [".JPG", ".JPG", ".JPG"], False)])
+def test_the_first_photo_decides_whether_the_stack_is_made_from_raw(make, raws, kinds, raw):
+    stack = FakeStack()
+    s = make(stack, camera=MixedCamera(raws))
+    assert view(s)["raw"] is False
+    run(s, 3)
+    assert [p.suffix for p in stack.paths] == kinds and view(s)["raw"] is raw
+    assert [p["raw"] for p in s.sequence.listing()["photos"]] == [n in raws for n in (1, 2, 3)]
+    assert all(p["name"].endswith(".JPG") for p in s.sequence.listing()["photos"])
+
+
+def test_a_raw_photo_is_solved_and_shown_from_its_jpeg(make):
+    solves = []
+    stack = FakeStack()
+    s = make(stack, camera=MixedCamera({1, 2}),
+             solve=lambda picture, shot, cancel, limit_s: solves.append(picture) or solved())
+    run(s, 2)
+    assert stack.paths[0].read_bytes() == b"raw" and solves == [jpeg()]        # asked with the RAW's path
+    photo = s.sequence.listing()["photos"][0]
+    assert s.photos.get(photo["id"]) == jpeg() and s.photos.get(photo["labelled"]) and len(solves) == 1

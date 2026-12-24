@@ -311,6 +311,32 @@ def test_stack_and_single_photos(page):
     page.errors[:] = [e for e in page.errors if "409" not in str(e)]
 
 
+def test_the_page_says_what_is_raw(page):
+    s = page.session
+
+    def text(name):
+        return page.js(f"document.querySelector('{name}').textContent")
+    wait_until(lambda: page.js("document.querySelector('[data-key=format]').disabled") is False, 10)
+    assert page.js("[...document.querySelector('[data-key=format]').options].map(o => o.textContent)") == [
+        "RAW only (no photos from here)", "RAW + JPEG (needed to stack from RAW)", "JPEG"]
+    assert page.js("[...document.querySelector('[data-key=quality]').options].map(o => o.textContent)") == [
+        "Extra fine", "Fine", "Standard"]
+    choose = "(v => {{ const e = document.querySelector('[data-key=format]'); e.value = v; e.onchange(); }})('{}')"
+    page.js("document.querySelector('#tab-photos').click()")
+    page.js(choose.format("raw"))
+    wait_until(lambda: "RAW only" in text("#photo-why"))
+    assert page.js("document.querySelector('#photo-start').disabled")
+    page.js(choose.format("raw+jpeg"))
+    wait_until(lambda: page.js("document.querySelector('#photo-start').disabled") is False)
+    page.js("document.querySelector('#photo-count').value = 3")
+    page.js("document.querySelector('#photo-start').click()")
+    wait_until(lambda: "Stack from RAW finished: 2 of 3 photos used." in text("#stack-text"), 20)
+    wait_until(lambda: ".JPG + RAW: used" in text("#photos li"))
+    assert page.js("document.documentElement.scrollWidth <= innerWidth")
+    page.js("document.querySelector('#back-live').click()")
+    s.change_settings({"format": "jpeg"}).result(2)
+
+
 def test_a_picture_that_no_longer_exists_makes_way_for_live_view(page):
     align = page.session.alignment
     align.points = [_Point(1, 0.0, 40.0, state="solved", photo=page.session.photos.add(jpeg()))]

@@ -6,8 +6,8 @@ from pathlib import Path
 from .place import Clock
 from .runs import Rig, _Run
 from .stacking import Photo, Stacking, without_picture
-from .storage import PhotoStore, photo_folder, save_photo
-from .worker import Cancelled, SessionError
+from .storage import PhotoStore, check_room, photo_folder, save_parts, save_photo
+from .worker import Cancelled, PartOfShot, SessionError
 
 IN_STATUS = 50            # photos in every status; the page asks for the whole list when it changed
 
@@ -23,6 +23,9 @@ class PhotoSequence(_Run):
         self.items: list[Photo] = []
         self._stack = None
         self._saved_in: Path | None = None
+
+    def check_room(self, count: int, raw: bool) -> None:
+        check_room(self.folder, count, raw)
 
     def start(self, shutter: str | None, count: int) -> None:
         self.shutter, self.count, self.taken, self.items = shutter, count, 0, []
@@ -52,17 +55,25 @@ class PhotoSequence(_Run):
         for n in range(1, self.count + 1):
             if self.cancel_event.is_set():
                 raise Cancelled("Stopped.")
-            try:
-                when = self._clock()
-                # Not cut short by cancel: a photo already being taken is still saved.
-                shot = self.rig.shoot().result()
-                path = save_photo(self.folder, shot.name, shot.jpeg)
-            except (SessionError, OSError) as exc:
-                raise SessionError(f"Photo {n} of {self.count} failed: {exc}") from exc
-            self._saved_in = path.parent
-            photo = Photo(n, self.photos.add(shot.jpeg, again=path.read_bytes), path, when, without_picture(shot))
-            self.items = [*self.items, photo]
-            self.taken = n
-            self._stacking.add(self._stack, photo)
-            self._stacking.changed()
+            self._take(n)
         return "done", ""
+
+    def _take(self, n: int) -> None:
+        """One photo. Nothing keeps the RAW after this: it is 61 MB."""
+        try:
+            when = self._clock()
+            # Not cut short by cancel: a photo already being taken is still saved.
+            shot = self.rig.shoot().result()
+            path, raw, problem = save_photo(self.folder, shot.name, shot.jpeg, shot.raw, shot.raw_name)
+        except PartOfShot as exc:
+            raise SessionError(f"Photo {n} of {self.count} failed: {exc} {save_parts(self.folder, exc.files)}") from None
+        except (SessionError, OSError) as exc:
+            raise SessionError(f"Photo {n} of {self.count} failed: {exc}") from exc
+        self._saved_in = path.parent
+        photo = Photo(n, self.photos.add(shot.jpeg, again=path.read_bytes), path, when, without_picture(shot), raw)
+        self.items = [*self.items, photo]
+        self.taken = n
+        self._stacking.add(self._stack, photo)
+        self._stacking.changed()
+        if problem:
+            raise SessionError(f"The RAW of photo {n} could not be saved: {problem}. Its JPEG is saved.")

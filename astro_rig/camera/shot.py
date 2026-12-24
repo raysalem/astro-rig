@@ -1,9 +1,9 @@
-"""One photo and what its own data (EXIF) says about it."""
+"""The files of one shot and what its own data (EXIF) says about it."""
 from __future__ import annotations
 
 import io
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from PIL import Image
 
@@ -20,6 +20,8 @@ class Shot:
     exposure_s: float | None = None
     iso: int | None = None
     taken_at: str | None = None          # camera clock, ISO 8601
+    raw: bytes | None = field(default=None, repr=False)      # the RAW file of the same shot, about 61 MB
+    raw_name: str | None = None
 
 
 def _positive(value: object) -> float | None:
@@ -43,7 +45,7 @@ def _taken_at(when: object, offset: object) -> str | None:
     return s[:10].replace(":", "-") + "T" + s[11:19] + (_text(offset) or "")
 
 
-def read_shot(jpeg: bytes, name: str) -> Shot:
+def read_shot(jpeg: bytes, name: str, raw: bytes | None = None, raw_name: str | None = None) -> Shot:
     """A photo that cannot be read still comes back, with every value None."""
     try:
         with Image.open(io.BytesIO(jpeg)) as img:        # reads the header only
@@ -61,4 +63,5 @@ def read_shot(jpeg: bytes, name: str) -> Shot:
                 fnumber=_positive(tags.get(0x829D)),
                 exposure_s=_positive(tags.get(0x829A)),
                 iso=iso if isinstance(iso, int) and iso > 0 else None,
-                taken_at=_taken_at(tags.get(0x9003), tags.get(0x9011)))
+                taken_at=_taken_at(tags.get(0x9003), tags.get(0x9011)),
+                raw=raw, raw_name=raw_name)

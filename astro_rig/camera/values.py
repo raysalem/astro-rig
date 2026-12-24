@@ -1,6 +1,6 @@
 """Settings as a person writes them <-> the codes the Sony body uses. Pure.
 
-SETTINGS lists the six settings in the order they are applied. `code_for` raises ValueError
+SETTINGS lists the settings in the order they are applied (SonyCamera._apply has one exception). `code_for` raises ValueError
 for text it cannot express; `text_for` returns None for a code with no text form.
 """
 from __future__ import annotations
@@ -13,6 +13,8 @@ ISO_AUTO = 0xFFFFFF
 WHITE_BALANCE = {"auto": 2, "daylight": 4, "tungsten": 6}
 FOCUS = {"mf": 1, "af-s": 2, "af-c": 0x8004, "af-a": 0x8005}
 SIZE = {"L": 1, "M": 2, "S": 3}          # UNVERIFIED: M = 2 is presumed; L = 1 and S = 3 are measured
+FORMAT = {"raw": 1, "raw+jpeg": 2, "jpeg": 3}
+QUALITY = {"extra fine": 1, "fine": 2, "standard": 3}
 
 
 def iso_code(text: str) -> int:
@@ -99,6 +101,8 @@ SETTINGS: dict[str, Setting] = {s.name: s for s in (
     Setting("shutter", ptp.DPC_SHUTTER_SPEED, shutter_code, shutter_text),
     Setting("fnumber", ptp.DPC_FNUMBER, fnumber_code, fnumber_text),
     Setting("wb", ptp.DPC_WHITE_BALANCE, *_table(WHITE_BALANCE)),
+    Setting("format", ptp.DPC_FILE_TYPE, *_table(FORMAT)),
+    Setting("quality", ptp.DPC_JPEG_QUALITY, *_table(QUALITY)),
     Setting("size", ptp.DPC_IMAGE_SIZE, *_table(SIZE)),
 )}
 

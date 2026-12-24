@@ -58,6 +58,7 @@ class MountPort(Protocol):
 
 
 class Shot(Protocol):
+    """The files of one shot."""
     jpeg: bytes
     name: str
     lens: str | None               # from the photo's own data
@@ -66,6 +67,8 @@ class Shot(Protocol):
     exposure_s: float | None
     iso: int | None
     taken_at: str | None           # camera clock, ISO 8601
+    raw: bytes | None              # the RAW file, about 61 MB: do not keep it once it is saved
+    raw_name: str | None
 
 
 class CameraPort(Protocol):
@@ -75,14 +78,17 @@ class CameraPort(Protocol):
         """model, mode, battery_pct (None if unknown), focus, busy"""
     def settings(self) -> Mapping[str, str]:
         """Text as a person writes it: shutter "1/250" or "2", iso "1600"/"auto", fnumber "2.8",
-        wb "auto"/"daylight"/"tungsten", focus "mf"/"af-s"/"af-c"/"af-a", size "L"/"M"/"S"."""
+        wb "auto"/"daylight"/"tungsten", focus "mf"/"af-s"/"af-c"/"af-a", size "L"/"M"/"S",
+        format "raw"/"raw+jpeg"/"jpeg", quality "extra fine"/"fine"/"standard" (of the JPEG)."""
     def choices(self) -> Mapping[str, Sequence[str]]:
         """The values the camera offers now, per setting."""
     def apply(self, changes: Mapping[str, str]) -> Mapping[str, str]:
         """Set and read back; returns settings(). Raises CameraError naming the setting that failed."""
     def live_frame(self) -> bytes | None:
         """One JPEG, or None if there is no new frame."""
-    def shoot(self) -> Shot: ...
+    def shoot(self) -> Shot:
+        """There is always a JPEG: with format "raw" this refuses before the shutter opens. When files are missing or
+        too many, the error has them as `files`, (name, bytes) each: they exist nowhere else."""
     def close(self) -> None: ...
 
 
@@ -120,7 +126,7 @@ class StackPort(Protocol):
     reference_solution: object | None            # where picture() looked, as Solved.solution
 
     def add(self, key: int, path: Path, cancel: Event) -> None:
-        """Judge, align and add one photo. A bad photo gets a verdict and never raises. It asks the `solve` it
+        """Judge, align and add one photo, a JPEG or a RAW file but not both kinds in one stack. A bad photo gets a verdict and never raises. It asks the `solve` it
         was made with only when it must: that takes many seconds. `cancel` ends it early."""
     def solution(self, key: int) -> object | None:
         """Where that photo looked, if it is known already."""

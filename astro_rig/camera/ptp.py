@@ -21,6 +21,8 @@ DPC_FNUMBER = 0x5007             # f-number x 100
 DPC_FOCUS_MODE = 0x500A          # standard PTP; 1 = manual
 DPC_EXPOSURE_MODE = 0x500E       # 1 = M
 DPC_IMAGE_SIZE = 0xD203          # 1 = L, 3 = S
+DPC_JPEG_QUALITY = 0xD252        # 1 = extra fine, 2 = fine, 3 = standard
+DPC_FILE_TYPE = 0xD253           # 1 = RAW, 2 = RAW + JPEG, 3 = JPEG
 DPC_SHUTTER_SPEED = 0xD20D       # numerator << 16 | denominator
 DPC_FOCUS_FOUND = 0xD213         # Sony: 2 (or 3) = focus achieved
 DPC_OBJECT_IN_MEMORY = 0xD215    # >= 0x8000: a photo is waiting
@@ -32,6 +34,7 @@ DPC_SHUTTER_FULL = 0xD2C2
 SHOT_HANDLE = 0xFFFFC001
 LIVE_HANDLE = 0xFFFFC002
 SONY_PROTOCOL_3 = 0x12C
+FORMAT_ARW = 0xB101              # ObjectInfo format of a Sony RAW; a JPEG is 0x3801
 RC_OK = 0x2001
 RC_ACCESS_DENIED = 0x200F        # on the live view handle: no new frame yet
 ENABLED = 1                      # descriptor flag: settable now; 2 = locked
@@ -43,6 +46,15 @@ DT_FMT = {0x1: "<b", 0x2: "<B", 0x3: "<h", 0x4: "<H", 0x5: "<i", 0x6: "<I", 0x7:
 
 class CameraError(RuntimeError):
     pass
+
+
+class IncompleteShot(CameraError):
+    """The files of a shot are not the ones asked for. `files`, (name, bytes) each, did arrive and are nowhere else:
+    whoever catches this saves them."""
+
+    def __init__(self, text: str, files: tuple[tuple[str, bytes], ...]):
+        super().__init__(text)
+        self.files = files
 
 
 @dataclass(frozen=True)
