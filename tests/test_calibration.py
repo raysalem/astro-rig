@@ -22,7 +22,7 @@ def rig(tmp_path, monkeypatch):
     monkeypatch.setattr(calibration, "SETTLE_S", 1.5)
     monkeypatch.setattr(driver, "TRACK_POLL_S", 0.3)
     monkeypatch.setattr(driver, "TRACK_PULL_S", 0.9)
-    parts = dataclasses.replace(simulated_parts(tmp_path, goto_deg_s=40.0), align_blocked="", plan=lambda _now: [],
+    parts = dataclasses.replace(simulated_parts(tmp_path, goto_deg_s=4.0), align_blocked="", plan=lambda _now: [],
                                 solve=lambda *_a, **_k: None, fit_model=lambda _p: None, label=None)
     s = build_session(parts, tmp_path)
     s.connect("mount").result(10)
@@ -96,6 +96,53 @@ def test_stop_ends_it_and_nothing_moves_afterwards(rig):
     time.sleep(0.5)
     assert s.calibration.state == "cancelled" and s.position().result(5) == before
     assert s.reasons()["align"] == NOT_CALIBRATED
+
+
+def test_one_lost_reply_does_not_cost_the_start_up(rig, monkeypatch):
+    s, port = rig, rig.mount.port.port
+    s.confirm_level()
+    s.calibration.state = "done"
+    s.confirm_camera()
+    real, lost = s._read_mount, []
+
+    def once(p):
+        if not lost:
+            lost.append(1)
+            raise OSError("the mount did not answer")
+        return real(p)
+    monkeypatch.setattr(s, "_read_mount", once)
+    wait_until(lambda: lost, 5)
+    time.sleep(1.5)
+    assert s.mount.state == "ready" and s._level_ok and s._camera_on and s.calibration.state == "done"
+    for a in port.axes.values():
+        a.deg = a.deg + 20                                 # but another position does
+    wait_until(lambda: not s._level_ok, 5)
+    assert not s._camera_on and s.calibration.state == "idle"
+
+
+def test_the_camera_has_to_be_off(rig):
+    s = rig
+    s.confirm_level()
+    s.connect("camera").result(10)
+    assert "Unplug" in s.reasons()["calibrate"]
+    with pytest.raises(SessionError, match="Unplug"):
+        s.start_calibration()
+    s.camera.state = "off"
+    s.calibration.state = "running"
+    with pytest.raises(SessionError, match="calibrated"):
+        s.connect("camera")
+    s.calibration.state = "idle"
+
+
+def test_a_late_start_is_no_error(rig, monkeypatch):
+    s = rig
+    s.confirm_level()
+    real = s.mount.port.track
+    monkeypatch.setattr(s.mount.port, "track", lambda path, cancel: (time.sleep(0.8), real(path, cancel)))
+    s.calibration._launch = lambda: None
+    s.calibration.start()
+    s.calibration._follow("up", 0.0, 60 / 3600)
+    assert s.calibration.checks[0].ok, s.calibration.checks
 
 
 def test_a_check_without_a_number_is_not_passed():

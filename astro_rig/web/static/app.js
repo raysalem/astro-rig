@@ -300,7 +300,8 @@ function renderCalibration(c, mount, no, up) {
     : done && mount.camera_on ? "Calibrated: every error is inside its limit."
     : done ? "Calibrated: every error is inside its limit. Now attach the camera without turning the mount, connect it and check its cables."
     : `${c.message && c.message !== "Stopped." ? `${c.message} ` : ""}Take the camera off the mount and keep the space around it free. `
-      + "It moves by itself for about a minute, at most 5° each way, and measures its errors.");
+      + "It moves by itself for about a minute, at most 5° each way, and measures its errors."
+      + (up && no ? ` ${no}` : ""));
   const list = $("calibration-checks"), key = JSON.stringify(c.checks);
   if (list.dataset.shown !== key) {
     list.dataset.shown = key;
@@ -319,7 +320,8 @@ function renderCalibration(c, mount, no, up) {
   toggle("camera-on", done && !mount.camera_on);
   $("camera-on").disabled = !up;
   $("camera-on").classList.toggle("primary", done);
-  const measured = mount.state === "ready" && mount.off_deg != null && !active;
+  const measured = mount.state === "ready" && mount.off_deg != null && !active
+    && (mount.off_kind !== "track" || status.following.state === "running");
   const out = measured && !(mount.off_deg <= mount.off_limit_deg);
   show("mount-error-now", !measured ? "" : `${mount.off_kind === "track" ? "Following" : "Last GoTo"} error: `
     + `${within(mount.off_deg, mount.off_limit_deg)}${out ? ", outside the limit" : ""}`);
@@ -476,7 +478,7 @@ function renderObject(c, why, up) {
   const f = status.following, follows = f.state === "running";
   $("follow").textContent = follows ? "Stop following" : "Follow the sky";
   enable("follow", !up ? NO_LINK : follows ? "" : status.reasons.follow);
-  show("follow-text", follows ? `Following ${f.name || "the sky"}. Arrows are off until you stop it.`
+  show("follow-text", follows ? `Following ${f.name || "the sky"}. Arrows are off until you stop it. If the computer dies, switch the mount off.`
     : f.state === "failed" ? `Following stopped: ${f.message}` : "");
   const trails = follows ? "The mount follows the sky. The picture still turns slowly around its middle"
       + (f.sharp_s ? `, so the corners stay sharp up to about ${sharp(f.sharp_s)} s.` : ".")
@@ -484,7 +486,7 @@ function renderObject(c, why, up) {
     + (lens?.sharp_s ? `At ${lens.focal_mm} mm and f/${lens.fnumber} (last photo) stars stay points up to about ${sharp(lens.sharp_s)} s.`
       : "After the first photo the longest exposure without trails is shown here.");
   show("trails", trails);
-  show("photo-trails", trails);
+  show("photo-trails", f.state === "failed" ? `Following stopped: ${f.message} ${trails}` : trails);
 }
 
 const sharp = s => s >= 2 ? Math.floor(s) : s.toFixed(1);

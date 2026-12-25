@@ -103,7 +103,7 @@ class _Motion:
     alive: float = field(default_factory=time.monotonic)
     checked: float = field(default_factory=time.monotonic)
     kind: str = "goto"             # what to call it when there is no jog
-    stale_s: float = GOTO_STALE_S
+    stale_s: float | None = None   # None: GOTO_STALE_S
 
 
 def _signed(deg: float) -> float:
@@ -298,6 +298,8 @@ class Mount:
                 travel = self._travel
                 self._read_position(gen)
                 motion.checked = time.monotonic()
+                if self._jumped:
+                    raise MountError(self._jumped)
                 why = self._outside(motion, self._alt(), self._travel)
                 if why is None and abs(self._travel) > self.az_travel and self._travel * (self._travel - travel) > 0:
                     why = f"cable limit, {self.az_travel:g} degrees from the start"
@@ -406,8 +408,13 @@ class Mount:
                 if axis == Dev.AZM:
                     self._travel += change
                 usual = JUMP_DEG + self._top_deg_s * min(now - self._read_at[axis], self._explained_s)
+                zero = 2 * SLOW_NEAR_DEG
+                if self._motion is not None:   # a short power cut in the middle of a move
+                    track = self._motion.kind == "track"
+                    way = (TRACK_MAX_DEG_S if track else self._top_deg_s) * (now - self._read_at[axis])
+                    usual, zero = (TRACK_LOST_DEG if track else JUMP_DEG) + way, zero + way
                 # a mount that was just switched on reads exactly 0
-                if self._motion is None and (abs(change) > usual or steps == 0 and abs(change) > 2 * SLOW_NEAR_DEG):
+                if abs(change) > usual or steps == 0 and abs(change) > zero:
                     self._jumped = JUMPED
             self._steps[axis], self._read_at[axis] = steps, now
             if axis == aux.AXES[-1]:
@@ -609,9 +616,11 @@ class Mount:
                 links.note(self._log, f"{threading.current_thread().name}: {e!r}")
 
     def _watch_time(self, m: _Motion) -> str | None:
+        if self._jumped:
+            return self._jumped
         now = time.monotonic()
         if m.jog is None:
-            return "the position could not be checked" if now - m.checked > m.stale_s else None
+            return "the position could not be checked" if now - m.checked > (m.stale_s or GOTO_STALE_S) else None
         if now - m.alive > KEEP_ALIVE_S:
             return "nobody holds the button any more"
         if now - m.started > JOG_MAX_S:

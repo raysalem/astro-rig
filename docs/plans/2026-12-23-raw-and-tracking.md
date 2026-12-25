@@ -1,6 +1,7 @@
 # Plan: RAW files and following the sky
 
-Status: started 2026-12-23. RAW is in progress on branch `raw-files` (astro-id: `raw-stack`); following is built, tests and review open.
+Status: built 2026-12-23 as 0.10.0 (astro-id 1.1.0), reviewed, findings fixed. Open: calibration and RAW from the page on the real
+devices, then alignment, following and a RAW stack on real stars.
 
 ## Measured on the real camera (A7R IV, 2026-12-23)
 - 0xD253 file type: 1 RAW, 2 RAW+JPEG, 3 JPEG. 0xD252 JPEG quality: 1, 2, 3 = 15.3, 6.6, 3.7 MB for the same photo. Both can be set.
@@ -26,5 +27,8 @@ after a stop.
   goes on when the page closes. After a lost reply it starts again once it had run for a minute.
 - Simulator: guide rates in `SimPort._apply`.
 - Longest exposure while following: field rotation, 15.04 arcsec/s x cos(lat) x cos(az) / cos(alt).
-- Alignment stays locked on real devices until a guided check passes with the owner at the power switch: guide rates both ways, a short
-  slow diagonal, a 5 degree GoTo and back. `astro-rig check-mount` is to record it.
+- Alignment, objects and following need the calibration after every connection (`session/calibration.py`), with the camera off. This
+  replaced the idea of a check once per rig.
+
+First diagonal and GoTo on the real mount (owner present): diagonals in the right direction, stops confirmed, no movement after them;
+GoTo 5/5 degrees in 2.8 s, 0.045 degrees off, and back 0.03 off.

@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable, Mapping, NamedTuple, Protocol, Sequence
 
+from .awake import awake
 from .place import Clock
 from .ports import DustFound, Shot, Solved
 from .storage import PhotoStore
@@ -19,6 +20,7 @@ log = logging.getLogger("astro_rig.session")
 MIN_SOLVED = 3
 CENTRED_DEG, CENTRE_TRIES = 0.1, 3
 ALIGN_LIMIT_DEG = 0.3     # rms of the alignment photos; 0.1 on the first real night
+SHARP_EVERY_S = 60.0      # the longest sharp exposure changes while the sky turns
 LOST_DEG = 5.0            # farther off than this is no pointing error: the mount was turned
 FOLLOW_AGAIN_S = 60.0      # a lost reply after this long of following is no reason to lose the night: start again
 LOST_REPLY = ("did not answer", "connection to the mount", "unexpected reply")
@@ -39,6 +41,7 @@ class Rig(Protocol):
     # bare: no camera is on the mount, so the Sun does not matter
     def goto(self, az_deg: float, alt_deg: float, cancel: threading.Event, bare: bool = False) -> Future: ...
     def track(self, path: Path, cancel: threading.Event, bare: bool = False) -> Future: ...    # ends only by a stop or fault
+    def distrust(self, why: str) -> None: ...              # the motors did not do what they were told
     def off_path(self) -> float | None: ...                # degrees, while track() runs
     def position(self) -> Future: ...                      # Position
     def shoot(self) -> Future: ...                         # Shot
@@ -74,7 +77,7 @@ Plan = Callable[[Position], Sequence[tuple[float, float]]]      # mount angles n
 class Follow(Protocol):
     """How to hold what is in the middle now, from session.sky.Sky.follow."""
     path: Path
-    sharp_s: float            # the picture turns while the mount follows: longer exposures smear its corners
+    sharp_s: Callable[[], float]     # now; the picture turns while the mount follows: longer exposures smear its corners
 
 
 StartFollow = Callable[[Position, Fitted], Follow]
@@ -140,7 +143,7 @@ class _Run:
         with self._end:
             self.message = self.settings_error = self._forgotten = ""
             self.state = "running"
-        self._thread = threading.Thread(target=self._guard, name=type(self).__name__, daemon=True)
+        self._thread = threading.Thread(target=self._awake, name=type(self).__name__, daemon=True)
         self._thread.start()
 
     def cancel(self) -> None:
@@ -169,6 +172,10 @@ class _Run:
     def join(self, timeout: float) -> None:
         if self._thread:
             self._thread.join(timeout)
+
+    def _awake(self) -> None:
+        with awake():
+            self._guard()
 
     def _guard(self) -> None:
         """Run, put the settings back, and only then leave the running state."""
@@ -521,14 +528,23 @@ class Following(_Run):
     def _work(self, original):
         cancel = self.cancel_event
         follow = self._follow(wait_for(self.rig.position(), cancel), self._fitted)
-        self.sharp_s = follow.sharp_s
+        self.sharp_s = follow.sharp_s()
+        next_look = time.monotonic() + SHARP_EVERY_S
+
+        def path(ahead_s: float) -> tuple[float, float]:
+            nonlocal next_look
+            if time.monotonic() > next_look:
+                self.sharp_s, next_look = follow.sharp_s(), time.monotonic() + SHARP_EVERY_S
+            return follow.path(ahead_s)
         while True:
             began = time.monotonic()
             try:
-                wait_for(self.rig.track(follow.path, cancel), cancel)
+                wait_for(self.rig.track(path, cancel), cancel)
             except Cancelled:
                 raise
             except SessionError as exc:          # the mount has stopped, and said so
+                if "from where it should be" in str(exc):
+                    self.rig.distrust("The mount was not where it should be, so it needs a new calibration and alignment.")
                 if time.monotonic() - began < FOLLOW_AGAIN_S or not any(t in str(exc) for t in LOST_REPLY):
                     raise
                 log.warning("following starts again after: %s", exc)

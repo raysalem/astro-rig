@@ -1,4 +1,5 @@
 """Following the sky: the driver on simulated motors, and the session from an aligned mount to STOP."""
+import dataclasses
 import math
 import threading
 import time
@@ -106,10 +107,14 @@ def test_limits_and_faults_stop_it(quick):
     m = SimMount(alt_deg=40.0)
     r = Run(m, line(m, SKY, SKY))
     time.sleep(0.6)
-    m.port.axes[Dev.AZM].deg += 1.0                        # turned by hand
+    m.port.axes[Dev.AZM].deg += 1.0
     e = r.end()
-    assert type(e) is MountError and "from where it should be" in str(e)
-    assert m.status().activity == "idle" and "should be" in m.status().note
+    assert type(e) is MountError and "jumped" in str(e)
+    assert m.status().activity == "idle" and m.status().needs_reconnect
+    with pytest.raises(MountError, match="jumped"):
+        m.goto(1, 41, threading.Event())
+    m.close()
+    m = SimMount(alt_deg=40.0)
     for path, why in ((lambda s: (s * 0.2, 40.0), "overhead"), (lambda s: (math.nan, 40.0), "overhead"),
                       (lambda s: (3.0, 40.0), "from where it should be")):
         with pytest.raises(MountError, match=why):          # refused before anything moves
@@ -143,6 +148,31 @@ def test_a_motor_that_goes_silent_is_reported(quick, monkeypatch):
     m.close()
 
 
+@pytest.mark.parametrize("move", ["track", "goto"])
+def test_a_short_power_cut_during_a_move_needs_a_new_connection(quick, move):
+    m = SimMount(az_deg=120.0, alt_deg=40.0, goto_deg_s=4.0)
+    r = Run(m, line(m, SKY, SKY))
+    if move == "goto":
+        time.sleep(0.5)
+        r.cancel.set(), r.end()
+        r.thread = threading.Thread(target=lambda: setattr(r, "error", _error(lambda: m.goto(150, 60, threading.Event()))))
+        r.thread.start()
+    time.sleep(1)
+    for a in m.port.axes.values():
+        a.deg = 0.0                                        # the counters restart, the motors stand
+        a.speed = a.wanted = 0.0
+    assert type(r.end(10)) is MountError and m.status().needs_reconnect and m.status().activity == "idle"
+    assert "jumped" in m.status().note
+    m.close()
+
+
+def _error(call):
+    try:
+        call()
+    except Exception as exc:
+        return exc
+
+
 # ---- the session
 
 def test_after_centring_the_object_is_kept_in_the_middle(ideal):  # noqa: F811
@@ -173,6 +203,27 @@ def test_after_centring_the_object_is_kept_in_the_middle(ideal):  # noqa: F811
     s.stop().result(5)
 
 
+def test_the_sun_is_looked_at_again_while_following(ideal, monkeypatch):  # noqa: F811
+    s = ideal
+    s.stop().result(5)
+    wait_until(lambda: not s.following.running, 5)
+    monkeypatch.setattr("astro_rig.session.session.SUN_AGAIN_S", 1.0)
+    s.start_following()
+    wait_until(lambda: s.mount.port.status().activity == "track", 5)
+    monkeypatch.setattr(s, "parts", dataclasses.replace(s.parts, sun_check=lambda *_a: "Too near the Sun."))
+    wait_until(lambda: not s.following.running, 10)
+    assert s.following.state == "failed" and "Sun" in s.following.message
+    assert s.mount.port.status().activity == "idle" and s.alignment.state == "done"
+
+
+def test_a_held_arrow_keeps_following_from_starting(ideal, monkeypatch):  # noqa: F811
+    s = ideal
+    monkeypatch.setattr(s, "_hold", object())
+    s._follow_on("M44", s._epoch)
+    monkeypatch.undo()
+    assert not s.following.running
+
+
 def test_a_stop_between_centring_and_following_wins(ideal):  # noqa: F811
     s = ideal
     s.stop().result(5)
@@ -185,7 +236,10 @@ def test_a_stop_between_centring_and_following_wins(ideal):  # noqa: F811
 
 class Rig:
     def __init__(self, *errors):
-        self.errors, self.tracks = list(errors), 0
+        self.errors, self.tracks, self.distrusted = list(errors), 0, ""
+
+    def distrust(self, why):
+        self.distrusted = why
 
     def _done(self, value=None, error=None):
         f = Future()
@@ -204,10 +258,18 @@ class Rig:
 def test_only_a_lost_reply_after_a_while_is_tried_again(monkeypatch, again_s, tracks):
     monkeypatch.setattr(runs, "FOLLOW_AGAIN_S", again_s)
     rig = Rig(SessionError("The mount did not answer."), SessionError("Stopped at the altitude ceiling 80 degrees."))
-    f = runs.Following(rig, None, lambda _now, _fitted: SimpleNamespace(path=None, sharp_s=5.0))
+    f = runs.Following(rig, None, lambda _now, _fitted: SimpleNamespace(path=None, sharp_s=lambda: 5.0))
     f.start("M42", None)
     f.join(5)
-    assert rig.tracks == tracks and f.state == "failed"
+    assert rig.tracks == tracks and f.state == "failed" and not rig.distrusted
+
+
+def test_a_mount_that_was_elsewhere_is_not_trusted_any_more():
+    rig = Rig(SessionError("The mount is 1.2 degrees from where it should be."))
+    f = runs.Following(rig, None, lambda _now, _fitted: SimpleNamespace(path=None, sharp_s=lambda: 5.0))
+    f.start("M42", None)
+    f.join(5)
+    assert f.state == "failed" and rig.distrusted
 
 
 def test_a_lit_hand_control_without_a_mount_is_named():

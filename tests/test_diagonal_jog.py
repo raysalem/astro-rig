@@ -221,7 +221,7 @@ def test_a_motor_that_ignores_the_stop_is_not_a_confirmed_stop(make, monkeypatch
     real = m.port._apply
 
     def deaf_altitude(p):
-        if p.dst == Dev.ALT and p.cmd in (Cmd.MOVE_POS, Cmd.MOVE_NEG):
+        if p.dst == Dev.ALT and p.cmd != Cmd.GET_POSITION:        # a stop is two commands
             return b""
         return real(p)
     m.port._apply = deaf_altitude

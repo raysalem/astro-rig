@@ -6,7 +6,7 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Sequence
+from typing import Callable, Sequence
 
 from .place import Place
 from .ports import Shot
@@ -38,7 +38,7 @@ class FittedModel:
 class Follow:
     """runs.Follow"""
     path: object
-    sharp_s: float
+    sharp_s: Callable[[], float]
 
 
 class Sky:
@@ -137,10 +137,14 @@ class Sky:
             to = model.sky_to_mount(*pointing.radec_to_altaz(*there, site, when), near_az=near)
             near = to.az_deg
             return to.az_deg, to.alt_deg
-        turn = SKY_DEG_S * abs(math.cos(math.radians(site.lat_deg)) * math.cos(math.radians(az))
-                               / max(math.cos(math.radians(alt)), 1e-3))
-        smear = math.radians(turn) * CORNER_PX                     # px per second in the corners
-        return Follow(path, min(LONGEST_S, SMEAR_PX / max(smear, 1e-6)))
+
+        def sharp_s() -> float:
+            az, alt = pointing.radec_to_altaz(*there, site, start + timedelta(seconds=time.monotonic() - began))
+            turn = SKY_DEG_S * abs(math.cos(math.radians(site.lat_deg)) * math.cos(math.radians(az))
+                                   / max(math.cos(math.radians(alt)), 1e-3))
+            smear = math.radians(turn) * CORNER_PX                 # px per second in the corners
+            return min(LONGEST_S, SMEAR_PX / max(smear, 1e-6))
+        return Follow(path, sharp_s)
 
     # -- objects ----------------------------------------------------------------------------------
 

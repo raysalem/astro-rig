@@ -34,6 +34,9 @@ GOTO_RUNS = "GoTo running: press STOP to take over."
 FOLLOWS = "The mount is following the sky. Press STOP first."
 NO_WATCHDOG = "The safety watch of this program has ended. Restart the program."
 NOT_CALIBRATED = "Calibrate the mount first, with the camera off."
+CAMERA_THERE = "The camera is still connected. Unplug its USB cable and take it off the mount first."
+SUN_AGAIN_S = 60.0          # following looks at the Sun this often
+POLL_AGAIN_S = 0.3          # a lost reply is asked for again before the mount counts as lost
 CAMERA_OFF = "Attach the camera, then confirm it on this page."
 NOT_LEVEL = "First confirm how the mount stood when it was switched on."
 RAW_ONLY = "The camera saves RAW only. Set the file type to RAW + JPEG or JPEG."
@@ -153,6 +156,8 @@ class Session:
 
     def connect(self, device: str) -> Future:
         worker = {"mount": self.mount, "camera": self.camera}[device]
+        if worker is self.camera and self.calibration.running:
+            raise SessionError("The mount is being calibrated. Attach the camera afterwards.")
         if worker is self.camera or worker.port is None:
             return worker.connect()
 
@@ -451,8 +456,20 @@ class Session:
             if cancel.is_set():
                 raise Cancelled("Stopped.")
             self._going = True
+            next_look = time.monotonic() + SUN_AGAIN_S
+
+            def watched(ahead_s: float) -> tuple[float, float]:
+                nonlocal next_look
+                az, alt = path(ahead_s)
+                if not bare and time.monotonic() > next_look:      # it may have come up since
+                    next_look = time.monotonic() + SUN_AGAIN_S
+                    here = Position(az, alt, self._mount_view["travel_deg"])
+                    why = self.parts.sun_check(here, az, alt, self.alignment.model)
+                    if why:
+                        raise SessionError(why)
+                return az, alt
             try:
-                port.track(path, cancel)
+                port.track(watched, cancel)
             finally:
                 self._going = False
         fut = self._move(action, check)
@@ -491,6 +508,12 @@ class Session:
         for run in (self.calibration, self.following, self.centring, self.alignment):
             run.forget("The connection to the mount was new or lost, so it needs a new alignment.")
 
+    def distrust(self, why: str) -> None:
+        """The motors did not do what they were told, so nothing that was measured with them counts."""
+        self._camera_on = False
+        for run in (self.calibration, self.centring, self.alignment):
+            run.forget(why)
+
     def confirm_level(self) -> None:
         """The user says the tube was level when the mount was switched on; motion is allowed from here."""
         if self.mount.state != "ready":
@@ -520,9 +543,23 @@ class Session:
         if self.stop_unconfirmed:
             self._stop_inline(port)
 
+    def _read_patiently(self, port: MountPort) -> None:
+        """One lost reply must not cost the calibration and the alignment. After one the driver accepts only the same
+        position, so a mount that was switched off meanwhile is still found."""
+        for left in (2, 1, 0):
+            try:
+                self._read_mount(port)
+                return
+            except SessionError:                 # the position jumped
+                raise
+            except Exception:
+                if not left or self._hold:
+                    raise
+            time.sleep(POLL_AGAIN_S)
+
     def _poll_mount(self, port: MountPort) -> float:
         try:
-            self._read_mount(port)
+            self._read_patiently(port)
         except Exception:
             with self._lock:
                 if self._hold:
@@ -672,7 +709,7 @@ class Session:
     def _follow_on(self, name: str, epoch: int) -> None:
         """The object is in the middle: keep it there, unless somebody pressed STOP meanwhile."""
         with self._lock:
-            if epoch == self._epoch and self.alignment.model and not self.following.missing():
+            if epoch == self._epoch and self.alignment.model and not self.following.missing() and not self._hold:
                 self.following.start(name, self.alignment.model)
 
     def start_following(self) -> None:
@@ -735,7 +772,8 @@ class Session:
         return {"jog": mount or following or steering or busy,
                 "settings": camera or busy,
                 "shoot": camera or busy or held or (RAW_ONLY if self._settings.get("format") == "raw" else ""),
-                "calibrate": mount or following or steering or busy or held,
+                "calibrate": mount or following or steering or busy or held
+                or (CAMERA_THERE if self.camera.state in ("ready", "connecting") else ""),
                 "align": never or mount or steps or moving,
                 "object": never or no_objects or aligned or moving,
                 "follow": never or self.following.missing() or (mount or steps) or aligned or mount or following or steering or held}

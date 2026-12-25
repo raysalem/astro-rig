@@ -20,6 +20,7 @@ DRIFT_LIMIT_DEG = 5 / 3600        # after a stop
 FOLLOW_DEG_S = 60 / 3600          # four times the sky
 FOLLOW_S, SETTLE_S = 7.0, 4.0     # the error counts once the motors have caught up with the path
 GOTO_DEG = 5.0
+STOP_AFTER_S = 1.2                # into a GoTo of 2.8 s, at full speed
 HIGH_DEG, FAR_DEG = 60.0, 200.0   # from here on the GoTo goes down, or back towards the start of the cable
 
 
@@ -67,6 +68,7 @@ class Calibration(_Run):
         az = here.az_deg + (-GOTO_DEG if here.travel_deg > FAR_DEG else GOTO_DEG)
         alt = here.alt_deg + (-GOTO_DEG if here.alt_deg > HIGH_DEG else GOTO_DEG)
         self._goto("GoTo, 5\u00b0 each way", az % 360.0, alt)
+        self._stop_midway(home)
         self._goto("GoTo, back to the start", home.az_deg, home.alt_deg)
         bad = [c.name for c in self.checks if not c.ok]
         if bad:
@@ -78,18 +80,21 @@ class Calibration(_Run):
 
     def _follow(self, name: str, az_deg_s: float, alt_deg_s: float) -> None:
         self.step = name
-        start, began, end, worst = self._here(), time.monotonic(), threading.Event(), 0.0
+        start, began, end, worst = self._here(), None, threading.Event(), 0.0
 
         def path(ahead_s: float) -> tuple[float, float]:
+            nonlocal began
+            if began is None:                    # the job may have waited for the motors
+                began = time.monotonic()
             t = time.monotonic() - began + ahead_s
             return (start.az_deg + az_deg_s * t) % 360.0, start.alt_deg + alt_deg_s * t
         fut, seen = self.rig.track(path, end, bare=True), 0
         try:
-            while time.monotonic() - began < FOLLOW_S and not fut.done():
+            while (began is None or time.monotonic() - began < FOLLOW_S) and not fut.done():
                 if self.cancel_event.wait(0.2):
                     raise Cancelled("Stopped.")
                 off = self.rig.off_path()
-                if off is not None and time.monotonic() - began > SETTLE_S:
+                if off is not None and began is not None and time.monotonic() - began > SETTLE_S:
                     worst, seen = max(worst, off), seen + 1
         finally:
             end.set()
@@ -108,6 +113,25 @@ class Calibration(_Run):
         wait_for(self.rig.goto(az, alt, self.cancel_event, bare=True), self.cancel_event)
         self._keep(Check(name, apart(self._here(), az, alt), GOTO_LIMIT_DEG))
         self._stands(name)
+
+    def _stop_midway(self, home: Position) -> None:
+        """The stop that matters most is the one at full speed."""
+        self.step, start, end = "Stopping a GoTo halfway", self._here(), threading.Event()
+        fut = self.rig.goto(home.az_deg, home.alt_deg, end, bare=True)
+        try:
+            if self.cancel_event.wait(STOP_AFTER_S):
+                raise Cancelled("Stopped.")
+        finally:
+            end.set()
+        try:
+            wait_for(fut, self.cancel_event)
+        except Cancelled:                        # that is how it should end
+            if self.cancel_event.is_set():
+                raise
+        here = self._here()
+        if apart(here, start.az_deg, start.alt_deg) < 0.1 or apart(here, home.az_deg, home.alt_deg) < 0.1:
+            raise SessionError("The GoTo could not be stopped halfway: it had not started, or was already over.")
+        self._stands(self.step)
 
     def _stands(self, name: str) -> None:
         a = self._here()
