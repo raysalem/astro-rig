@@ -287,6 +287,42 @@ def test_a_camera_failure_ends_the_queue_and_keeps_every_target(make, tmp_path):
     assert s.queue.targets[0].taken >= 2 and "Vega" in (tmp_path / "queue.json").read_text(encoding="utf-8")
 
 
+def test_a_camera_failure_while_centring_keeps_every_target_too(make):
+    s = make()
+    for name in ("M1", "Vega", "M42"):
+        s.add_target(name, 5, None)
+    s.fc.shoot_error = "The photo did not arrive."
+    s.start_queue()
+    ended(s)
+    assert (s.queue.state, s.queue.message) == ("failed", "The photo did not arrive.")
+    assert [state for _, state in rows(s)] == ["waiting"] * 3 and gotos(s) == [50.0]
+
+
+def test_a_photo_that_cannot_be_solved_only_costs_its_own_target(make):
+    s = make()
+    s.add_target("M1", 5, None)
+    s.add_target("Vega", 0.002, None)
+    answers = iter([solved(False, "Clouds.")])
+    s.centring._solve = lambda *a, **k: next(answers, solved())
+    s.start_queue()
+    ended(s)
+    assert rows(s) == [("M1", "failed"), ("Vega", "done")]
+
+
+def test_a_slow_disk_does_not_hold_up_the_status(make):
+    s = make(align=False)
+    with s.queue._writing:
+        adding = threading.Thread(target=s.add_target, args=("M1", 1, None))
+        adding.start()
+        wait_until(lambda: s.queue.targets)
+        began = time.monotonic()
+        s.snapshot()
+        s.stop().result(3)
+        assert time.monotonic() - began < 1 and adding.is_alive()
+    adding.join(3)
+    assert not adding.is_alive()
+
+
 def test_a_move_the_mount_ends_itself_is_not_tried_for_ever(make):
     s = make()
     s.add_target("M1", 1, None)

@@ -1,6 +1,7 @@
 """The target queue: go to each object in turn and take photos of it for a set time."""
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import re
@@ -56,7 +57,8 @@ class TargetQueue(_Run):
         self._centring, self._sequence, self._begin, self._page_open = centring, sequence, begin, page_open
         self._page_stops, self._file = page_stops, file
         self._last_id = 0
-        self._edit = threading.RLock()
+        self._edit = threading.Lock()            # never held while a file is written: STOP may wait for it
+        self._writing, self._text = threading.Lock(), ""
         self._skip: int | None = None            # id of the target to leave
         self._shooting_since: float | None = None
         self.targets: list[Target] = []
@@ -67,23 +69,21 @@ class TargetQueue(_Run):
     def add(self, name: str, minutes: float, shutter: str | None) -> None:
         if not 0 < minutes <= MAX_MINUTES:       # also refuses "not a number"
             raise SessionError(f"The time is more than 0 and at most {MAX_MINUTES:.0f} minutes.")
-        with self._edit:
+        with self._editing():
             if len(self.targets) >= MAX_TARGETS:
                 raise SessionError(f"The queue holds at most {MAX_TARGETS} targets.")
             self.targets.append(Target(self._new_id(), name, minutes, shutter))
-            self._save()
 
     def remove(self, tid: int) -> None:
-        with self._edit:
+        with self._editing():
             t = self._find(tid)
             if t.state in ("moving", "photos"):
                 raise SessionError("This target is being worked on. Skip it instead.")
             self.targets.remove(t)
-            self._save()
 
     def move(self, tid: int, by: int) -> None:
         """One place up (-1) or down (+1) among the targets that wait."""
-        with self._edit:
+        with self._editing():
             t = self._find(tid)
             waiting = [x for x in self.targets if x.state == "waiting"]
             if t not in waiting:
@@ -92,21 +92,18 @@ class TargetQueue(_Run):
             if 0 <= to < len(waiting):
                 a, b = self.targets.index(t), self.targets.index(waiting[to])
                 self.targets[a], self.targets[b] = self.targets[b], self.targets[a]
-                self._save()
 
     def again(self, tid: int) -> None:
         """An ended target waits once more, from the start."""
-        with self._edit:
+        with self._editing():
             t = self._find(tid)
             if t.state not in ENDED:
                 raise SessionError("This target has not ended yet.")
             t.state, t.reason, t.spent_s, t.taken = "waiting", "", 0.0, 0
-            self._save()
 
     def clear_ended(self) -> None:
-        with self._edit:
+        with self._editing():
             self.targets = [t for t in self.targets if t.state not in ENDED]
-            self._save()
 
     @property
     def waiting(self) -> bool:
@@ -133,15 +130,27 @@ class TargetQueue(_Run):
         except Exception as exc:
             log.warning("the saved queue could not be read: %s", exc)
 
-    def _save(self) -> None:
-        """What still has to be done, for the next start of the program. Never a reason to stop."""
+    @contextlib.contextmanager
+    def _editing(self):
+        """Change the list, then save what still has to be done for the next start of the program."""
+        with self._edit:
+            yield
+            self._text = self._left()
+        self._write()
+
+    def _left(self) -> str:
         keep = [{"name": t.name, "minutes": t.minutes, "shutter": t.shutter, "spent_s": t.spent_s, "taken": t.taken}
                 for t in self.targets if t.state not in ENDED]
+        return json.dumps(keep, indent=1)
+
+    def _write(self) -> None:
+        """Never a reason to stop."""
         try:
             self._file.parent.mkdir(parents=True, exist_ok=True)
             fresh = self._file.with_suffix(".new")
-            fresh.write_text(json.dumps(keep, indent=1), encoding="utf-8")
-            fresh.replace(self._file)
+            with self._writing:                  # whoever comes last writes the newest text
+                fresh.write_text(self._text, encoding="utf-8")
+                fresh.replace(self._file)
         except OSError as exc:
             log.warning("the queue could not be saved: %s", exc)
 
@@ -199,9 +208,8 @@ class TargetQueue(_Run):
             except SessionError as exc:
                 state, reason = "failed", str(exc)
             finally:
-                with self._edit:
+                with self._editing():
                     t.state, t.reason = state, reason
-                    self._save()
             ended[state] += 1
         return "done", ", ".join(f"{n} {what}" for what, n in ended.items() if n)
 
@@ -220,7 +228,10 @@ class TargetQueue(_Run):
             if self._centring.state == "done":
                 return
             if self._centring.state == "failed":
-                self._begin(lambda _fitted: None, False)         # if it is the rig, the next target fails too
+                self._begin(lambda _fitted: None, False)         # raises when the rig itself is gone
+                last = self._centring.points[-1:]
+                if last and last[0].failed_at == "photo":        # the camera or the disk: the next target fails too
+                    raise QueueStopped(self._centring.message)
                 raise SessionError(self._centring.message)
             if self._page_stops() == stops:
                 raise QueueStopped(f"The mount stopped on the way to {t.name}.")

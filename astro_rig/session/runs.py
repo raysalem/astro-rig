@@ -197,6 +197,7 @@ class _Point:
     alt_deg: float
     state: str = "waiting"    # waiting, moving, settling, photo, solving, solved, failed, skipped
     reason: str = ""
+    failed_at: str = ""       # the state it was in when it failed
     photo: int | None = None
     labelled: int | None = None        # the same photo with names
     off_deg: float | None = None       # object to the middle of the photo
@@ -252,6 +253,7 @@ class _SkyRun(_Run):
         except Exception as exc:
             if not isinstance(exc, SessionError):
                 log.exception("%s point %d", type(self).__name__, p.n)
+            p.failed_at = p.state
             p.state, p.reason = "failed", str(exc) or type(exc).__name__
             raise SessionError(p.reason) from exc
         p.result = SolvedPoint(az, alt, when, shot, solved)
