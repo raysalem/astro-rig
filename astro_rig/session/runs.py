@@ -18,6 +18,8 @@ log = logging.getLogger("astro_rig.session")
 MIN_SOLVED = 3
 CENTRED_DEG, CENTRE_TRIES = 0.1, 3
 LOST_DEG = 5.0            # farther off than this is no pointing error: the mount was turned
+# Solved.code of a photo that will not solve next time either. After anything else, such as a timeout, it is tried again.
+NOT_RECOGNISED = {"cloud", "too_few_stars", "too_small", "no_focal", "no_match", "weak", "bad_photo"}
 ALIGN_SIZE = "S"          # 4752x3168 solves as well as 61 MP and downloads in 0.2 s
 
 
@@ -245,7 +247,8 @@ class _SkyRun(_Run):
             p.state = "solving"
             solved = wait_for(self._solve_aside(shot, cancel), cancel)
             if not solved.ok:
-                raise NotThisTarget(solved.reason or "The photo could not be solved.")
+                kind = NotThisTarget if solved.code in NOT_RECOGNISED else SessionError      # else the solver is broken
+                raise kind(solved.reason or "The photo could not be solved.")
         except Cancelled:
             p.state, p.reason = "failed", "Stopped."
             raise

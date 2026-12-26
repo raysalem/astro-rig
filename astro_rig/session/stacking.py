@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from typing import Callable
 
 from .ports import StackPort
-from .runs import Label, Solve, SolvedPoint, name_later
+from .runs import NOT_RECOGNISED, Label, Solve, SolvedPoint, name_later
 from .storage import PhotoStore
 from .worker import Cancelled, SessionError, plain
 
@@ -26,8 +26,6 @@ PREVIEW_S = 5.0           # while photos wait, a new picture of the stack at mos
 CLOSE_S = 30.0            # adding one photo and writing the files can take this long
 MIN_USED = 2              # fewer is no stack
 SOLVE_S = 60.0            # nobody waits beside the mount for these, unlike alignment
-# Solved.code of a photo that will not solve next time either. After anything else, such as a timeout, it is tried again.
-NOT_RECOGNISED = {"cloud", "too_few_stars", "too_small", "no_focal", "no_match", "weak", "bad_photo"}
 
 SolveFile = Callable[[Path, threading.Event], object | None]       # a photo's file -> Solved.solution or None
 
