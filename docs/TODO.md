@@ -1,5 +1,7 @@
 # TODO
 
+- [ ] Tracking: keep each target centred while the queue shoots it, and drop "The mount does not follow the sky yet" from the page. Owner, 2026-12-26: another branch, on the laptop, has it with other fixes. Merge that branch; do not build it again here. Not on GitHub yet: the seam is `TargetQueue._shoot`.
+
 Phases (see docs/DETAILS.md for the workflow):
 - Phase 0: hardware spikes (docs/plans/2026-12-20-phase0-spikes.md).
 - Phase 1: core CLI: site+time, home, goto alt/az, shoot, solve, fit the pointing model. Exit: solve-and-sync points within 1 deg.

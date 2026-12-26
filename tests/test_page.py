@@ -341,6 +341,32 @@ def test_the_dust_line_and_its_picture(page):
     wait_until(lambda: page.js("pinned") is None and text() == "")
 
 
+def test_the_queue_is_listed_reordered_and_shortened_on_the_page(page):
+    q = page.session.queue
+    for name, minutes in (("Vega", 10), ("Deneb", 3), ("M44", 60)):
+        q.add(name, minutes, "2" if name == "Vega" else None)
+    what = lambda: page.js("[...document.querySelectorAll('#queue .what')].map(e => e.textContent)")
+    press = lambda row, do: page.js(f"document.querySelectorAll('#queue li')[{row}].querySelector('[data-do={do}]').click()")
+    page.js("document.querySelector('#tab-queue').click()")
+    wait_until(lambda: what() == ["Vega \u00b7 10 min", "Deneb \u00b7 3 min", "M44 \u00b7 1 h"])
+    assert page.js("document.querySelector('#tab-queue').textContent") == "Queue (3)"
+    assert page.js("document.querySelector('#queue-text').textContent") == "1 h 13 min of photos to go."
+    assert page.js("document.querySelector('#queue-start').disabled")
+    assert page.js("document.querySelectorAll('#queue [data-do=up]')[0].disabled")
+    assert page.js("document.querySelectorAll('#queue [data-do=down]')[2].disabled")
+    press(2, "up")
+    wait_until(lambda: [w.split()[0] for w in what()] == ["Vega", "M44", "Deneb"])
+    press(0, "remove")
+    wait_until(lambda: [w.split()[0] for w in what()] == ["M44", "Deneb"])
+    q.targets[0].state, q.targets[0].reason = "failed", "Too low now."
+    wait_until(lambda: page.js("document.querySelector('#queue .how').textContent").endswith("not done \u00b7 Too low now."))
+    page.js("document.querySelector('#queue-clear').click()")
+    wait_until(lambda: [w.split()[0] for w in what()] == ["Deneb"])
+    press(0, "remove")
+    wait_until(lambda: not what() and page.js("document.querySelector('#tab-queue').textContent") == "Queue")
+    page.js("document.querySelector('#tab-align').click()")
+
+
 def test_nothing_can_be_done_or_breaks_before_the_first_status(page):
     """Last in this file: it loads the page again, with every message held back for 3 s."""
     page.command("Page.enable")
@@ -354,7 +380,7 @@ def test_nothing_can_be_done_or_breaks_before_the_first_status(page):
                                " && socket?.readyState === 1"), 10)
     free = page.js("""[...document.querySelectorAll('button, select, input')].filter(e => !e.disabled && e.offsetParent)
         .map(e => e.id)""")
-    assert set(free) == {"night", "stop", "tab-align", "tab-object", "tab-photos"}
+    assert set(free) == {"night", "stop", "tab-align", "tab-object", "tab-queue", "tab-photos"}
     page.js("document.querySelector('#pad').focus()")
     page.key("ArrowUp", 38)
     page.key("ArrowUp", 38, "keyUp")

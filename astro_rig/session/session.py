@@ -14,6 +14,7 @@ from astro_rig.mount import MountError, MountStopped
 
 from .place import Place, Site
 from .ports import CameraPort, MountPort, Shot, StackPort
+from .queue import QueueStopped, TargetQueue
 from .runs import (Alignment, Centring, CheckDust, Fitted, FitModel, Label, MarkDust, Objects, Plan, Position,
                    Solve)
 from .sequence import PhotoSequence
@@ -29,6 +30,7 @@ POLL_MOUNT_S = 0.4          # reading both axes takes about 0.16 s through the h
 CLOSE_WAIT_S = 45           # the longest exposure is 30 s; then download and put the settings back
 SUN_DOWN_ALT_DEG = -1.0     # the whole disc is below the horizon
 SPEEDS = ("slow", "medium", "fast")
+QUEUE_RUNS = "The queue is running: press STOP to take over."
 GOTO_RUNS = "GoTo running: press STOP to take over."
 NO_WATCHDOG = "The safety watch of this program has ended. Restart the program."
 NOT_LEVEL = "First confirm how the mount stood when it was switched on."
@@ -126,6 +128,10 @@ class Session:
         self.stacking = Stacking(self.photos, parts.new_stack, parts.solve, parts.label,
                                  lambda: self.alignment.running or self.centring.running)
         self.sequence = PhotoSequence(self, self.photos, data_dir / "photos", self.place.clock, self.stacking)
+        self._page_open = threading.Event()
+        self._page_open.set()                    # cleared when the page closes
+        self.queue = TargetQueue(self.centring, self.sequence, self._begin_for_queue, self._page_open,
+                                 data_dir / "queue.json")
         self._watchdog = threading.Thread(target=self._watch_hold, name="hold-watchdog", daemon=True)
         self._watchdog.start()
         self.sun = "unknown"        # "up", "down"
@@ -170,7 +176,7 @@ class Session:
                 log.error("THE MOUNT DID NOT CONFIRM THE STOP. Switch the mount off now.")
         except TimeoutError:
             log.error("THE MOUNT DID NOT ANSWER THE STOP. Switch the mount off now.")
-        runs = (self.alignment, self.centring, self.sequence)
+        runs = (self.queue, self.alignment, self.centring, self.sequence)
         for run in runs:
             run.join(1)
         if any(run.busy for run in runs):
@@ -189,7 +195,7 @@ class Session:
     # -- stop -------------------------------------------------------------------------------------
 
     def stop(self, reason: str = "", photos: bool = True) -> Future:
-        """Stop the mount, alignment, centring and (unless photos=False) the photo sequence.
+        """Stop the mount, alignment, centring and (unless photos=False) the photo sequence and the queue.
 
         Never waits for the queue and may be called from any thread.
 
@@ -203,6 +209,8 @@ class Session:
             port = self.mount.port
             number = self._begin_stop() if port is not None else 0
             unconfirmed = self._failed_no > 0
+            if photos:
+                self.queue.cancel()              # under the lock: it cannot start another run after this
         self.alignment.cancel()
         self.centring.cancel()
         if photos:
@@ -561,6 +569,8 @@ class Session:
     # -- site, time and objects -------------------------------------------------------------------
 
     def set_site(self, site: Site) -> None:
+        if self.queue.running:
+            raise SessionError(QUEUE_RUNS)
         if self.alignment.running or self.centring.running:
             raise SessionError(GOTO_RUNS)
         changed = site != self.place.site
@@ -613,6 +623,45 @@ class Session:
             self._stop_reason = ""
             self.sequence.start(shutter or None, count)
 
+    # -- queue ------------------------------------------------------------------------------------
+
+    def set_page_open(self, is_open: bool) -> None:
+        """Without a page nobody can press STOP: the queue goes on taking photos, but does not move the mount."""
+        (self._page_open.set if is_open else self._page_open.clear)()
+
+    def add_target(self, name: str, minutes: float, shutter: str | None) -> None:
+        if self.parts.objects is None:
+            raise SessionError(self.reasons()["object"])
+        if not any(o["name"] == name for o in self.parts.objects.listing(name, None)):
+            raise SessionError("That object is not in the list.")
+        self.queue.add(name, minutes, shutter or None)
+
+    def start_queue(self) -> None:
+        with self._lock:
+            self._refuse("queue")
+            offered = self._choices.get("shutter", ())
+            for t in self.queue.targets:
+                if t.state == "waiting" and t.shutter and t.shutter not in offered:
+                    raise SessionError(f"The camera does not offer the exposure {t.shutter} now ({t.name}).")
+            self._stop_reason = ""
+            self.queue.start()
+
+    def cancel_photos(self) -> None:
+        if self.queue.running:                   # these photos belong to its target
+            self.queue.skip()
+        else:
+            self.sequence.cancel()
+
+    def _begin_for_queue(self, start: Callable[[Fitted], None]) -> None:
+        with self._lock:
+            if self.queue.cancel_event.is_set():
+                raise Cancelled("Stopped.")
+            fitted = self.alignment.model
+            why = self._not_ready() or ("" if fitted else "The alignment was lost. Align again.")
+            if why:
+                raise QueueStopped(why)
+            start(fitted)
+
     # -- what the page shows ----------------------------------------------------------------------
 
     def _refuse(self, action: str) -> None:
@@ -620,8 +669,7 @@ class Session:
         if why:
             raise SessionError(why)
 
-    def reasons(self) -> dict[str, str]:
-        """Per action: why it cannot be done now, or "" when it can."""
+    def _mount_not_ready(self) -> str:
         mount = "" if self.mount.state == "ready" else "Connect the mount first."
         if not mount and not self._watchdog.is_alive():
             mount = NO_WATCHDOG
@@ -629,9 +677,17 @@ class Session:
             mount = "The last stop was not confirmed. Press STOP again."
         if not mount and not self._level_ok:
             mount = NOT_LEVEL
+        return mount
+
+    def _not_ready(self) -> str:
+        return self._mount_not_ready() or ("" if self.camera.state == "ready" else "Connect the camera first.")
+
+    def reasons(self) -> dict[str, str]:
+        """Per action: why it cannot be done now, or "" when it can."""
+        mount = self._mount_not_ready()
         camera = "" if self.camera.state == "ready" else "Connect the camera first."
         steering = GOTO_RUNS if self.alignment.running or self.centring.running or self._after_goto else ""
-        busy = ("Alignment is running." if self.alignment.running else
+        busy = (QUEUE_RUNS if self.queue.running else "Alignment is running." if self.alignment.running else
                 f"Going to {self.centring.name}." if self.centring.running else
                 "Photos are being taken." if self.sequence.running else "")
         held = "Release the arrow first." if self._hold else ""
@@ -639,11 +695,13 @@ class Session:
         never = self.alignment.missing() or self.place.missing()
         aligned = "" if self.alignment.state == "done" else "Align first."
         no_objects = "" if self.parts.objects else "Choosing an object is not in this build yet."
-        return {"jog": mount or steering or busy,
+        target = never or no_objects or aligned or moving
+        return {"jog": mount or (QUEUE_RUNS if self.queue.running else steering or busy),
                 "settings": camera or busy,
                 "shoot": camera or busy or held,
                 "align": never or moving,
-                "object": never or no_objects or aligned or moving}
+                "object": target,
+                "queue": target or ("" if self.queue.waiting else "Add a target first.")}
 
     def snapshot(self) -> dict:
         """Everything the page shows. Any thread; never touches a device."""
@@ -665,6 +723,7 @@ class Session:
             return {"simulated": self.parts.simulated, "stop": stop, "mount": mount, "camera": camera,
                     "alignment": self.alignment.view(), "centring": self.centring.view(),
                     "place": self.place.view(), "sun": self.sun, "sequence": self.sequence.view(),
+                    "queue": self.queue.view(),
                     "stack": self.stacking.view(),
                     "setups": {"names": sorted(self.setups.known, key=str.lower), "problems": self.setups.problems,
                                "current": self.setups.matching(settings) if settings else None},

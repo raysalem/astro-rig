@@ -54,13 +54,14 @@ function connect() {
     lastMessage = performance.now();
     const message = JSON.parse(event.data);
     if (message.type === "status") {
-      if (status?.sequence.state === "running" && message.sequence.state !== "running")
+      const queued = message.queue.state === "running";      // the view follows the queue by itself
+      if (!queued && status?.sequence.state === "running" && message.sequence.state !== "running")
         pinned = awaiting = message.sequence.photos.at(-1)?.id ?? null;       // stays until "Show live"
       if (message.stack.state === "done" && message.stack.photo != null && awaiting != null && pinned === awaiting) pinned = STACK;
       if (message.stack.state === "done" || pinned !== awaiting) awaiting = null;
       if (["running", "waiting"].includes(status?.alignment.state) && message.alignment.state === "done")
         pinned = message.alignment.points.findLast(p => p.photo != null)?.photo ?? null;
-      if (status?.centring.state === "running" && message.centring.state !== "running")
+      if (!queued && status?.centring.state === "running" && message.centring.state !== "running")
         pinned = message.centring.points.findLast(p => p.photo != null)?.photo ?? null;
       if (status?.alignment.state !== message.alignment.state) setTimeout(listObjects);   // what is in reach may change
       if (!status) setTimeout(listObjects);
@@ -282,6 +283,7 @@ function render() {
   renderAlign(status.alignment, why("align"), up);
   renderPlace(status.place, up);
   renderObject(status.centring, why("object"), up);
+  renderQueue(status.queue, camera, why("queue"), up);
   renderPhotos(status.sequence, camera, why("shoot"), up);
   renderView();
 }
@@ -472,7 +474,7 @@ function renderPhotos(q, camera, why, up) {
   show("photo-why", active ? photoError : why || photoError);
   toggle("photo-stop", active);
   $("photo-stop").disabled = !up;
-  const progress = `${q.taken} of ${q.count} photos taken`;
+  const progress = q.count ? `${q.taken} of ${q.count} photos taken` : `${q.taken} ${q.taken === 1 ? "photo" : "photos"} taken`;
   show("photo-text", [
     q.state === "idle" ? `Photos are saved in ${q.folder}.`
       : active ? `${progress}.`
@@ -484,6 +486,103 @@ function renderPhotos(q, camera, why, up) {
   shots($("stack"), s.photo == null ? [] : [{ id: STACK, src: s.photo, text: s.state === "done" ? "Stack" : "Stack so far" }]);
   shots($("photos"), taken().map(p => ({ id: p.id, out: p.state === "left_out",
     text: p.state === "left_out" ? `${p.name}: left out. ${p.reason}` : [p.name, PHOTO[p.state]].filter(Boolean).join(": ") })));
+}
+
+// ---- the queue ----------------------------------------------------------------------------------
+
+let queueError = "", addError = "", added = "";
+const TARGET = { waiting: "waiting", moving: "going there", photos: "taking photos", done: "done", failed: "not done", skipped: "skipped" };
+const minutes = m => m >= 60 ? `${Math.floor(m / 60)} h${Math.round(m % 60) ? ` ${Math.round(m % 60)} min` : ""}` : `${+m.toFixed(1)} min`;
+const clock = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+
+function renderQueue(q, camera, why, up) {
+  const active = q.state === "running", all = q.targets;
+  const waiting = all.filter(t => t.state === "waiting"), now = all.find(t => ["moving", "photos"].includes(t.state));
+  const ended = all.length - waiting.length - (now ? 1 : 0);
+  show("tab-queue", all.length - ended ? `Queue (${all.length - ended})` : "Queue");
+
+  const left = [...waiting, now].filter(Boolean).reduce((sum, t) => sum + t.minutes - t.spent_s / 60, 0);
+  const total = left > 0 ? `${minutes(Math.max(left, 0.1))} of photos to go.` : "";
+  show("queue-text", !all.length ? "The queue is empty. Choose an object, set the minutes and add it."
+    : active ? [q.waits_for_page ? "Waiting for a page before the mount moves." : now ? `${now.name}: ${TARGET[now.state]}.` : "Next target.", total].join(" ")
+    : [q.state === "done" ? `The queue has ended: ${q.message}.`
+      : q.state === "cancelled" ? "The queue was stopped. Start goes on from there."
+      : q.state === "failed" ? `The queue stopped: ${q.message}` : "", total].filter(Boolean).join(" "));
+
+  const list = $("queue");
+  while (list.children.length > all.length) list.lastChild.remove();
+  all.forEach((t, i) => {
+    let li = list.children[i];
+    if (!li || li.dataset.id !== String(t.id)) {
+      const fresh = queueRow(t);
+      if (li) li.replaceWith(fresh); else list.append(fresh);
+      li = fresh;
+    }
+    const put = (part, text) => { const el = li.querySelector(part); if (el.textContent !== text) el.textContent = text; };
+    const busy = t === now, over = !busy && t.state !== "waiting", place = waiting.indexOf(t);
+    li.className = busy ? "now" : over ? "ended" : "";
+    put(".n", `${i + 1}`);
+    put(".what", `${t.name} \u00b7 ${minutes(t.minutes)}`);
+    put(".how", [t.shutter ? WORDS.shutter(t.shutter) : "exposure as set", TARGET[t.state],
+      t.taken || t.spent_s ? `${clock(t.spent_s)} of ${clock(Math.round(t.minutes * 60))}, ${t.taken} ${t.taken === 1 ? "photo" : "photos"}` : "",
+      t.reason].filter(Boolean).join(" \u00b7 "));
+    const bar = li.querySelector("progress");
+    bar.hidden = !t.spent_s;
+    bar.value = t.spent_s / (t.minutes * 60);
+    const button = (action, visible, can) => { const b = li.querySelector(`[data-do=${action}]`); b.hidden = !visible; b.disabled = !up || !can; };
+    button("up", t.state === "waiting", place > 0);
+    button("down", t.state === "waiting", place < waiting.length - 1);
+    button("again", over, true);
+    button("remove", !busy, true);
+  });
+
+  toggle("queue-start", !active);
+  enable("queue-start", why);
+  $("queue-start").classList.toggle("primary", !why);
+  toggle("queue-skip", active);
+  $("queue-skip").disabled = !up || !now;
+  toggle("queue-stop", active);
+  $("queue-stop").disabled = !up;
+  toggle("queue-clear", ended > 0);
+  $("queue-clear").disabled = !up;
+  show("queue-why", [active || !all.length ? "" : why, queueError].filter(Boolean).join(" "));
+
+  const select = $("queue-shutter"), values = camera.choices.shutter || [], had = select.value;
+  fill(select, ["", ...values], v => v ? WORDS.shutter(v) : "As the camera is set");
+  select.value = values.includes(had) ? had : "";
+  const no = !up ? NO_LINK : !objects.some(o => o.name === chosen) ? "Choose an object from the list." : "";
+  enable("queue-add", no);
+  show("queue-add-why", addError || added);
+}
+
+function queueRow(t) {
+  const li = document.createElement("li"), row = document.createElement("div"), text = document.createElement("div");
+  li.dataset.id = t.id;
+  const part = (tag, name) => { const el = document.createElement(tag); el.className = name; return el; };
+  text.append(part("div", "what"), part("div", "how"));
+  row.className = "row";
+  for (const [action, label, title] of [["up", "\u2191", "Earlier"], ["down", "\u2193", "Later"], ["again", "Again", "Shoot again"], ["remove", "\u00d7", "Remove"]]) {
+    const b = document.createElement("button");
+    b.dataset.do = action;
+    b.textContent = label;
+    b.title = title;
+    b.setAttribute("aria-label", `${title}: ${t.name}`);
+    b.onclick = () => queue(`row/${action}`, { id: t.id });
+    row.append(b);
+  }
+  const bar = document.createElement("progress");
+  bar.max = 1;
+  bar.setAttribute("aria-label", `Time on ${t.name}`);
+  li.append(part("span", "n"), text, row, bar);
+  return li;
+}
+
+async function queue(action, body) {
+  if (!online()) return;
+  queueError = "";
+  if (action === "start") pinned = null;
+  try { await post(`/api/queue/${action}`, body); } catch (e) { queueError = e.message; }
+  render();
 }
 
 const PHOTO = { "": "", waiting: "waiting for the stack", working: "being added", used: "used" };
@@ -763,6 +862,20 @@ $("object-photos").onclick = () => {
   $("photo-start").focus();
 };
 
+$("queue-form").onsubmit = async event => {
+  event.preventDefault();
+  if (!online()) return;
+  const name = chosen, time = $("queue-minutes").valueAsNumber;
+  addError = added = "";
+  try {
+    await post("/api/queue/add", { name, minutes: time, shutter: $("queue-shutter").value || null });
+    added = `${name} added for ${minutes(time)}.`;
+  } catch (e) { addError = e.message; }
+  render();
+};
+for (const action of ["start", "skip", "stop", "clear"]) $(`queue-${action}`).onclick = () => queue(action);
+$("queue-find").onclick = () => { openTab("object"); $("object-search").focus(); };
+
 $("photo-start").onclick = async () => {
   pinned = null;
   photoError = "";
@@ -818,7 +931,7 @@ $("setup-form").onsubmit = async event => {
 
 // ---- tab and night mode are remembered in this browser ------------------------------------------
 
-const TABS = ["align", "object", "photos"];
+const TABS = ["align", "object", "queue", "photos"];
 function openTab(name) {
   for (const t of TABS) {
     $(`tab-${t}`).setAttribute("aria-selected", t === name);

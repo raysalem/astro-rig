@@ -157,14 +157,14 @@ class PhotoStore:
             return jpeg                       # not readable here; the browser may still show it
 
 
-def photo_folder(folder: Path) -> Path:
-    """Where a photo taken now is saved: one folder per day."""
-    return folder / date.today().isoformat()
+def photo_folder(folder: Path, into: str = "") -> Path:
+    """Where a photo taken now is saved: one folder per day, and in it one per target of the queue."""
+    return folder / date.today().isoformat() / into
 
 
-def save_photo(folder: Path, name: str, jpeg: bytes) -> Path:
-    """Write under folder/<date>/ and never over an existing file."""
-    day = photo_folder(folder)
+def save_photo(folder: Path, name: str, jpeg: bytes, into: str = "") -> Path:
+    """Write under folder/<date>/<into>/ and never over an existing file."""
+    day = photo_folder(folder, into)
     day.mkdir(parents=True, exist_ok=True)
     base = Path(re.sub(r"[^\w.\-]", "_", Path(name).name) or "photo.jpg")
     for n in range(10000):

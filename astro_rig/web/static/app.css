@@ -61,7 +61,7 @@ figcaption > span { flex: 1 1 240px; overflow-wrap: anywhere; }
 
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
 .actions label { display: flex; align-items: center; gap: var(--space-2); }
-#photo-count, #site-form input { width: 112px; }
+#photo-count, #queue-minutes, #site-form input { width: 112px; }
 .search { display: flex; align-items: center; gap: var(--space-2); width: 100%; }
 .search input { flex: 1; max-width: 320px; }
 .objects { list-style: none; width: 100%; max-height: 264px; overflow-y: auto; border: var(--border); border-radius: var(--radius); }
@@ -69,6 +69,20 @@ figcaption > span { flex: 1 1 240px; overflow-wrap: anywhere; }
 .objects label { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); min-height: 32px; padding: var(--space-1) var(--space-3); }
 .objects label:has(:checked) { background: var(--surface-2); }
 .objects span:last-child { color: var(--text-muted); text-align: right; }
+.queue { list-style: none; width: 100%; border: var(--border); border-radius: var(--radius); }
+.queue:empty { display: none; }
+.queue li { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; align-items: center; gap: var(--space-1) var(--space-3); padding: var(--space-2) var(--space-3); }
+.queue li + li { border-top: var(--border); }
+.queue li.now { background: var(--surface-2); }
+.queue li.ended .what { color: var(--text-muted); }
+.queue .n { color: var(--text-muted); text-align: right; }
+.queue .how { color: var(--text-muted); overflow-wrap: anywhere; }
+.queue .row { display: flex; gap: var(--space-1); }
+.queue .row button { min-width: var(--control-h); padding: 0 var(--space-2); }
+.queue progress { grid-column: 2 / -1; width: 100%; height: 4px; appearance: none; border: 0; background: var(--line); }
+.queue progress::-webkit-progress-bar { background: var(--line); }
+.queue progress::-webkit-progress-value { background: var(--accent); }
+.queue progress::-moz-progress-bar { background: var(--accent); }
 .shots { display: flex; flex-wrap: wrap; gap: var(--space-3); list-style: none; }
 .shots li { width: 120px; }
 .shots p { overflow-wrap: anywhere; }

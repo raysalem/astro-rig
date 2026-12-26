@@ -36,6 +36,7 @@
     <div class="tabs" role="tablist" aria-label="Task">
       <button role="tab" id="tab-align" aria-controls="panel-align">Align</button>
       <button role="tab" id="tab-object" aria-controls="panel-object">Object</button>
+      <button role="tab" id="tab-queue" aria-controls="panel-queue">Queue</button>
       <button role="tab" id="tab-photos" aria-controls="panel-photos">Photos</button>
     </div>
 
@@ -98,9 +99,29 @@
         <button id="object-photos" hidden disabled>Take photos</button>
         <span class="why" id="object-why"></span>
       </div>
+      <form id="queue-form" class="actions">
+        <label>Minutes <input id="queue-minutes" type="number" min="0.1" max="600" step="any" value="10" required></label>
+        <label>Exposure <select id="queue-shutter"></select></label>
+        <button type="submit" id="queue-add" disabled>Add to queue</button>
+        <span class="why" id="queue-add-why" role="status"></span>
+      </form>
       <p id="object-text"></p>
       <ol id="tries" class="shots"></ol>
       <p class="why" id="trails"></p>
+    </div>
+
+    <div class="pane" role="tabpanel" id="panel-queue" aria-labelledby="tab-queue" hidden>
+      <p id="queue-text"></p>
+      <ol id="queue" class="queue"></ol>
+      <div class="actions">
+        <button id="queue-start" disabled>Start queue</button>
+        <button id="queue-skip" hidden disabled>Skip target</button>
+        <button id="queue-stop" hidden disabled>Stop queue</button>
+        <button id="queue-find">Add targets</button>
+        <button id="queue-clear" hidden disabled>Clear ended</button>
+        <span class="why" id="queue-why"></span>
+      </div>
+      <p class="why">Targets are shot from top to bottom. The time counts from the first photo; going there comes on top. A target that is too low or cannot be reached when its turn comes is passed over.</p>
     </div>
 
     <div class="pane" role="tabpanel" id="panel-photos" aria-labelledby="tab-photos" hidden>

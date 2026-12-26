@@ -51,6 +51,16 @@ class Target(BaseModel):
     name: str = Field(max_length=100)
 
 
+class QueueTarget(BaseModel):
+    name: str = Field(max_length=100)
+    minutes: float
+    shutter: str | None = Field(None, max_length=20)
+
+
+class QueueRow(BaseModel):
+    id: int
+
+
 class Choice(BaseModel):
     n: int
     use: bool | None
@@ -181,7 +191,28 @@ def create_app(session: Session, version: str, port: int = PORT) -> FastAPI:
 
     @app.post("/api/photos/cancel", status_code=202)
     async def cancel_photos():
-        session.sequence.cancel()
+        session.cancel_photos()
+        return {}
+
+    @app.post("/api/queue/add")
+    async def add_target(body: QueueTarget):
+        await asyncio.to_thread(session.add_target, body.name, body.minutes, body.shutter)
+        return {}
+
+    @app.post("/api/queue/row/{action}")
+    async def change_target(action: Literal["remove", "up", "down", "again"], body: QueueRow):
+        queue = session.queue
+        await asyncio.to_thread({"remove": queue.remove, "again": queue.again, "up": lambda n: queue.move(n, -1),
+                                 "down": lambda n: queue.move(n, 1)}[action], body.id)
+        return {}
+
+    @app.post("/api/queue/{action}", status_code=202)
+    async def run_queue(action: Literal["start", "skip", "stop", "clear"]):
+        if action == "stop":
+            session.stop("The queue was stopped.")
+        else:
+            await asyncio.to_thread({"start": session.start_queue, "skip": session.queue.skip,
+                                     "clear": session.queue.clear_ended}[action])
         return {}
 
     @app.post("/api/stack/choose", status_code=202)
@@ -199,6 +230,7 @@ def create_app(session: Session, version: str, port: int = PORT) -> FastAPI:
         if old is not None:
             session.stop("The page was opened a second time.", photos=False)
             session.set_live(False)
+        session.set_page_open(True)
         sending = asyncio.Lock()
 
         async def send(message: dict) -> None:
@@ -237,6 +269,7 @@ def create_app(session: Session, version: str, port: int = PORT) -> FastAPI:
                 pusher.cancel()
             if page is sock:
                 page = None
+                session.set_page_open(False)     # first: the queue must not set off after this stop
                 session.stop(photos=False)
                 session.set_live(False)
 
