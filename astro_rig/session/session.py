@@ -128,10 +128,11 @@ class Session:
         self.stacking = Stacking(self.photos, parts.new_stack, parts.solve, parts.label,
                                  lambda: self.alignment.running or self.centring.running)
         self.sequence = PhotoSequence(self, self.photos, data_dir / "photos", self.place.clock, self.stacking)
+        self._page_stops = 0
         self._page_open = threading.Event()
         self._page_open.set()                    # cleared when the page closes
         self.queue = TargetQueue(self.centring, self.sequence, self._begin_for_queue, self._page_open,
-                                 data_dir / "queue.json")
+                                 lambda: self._page_stops, data_dir / "queue.json")
         self._watchdog = threading.Thread(target=self._watch_hold, name="hold-watchdog", daemon=True)
         self._watchdog.start()
         self.sun = "unknown"        # "up", "down"
@@ -211,6 +212,8 @@ class Session:
             unconfirmed = self._failed_no > 0
             if photos:
                 self.queue.cancel()              # under the lock: it cannot start another run after this
+            else:
+                self._page_stops += 1
         self.alignment.cancel()
         self.centring.cancel()
         if photos:
@@ -627,7 +630,8 @@ class Session:
 
     def set_page_open(self, is_open: bool) -> None:
         """Without a page nobody can press STOP: the queue goes on taking photos, but does not move the mount."""
-        (self._page_open.set if is_open else self._page_open.clear)()
+        with self._lock:
+            (self._page_open.set if is_open else self._page_open.clear)()
 
     def add_target(self, name: str, minutes: float, shutter: str | None) -> None:
         if self.parts.objects is None:
@@ -647,12 +651,16 @@ class Session:
             self.queue.start()
 
     def cancel_photos(self) -> None:
-        if self.queue.running:                   # these photos belong to its target
-            self.queue.skip()
+        if self.queue.running:                   # nothing called "stop" may send the mount to the next target
+            self.stop("The queue was stopped.")
         else:
             self.sequence.cancel()
 
-    def _begin_for_queue(self, start: Callable[[Fitted], None]) -> None:
+    def skip_target(self) -> None:
+        with self._lock:
+            self.queue.skip()
+
+    def _begin_for_queue(self, start: Callable[[Fitted], None], moves: bool) -> bool:
         with self._lock:
             if self.queue.cancel_event.is_set():
                 raise Cancelled("Stopped.")
@@ -660,7 +668,10 @@ class Session:
             why = self._not_ready() or ("" if fitted else "The alignment was lost. Align again.")
             if why:
                 raise QueueStopped(why)
+            if moves and not self._page_open.is_set():
+                return False
             start(fitted)
+            return True
 
     # -- what the page shows ----------------------------------------------------------------------
 

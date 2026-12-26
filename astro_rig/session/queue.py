@@ -18,6 +18,7 @@ log = logging.getLogger("astro_rig.session")
 
 MAX_MINUTES, MAX_TARGETS = 600.0, 50
 ENDED = ("done", "failed", "skipped")
+REOPEN_S = 2.0            # after a page was closed or opened again, before the mount sets off once more
 CHANGED = "That target is not waiting any more."
 
 
@@ -44,15 +45,17 @@ class Target:
 class TargetQueue(_Run):
     """Uses the same centring and photo runs as the page, one after the other.
 
-    `begin(start)` runs start(alignment) unless a stop came first or the rig cannot be used; it raises then.
-    `page_open` is clear while no page is connected: the mount does not set off when nobody could press STOP.
+    `begin(start, moves)` runs start(alignment) under the lock of STOP. It raises when a stop came first or the rig
+    cannot be used, and gives False when a move has to wait: no page is open, so nobody could press STOP.
+    `page_stops` counts the stops that only a closed or a second page caused.
     """
 
-    def __init__(self, centring: Centring, sequence: PhotoSequence, begin: Callable[[Callable[[Fitted], None]], None],
-                 page_open: threading.Event, file: Path):
+    def __init__(self, centring: Centring, sequence: PhotoSequence, begin: Callable[[Callable[[Fitted], None], bool], bool],
+                 page_open: threading.Event, page_stops: Callable[[], int], file: Path):
         super().__init__(centring.rig, centring.photos)
         self._centring, self._sequence, self._begin, self._page_open = centring, sequence, begin, page_open
-        self._file = file
+        self._page_stops, self._file = page_stops, file
+        self._last_id = 0
         self._edit = threading.RLock()
         self._skip: int | None = None            # id of the target to leave
         self._shooting_since: float | None = None
@@ -67,7 +70,7 @@ class TargetQueue(_Run):
         with self._edit:
             if len(self.targets) >= MAX_TARGETS:
                 raise SessionError(f"The queue holds at most {MAX_TARGETS} targets.")
-            self.targets.append(Target(max((t.id for t in self.targets), default=0) + 1, name, minutes, shutter))
+            self.targets.append(Target(self._new_id(), name, minutes, shutter))
             self._save()
 
     def remove(self, tid: int) -> None:
@@ -109,6 +112,10 @@ class TargetQueue(_Run):
     def waiting(self) -> bool:
         return any(t.state == "waiting" for t in list(self.targets))
 
+    def _new_id(self) -> int:
+        self._last_id += 1                       # never used twice: the page keeps its rows by it
+        return self._last_id
+
     def _find(self, tid: int) -> Target:
         for t in self.targets:
             if t.id == tid:
@@ -118,9 +125,9 @@ class TargetQueue(_Run):
     def _load(self) -> None:
         try:
             saved = json.loads(self._file.read_text(encoding="utf-8"))
-            self.targets = [Target(n, str(t["name"]), min(float(t["minutes"]), MAX_MINUTES), t.get("shutter"),
+            self.targets = [Target(self._new_id(), str(t["name"]), min(float(t["minutes"]), MAX_MINUTES), t.get("shutter"),
                                    spent_s=float(t.get("spent_s", 0)), taken=int(t.get("taken", 0)))
-                            for n, t in enumerate(saved, 1) if float(t["minutes"]) > 0]
+                            for t in saved if float(t["minutes"]) > 0]
         except FileNotFoundError:
             pass
         except Exception as exc:
@@ -141,11 +148,10 @@ class TargetQueue(_Run):
     # -- the run ----------------------------------------------------------------------------------
 
     def start(self) -> None:
-        self._skip = None
         self._launch()
 
     def skip(self) -> None:
-        """Leave the current target and go on with the next one."""
+        """Leave the current target and go on with the next one. Under the lock of `begin`."""
         with self._edit:
             t = next((t for t in self.targets if t.state in ("moving", "photos")), None)
             if not self.running or t is None:
@@ -155,10 +161,14 @@ class TargetQueue(_Run):
         self._sequence.cancel()
 
     def view(self) -> dict:
+        with self._edit:
+            return self._view()
+
+    def _view(self) -> dict:
         since = self._shooting_since
         now_s = time.monotonic() - since if since is not None else 0.0
         rows = []
-        for t in list(self.targets):
+        for t in self.targets:
             here = t.state == "photos"
             spent = min(t.spent_s + (now_s if here else 0.0), t.minutes * 60)
             rows.append({"id": t.id, "name": t.name, "minutes": t.minutes, "shutter": t.shutter, "state": t.state,
@@ -176,7 +186,7 @@ class TargetQueue(_Run):
                 t = next((t for t in self.targets if t.state == "waiting"), None)
                 if t is None:
                     break
-                t.state, t.reason = "moving", ""
+                t.state, t.reason, self._skip = "moving", "", None
             state, reason = "waiting", ""        # after a stop it waits, and goes on from where it was
             try:
                 self._go(t)
@@ -199,21 +209,30 @@ class TargetQueue(_Run):
         while True:
             while not self._page_open.wait(0.1):
                 self._check(t)
-            self._check(t)
-            self._begin(lambda fitted: self._centring.start(t.name, fitted))
+            stops = self._page_stops()
+
+            def start(fitted: Fitted) -> None:
+                self._check(t)
+                self._centring.start(t.name, fitted)
+            if not self._begin(start, True):
+                continue
             self._follow(self._centring, t)
             if self._centring.state == "done":
                 return
             if self._centring.state == "failed":
+                self._begin(lambda _fitted: None, False)         # if it is the rig, the next target fails too
                 raise SessionError(self._centring.message)
-            # Cancelled, but not by a stop or a skip: the page was closed or loaded again. Once more, then.
+            if self._page_stops() == stops:
+                raise QueueStopped(f"The mount stopped on the way to {t.name}.")
+            self.cancel_event.wait(REOPEN_S)     # a page was closed or opened again: once more, then
 
     def _shoot(self, t: Target) -> None:
         def start(_fitted: Fitted) -> None:
+            self._check(t)
             self._sequence.start(t.shutter, 0, seconds=t.minutes * 60 - t.spent_s, into=folder_name(t.name))
             self._shooting_since = time.monotonic()
             t.state = "photos"
-        self._begin(start)
+        self._begin(start, False)
         try:
             self._follow(self._sequence, t)
         finally:
@@ -222,7 +241,7 @@ class TargetQueue(_Run):
                 t.taken += self._sequence.taken
                 self._shooting_since, t.state = None, "moving"
         if self._sequence.state != "done":
-            raise SessionError(self._sequence.message)
+            raise QueueStopped(self._sequence.message)           # camera or disk: this target and the rest wait
 
     def _follow(self, run: _Run, t: Target) -> None:
         """Wait until the run has ended and put the camera back. A stop or a skip has cancelled it already."""
@@ -234,7 +253,6 @@ class TargetQueue(_Run):
         if self.cancel_event.is_set():
             raise Cancelled("Stopped.")
         if self._skip == t.id:
-            self._skip = None
             raise _Skipped
 
 

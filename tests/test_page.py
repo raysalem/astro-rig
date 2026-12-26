@@ -348,6 +348,7 @@ def test_the_queue_is_listed_reordered_and_shortened_on_the_page(page):
     what = lambda: page.js("[...document.querySelectorAll('#queue .what')].map(e => e.textContent)")
     press = lambda row, do: page.js(f"document.querySelectorAll('#queue li')[{row}].querySelector('[data-do={do}]').click()")
     page.js("document.querySelector('#tab-queue').click()")
+    assert page.js("[59.4, 59.7, 119.7, 0.3, 73].map(minutes)") == ["59.4 min", "1 h", "2 h", "0.3 min", "1 h 13 min"]
     wait_until(lambda: what() == ["Vega \u00b7 10 min", "Deneb \u00b7 3 min", "M44 \u00b7 1 h"])
     assert page.js("document.querySelector('#tab-queue').textContent") == "Queue (3)"
     assert page.js("document.querySelector('#queue-text').textContent") == "1 h 13 min of photos to go."

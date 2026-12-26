@@ -211,7 +211,7 @@ def create_app(session: Session, version: str, port: int = PORT) -> FastAPI:
         if action == "stop":
             session.stop("The queue was stopped.")
         else:
-            await asyncio.to_thread({"start": session.start_queue, "skip": session.queue.skip,
+            await asyncio.to_thread({"start": session.start_queue, "skip": session.skip_target,
                                      "clear": session.queue.clear_ended}[action])
         return {}
 

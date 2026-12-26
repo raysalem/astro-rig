@@ -5,6 +5,7 @@ import time
 import pytest
 from fake_ports import make_session, solved, wait_until
 
+from astro_rig.mount import MountStopped
 from astro_rig.session.queue import TargetQueue, folder_name
 from astro_rig.session.worker import SessionError
 
@@ -116,14 +117,13 @@ def test_stop_on_the_way_does_not_start_the_photos(make):
     assert s.queue.state == "cancelled" and s.sequence.state == "idle" and rows(s) == [("M1", "waiting")]
 
 
-@pytest.mark.parametrize("how", ["skip", "stop photos"])
-def test_skip_goes_on_with_the_next_target(make, how):
+def test_skip_goes_on_with_the_next_target(make):
     s = make()
     s.add_target("M1", 5, None)
     s.add_target("Vega", 0.002, None)
     s.start_queue()
     wait_until(lambda: s.sequence.taken >= 1)
-    s.queue.skip() if how == "skip" else s.cancel_photos()
+    s.skip_target()
     ended(s)
     assert rows(s) == [("M1", "skipped"), ("Vega", "done")]
 
@@ -202,7 +202,7 @@ def test_editing_and_refusals(make):
     with pytest.raises(SessionError):
         s.queue.remove(99)
     with pytest.raises(SessionError):
-        s.queue.skip()
+        s.skip_target()
 
 
 def test_an_exposure_the_camera_lacks_is_said_before_the_start(make):
@@ -218,10 +218,10 @@ def test_what_is_left_survives_a_restart_and_a_broken_file_does_not_hurt(make, t
     s.start_queue()
     ended(s)
     s.add_target("Vega", 180, "2")
-    again = TargetQueue(s.centring, s.sequence, lambda start: None, threading.Event(), tmp_path / "queue.json")
+    again = TargetQueue(s.centring, s.sequence, lambda start, moves: True, threading.Event(), lambda: 0, tmp_path / "queue.json")
     assert [(t.name, t.minutes, t.shutter, t.state) for t in again.targets] == [("Vega", 180.0, "2", "waiting")]
     (tmp_path / "queue.json").write_text("{", encoding="utf-8")
-    assert TargetQueue(s.centring, s.sequence, lambda start: None, threading.Event(), tmp_path / "queue.json").targets == []
+    assert TargetQueue(s.centring, s.sequence, lambda start, moves: True, threading.Event(), lambda: 0, tmp_path / "queue.json").targets == []
 
 
 def test_again_and_clear(make):
@@ -238,3 +238,82 @@ def test_again_and_clear(make):
 
 def test_folder_names_are_safe():
     assert folder_name("NGC 869/884") == "NGC_869_884" and folder_name("../..") == "target"
+
+
+def before_begin(s, act, nth):
+    """Run act() in the gap just before the queue's nth begin: where a skip or a closing page could get lost."""
+    begin, calls = s.queue._begin, []
+
+    def late(start, moves):
+        calls.append(moves)
+        if len(calls) == nth:
+            act()
+        return begin(start, moves)
+    s.queue._begin = late
+
+
+def test_a_skip_between_the_move_and_the_photos_counts(make):
+    s = make()
+    s.add_target("M1", 5, None)
+    s.add_target("Vega", 0.002, None)
+    before_begin(s, s.skip_target, 2)
+    s.start_queue()
+    ended(s)
+    assert rows(s) == [("M1", "skipped"), ("Vega", "done")] and s.queue.targets[0].taken == 0
+
+
+def test_a_page_that_closes_just_before_the_move_holds_it_back(make):
+    s = make()
+    s.add_target("M1", 0.002, None)
+    before_begin(s, lambda: (s.set_page_open(False), s.stop(photos=False)), 1)
+    s.start_queue()
+    time.sleep(0.4)
+    assert gotos(s) == [] and s.queue.running
+    s.set_page_open(True)
+    ended(s)
+    assert rows(s) == [("M1", "done")] and gotos(s) == [50.0]
+
+
+def test_a_camera_failure_ends_the_queue_and_keeps_every_target(make, tmp_path):
+    s = make()
+    s.add_target("M1", 5, None)
+    s.add_target("Vega", 5, None)
+    s.start_queue()
+    wait_until(lambda: s.sequence.taken >= 2)
+    s.fc.shoot_error = "The camera does not answer."
+    ended(s)
+    assert s.queue.state == "failed" and "does not answer" in s.queue.message
+    assert rows(s) == [("M1", "waiting"), ("Vega", "waiting")] and gotos(s) == [50.0]
+    assert s.queue.targets[0].taken >= 2 and "Vega" in (tmp_path / "queue.json").read_text(encoding="utf-8")
+
+
+def test_a_move_the_mount_ends_itself_is_not_tried_for_ever(make):
+    s = make()
+    s.add_target("M1", 1, None)
+
+    def stopped(az, alt, cancel):
+        s.fm.log.append(("goto", az, alt))
+        raise MountStopped("stopped")
+    s.fm.goto = stopped
+    s.start_queue()
+    ended(s)
+    assert s.queue.state == "failed" and gotos(s) == [50.0] and rows(s) == [("M1", "waiting")]
+
+
+def test_stop_photos_stops_the_queue_and_moves_nothing(make):
+    s = make()
+    s.add_target("M1", 5, None)
+    s.add_target("Vega", 5, None)
+    s.start_queue()
+    wait_until(lambda: s.sequence.taken >= 1)
+    s.cancel_photos()
+    ended(s)
+    assert s.queue.state == "cancelled" and gotos(s) == [50.0]
+
+
+def test_ids_are_not_used_twice(make):
+    s = make(align=False)
+    s.add_target("M1", 1, None)
+    s.queue.remove(1)
+    s.add_target("Vega", 1, None)
+    assert s.queue.targets[0].id == 2

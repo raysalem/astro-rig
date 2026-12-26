@@ -472,7 +472,7 @@ function renderPhotos(q, camera, why, up) {
   enable("photo-start", why);
   $("photo-start").classList.toggle("primary", !why);
   show("photo-why", active ? photoError : why || photoError);
-  toggle("photo-stop", active);
+  toggle("photo-stop", active && status.queue.state !== "running");     // the queue has its own Stop and Skip
   $("photo-stop").disabled = !up;
   const progress = q.count ? `${q.taken} of ${q.count} photos taken` : `${q.taken} ${q.taken === 1 ? "photo" : "photos"} taken`;
   show("photo-text", [
@@ -492,7 +492,10 @@ function renderPhotos(q, camera, why, up) {
 
 let queueError = "", addError = "", added = "";
 const TARGET = { waiting: "waiting", moving: "going there", photos: "taking photos", done: "done", failed: "not done", skipped: "skipped" };
-const minutes = m => m >= 60 ? `${Math.floor(m / 60)} h${Math.round(m % 60) ? ` ${Math.round(m % 60)} min` : ""}` : `${+m.toFixed(1)} min`;
+const minutes = m => {
+  const all = Math.round(m);
+  return all < 60 ? `${+m.toFixed(1)} min` : `${Math.floor(all / 60)} h${all % 60 ? ` ${all % 60} min` : ""}`;
+};
 const clock = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 
 function renderQueue(q, camera, why, up) {
