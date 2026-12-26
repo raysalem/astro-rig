@@ -13,7 +13,7 @@ from typing import Callable
 
 from .runs import Centring, Fitted, _Run
 from .sequence import PhotoSequence
-from .worker import Cancelled, SessionError
+from .worker import Cancelled, NotThisTarget, SessionError
 
 log = logging.getLogger("astro_rig.session")
 
@@ -203,9 +203,7 @@ class TargetQueue(_Run):
                 state = "done"
             except _Skipped:
                 state = "skipped"
-            except (Cancelled, QueueStopped):
-                raise
-            except SessionError as exc:
+            except NotThisTarget as exc:         # anything else ends the queue, and every target keeps waiting
                 state, reason = "failed", str(exc)
             finally:
                 with self._editing():
@@ -229,10 +227,7 @@ class TargetQueue(_Run):
                 return
             if self._centring.state == "failed":
                 self._begin(lambda _fitted: None, False)         # raises when the rig itself is gone
-                last = self._centring.points[-1:]
-                if last and last[0].failed_at == "photo":        # the camera or the disk: the next target fails too
-                    raise QueueStopped(self._centring.message)
-                raise SessionError(self._centring.message)
+                raise (NotThisTarget if self._centring.only_this_target else QueueStopped)(self._centring.message)
             if self._page_stops() == stops:
                 raise QueueStopped(f"The mount stopped on the way to {t.name}.")
             self.cancel_event.wait(REOPEN_S)     # a page was closed or opened again: once more, then

@@ -20,7 +20,7 @@ from .runs import (Alignment, Centring, CheckDust, Fitted, FitModel, Label, Mark
 from .sequence import PhotoSequence
 from .stacking import SolveFile, Stacking
 from .storage import PhotoStore, SetupFiles, Setups
-from .worker import Cancelled, DeviceWorker, SessionError, plain
+from .worker import Cancelled, DeviceWorker, NotThisTarget, SessionError, plain
 
 log = logging.getLogger("astro_rig.session")
 
@@ -395,7 +395,7 @@ class Session:
                 raise SessionError("The site is not known, so the way cannot be checked against the Sun.")
             why = self.parts.sun_check(self._position(port), az_deg, alt_deg, self.alignment.model)
             if why:
-                raise SessionError(why)
+                raise NotThisTarget(why)
 
         def action(port: MountPort) -> None:
             if cancel.is_set():

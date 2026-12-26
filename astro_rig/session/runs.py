@@ -11,7 +11,7 @@ from typing import Any, Callable, Mapping, NamedTuple, Protocol, Sequence
 from .place import Clock
 from .ports import DustFound, Shot, Solved
 from .storage import PhotoStore
-from .worker import Cancelled, SessionError, plain
+from .worker import Cancelled, NotThisTarget, SessionError, plain
 
 log = logging.getLogger("astro_rig.session")
 
@@ -197,7 +197,6 @@ class _Point:
     alt_deg: float
     state: str = "waiting"    # waiting, moving, settling, photo, solving, solved, failed, skipped
     reason: str = ""
-    failed_at: str = ""       # the state it was in when it failed
     photo: int | None = None
     labelled: int | None = None        # the same photo with names
     off_deg: float | None = None       # object to the middle of the photo
@@ -246,16 +245,15 @@ class _SkyRun(_Run):
             p.state = "solving"
             solved = wait_for(self._solve_aside(shot, cancel), cancel)
             if not solved.ok:
-                raise SessionError(solved.reason or "The photo could not be solved.")
+                raise NotThisTarget(solved.reason or "The photo could not be solved.")
         except Cancelled:
             p.state, p.reason = "failed", "Stopped."
             raise
         except Exception as exc:
             if not isinstance(exc, SessionError):
                 log.exception("%s point %d", type(self).__name__, p.n)
-            p.failed_at = p.state
             p.state, p.reason = "failed", str(exc) or type(exc).__name__
-            raise SessionError(p.reason) from exc
+            raise (NotThisTarget if isinstance(exc, NotThisTarget) else SessionError)(p.reason) from exc
         p.result = SolvedPoint(az, alt, when, shot, solved)
         p.state = "solved"
         return p.result
@@ -431,11 +429,12 @@ class Centring(_SkyRun):
         super().__init__(rig, photos, solve, label, clock, settle_s)
         self._objects = objects
         self.name = ""
+        self.only_this_target = False            # why it failed says nothing about the next target
         self._fitted: Fitted | None = None
 
     def start(self, name: str, fitted: Fitted) -> None:
         self._drop()
-        self.name, self._fitted = name, fitted
+        self.name, self._fitted, self.only_this_target = name, fitted, False
         self._launch()
 
     def view(self) -> dict:
@@ -445,11 +444,24 @@ class Centring(_SkyRun):
                 "centred": off is not None and off <= CENTRED_DEG}
 
     def _work(self, original):
+        try:
+            return self._centre(original)
+        except NotThisTarget:
+            self.only_this_target = True
+            raise
+
+    def _aim(self, now: Position, seen: SolvedPoint | None) -> tuple[float, float]:
+        try:
+            return self._objects.aim(self.name, self._fitted, now, seen)
+        except SessionError as exc:
+            raise NotThisTarget(str(exc)) from exc
+
+    def _centre(self, original):
         self._change(original, "size", ALIGN_SIZE, must=False)
         seen = None
         for n in range(1, CENTRE_TRIES + 1):
             now = wait_for(self.rig.position(), self.cancel_event)
-            p = _Point(n, *self._objects.aim(self.name, self._fitted, now, seen))
+            p = _Point(n, *self._aim(now, seen))
             self.points = [*self.points, p]
             seen = self._observe(p)
             p.off_deg = self._objects.off_centre(self.name, seen)

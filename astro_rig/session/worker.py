@@ -15,6 +15,10 @@ class SessionError(Exception):
     """A refusal or failure whose text can be shown to the user as it is."""
 
 
+class NotThisTarget(SessionError):
+    """The object cannot be had now, while the mount and the camera are fine: another one may work."""
+
+
 class Cancelled(SessionError):
     """The work was stopped before it finished."""
 

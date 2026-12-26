@@ -298,6 +298,33 @@ def test_a_camera_failure_while_centring_keeps_every_target_too(make):
     assert [state for _, state in rows(s)] == ["waiting"] * 3 and gotos(s) == [50.0]
 
 
+@pytest.mark.parametrize("what", ["camera setting", "goto", "turned by hand"])
+def test_any_other_failure_keeps_every_target(make, what):
+    s = make()
+    for name in ("M1", "Vega", "M42"):
+        s.add_target(name, 5, None)
+    if what == "camera setting":
+        s.fc.refuse = "size"
+    elif what == "goto":
+        s.fm.goto_error = "The motor did not answer."
+    else:
+        s.parts.objects.off_centre = lambda name, seen: 40.0
+    s.start_queue()
+    ended(s)
+    assert s.queue.state == "failed" and s.queue.message
+    assert [state for _, state in rows(s)] == ["waiting"] * 3 and len(gotos(s)) <= 1
+
+
+def test_the_sun_in_the_way_only_costs_its_own_target(make):
+    s = make()
+    s.add_target("M1", 5, None)
+    s.add_target("Vega", 0.002, None)
+    s.parts.__dict__["sun_check"] = lambda now, az, alt, fitted: "Too near the Sun." if az == 50.0 else ""
+    s.start_queue()
+    ended(s)
+    assert rows(s) == [("M1", "failed"), ("Vega", "done")]
+
+
 def test_a_photo_that_cannot_be_solved_only_costs_its_own_target(make):
     s = make()
     s.add_target("M1", 5, None)
