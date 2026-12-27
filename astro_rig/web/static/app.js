@@ -553,6 +553,7 @@ function renderCalibration(c, mount, no, up) {
     : `${c.message && c.message !== "Stopped." ? `${c.message} ` : ""}${status.camera.state === "ready" ? "Keep the space around the mount and the camera free, and the cables loose." : "Take the camera off the mount and keep the space around it free."} `
       + "It moves by itself for about a minute, at most 5° each way, and measures its errors."
       + (up && no ? ` ${no}` : ""));
+  toggle("calibration-text", !active);           // the guide says it
   toggle("calibration-more", c.checks.length > 0);
   if ($("calibration-more").dataset.state !== c.state) $("calibration-more").open = !done;      // the person may open it again
   $("calibration-more").dataset.state = c.state;
@@ -570,7 +571,6 @@ function renderCalibration(c, mount, no, up) {
   toggle("calibrate", !active && !(mount.camera_on && status.camera.state === "ready"));
   enable("calibrate", no);
   show("calibrate", status.camera.state === "ready" ? (done ? "Calibrate again" : "Calibrate") : done ? "Camera is off: calibrate again" : "The camera is off: calibrate");
-  toggle("calibrate-stop", active);
   toggle("camera-on", done && !mount.camera_on);
   $("camera-on").disabled = !up;
   const measured = mount.state === "ready" && mount.off_deg != null && !active
@@ -1189,7 +1189,6 @@ $("connect-both").onclick = () => { connectDevice("mount"); connectDevice("camer
 const tell = path => { guideError = ""; return post(path).catch(e => { guideError = e.message; render(); }); };
 $("setup-start").onclick = () => tell("/api/setup/start");
 $("calibrate").onclick = () => tell("/api/mount/calibrate");
-$("calibrate-stop").onclick = stop;
 $("camera-on").onclick = () => tell("/api/mount/confirm-camera");
 $("back-live").onclick = () => look(null);
 $("view").onclick = event => {                    // twice as large, with the place that was clicked in the middle

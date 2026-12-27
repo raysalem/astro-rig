@@ -51,6 +51,11 @@ From the review of 2026-12-27 by two models (setup, page, photos); done: one ans
 itself in daylight before an alignment, the solver starts at the target, the time left counts the photos still to be solved,
 the camera's noise reduction is noticed, three photos are always far enough apart, STOP messages stay in view on a phone.
 
+- [x] Second review: the Sun is no longer worked out while STOP waits; the saved camera setup is used whichever device
+      connects first; an old saved "5 photos" becomes 4 once; following on a wedge ends at the horizon.
+- [x] Three parts (control, photo, targets) with tabs; object list with type, brightness, height and direction, each with a filter.
+- [ ] Say on the page when 3 photos need a lower lowest photo than the one that was set.
+- [ ] A phone cannot open the page: the server listens on this computer only. Needs the owner's decision.
 - [ ] Keep the level, the calibration and the alignment after a USB reconnection when the mount still says the same place.
 - [ ] Keep the last calibration on file and only make a short check at the next connection.
 - [ ] "Photos this way" as a direction in the sky, kept for each site.

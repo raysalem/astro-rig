@@ -78,6 +78,9 @@ Code parts and what each may import: `docs/plans/2026-12-21-gui.md`, held by `te
 | 2026-12-27 | A mount on a wedge is a setting per mount and camera, off by default. The photos are planned in the sky with a nominal model (tilt = latitude), so the user first says when the mount faces due south; moves only at night, and none whose short way leads under the horizon | The owner has a wedge; for a 20 mm lens it is not worth it, the picture hardly turns in short photos | Guessing the direction; refusing the wedge |
 | 2026-12-27 | The solver gets the target as a hint only for the photos after "Go there" | Measured on two real photos: right hint 20 instead of 23 s, 30 to 45 degrees off 20 to 51 s | Hints for the alignment photos too (proposed by both reviewers) |
 | 2026-12-27 | Four photos are the default and the recommendation | Calculated 0.07 degrees off, as good as five and one photo faster; one may fail | Five |
+| 2026-12-27 | 0.17.0: the page has three parts, control, photo and targets. Both sides have tabs and can be hidden (M, T); STOP and the status belong to neither side. The page opens a tab by itself (Setup, List), never away from a field or an arrow in use | One long page with a sticky top that lay over the controls (owner, drawing approved) | A sticky header; one long side bar |
+| 2026-12-27 | `reasons()` never works out the Sun; the Sun's own thread does | It runs under the lock STOP needs, several times a second (review) | A cache with a time limit in `reasons()` |
+| 2026-12-27 | The object list is filtered in the page: type, brightness, height, rising or sinking. Planets show their usual brightness, marked "about" | The server sends all that are well placed, so a filter finds everything | A query per filter |
 
 ## Gotchas
 - Import `astro_id.core` (and `astro_id.combine`), never the old module paths or `astro_id.catalogs`: those switch astro-id's downloads on again.
