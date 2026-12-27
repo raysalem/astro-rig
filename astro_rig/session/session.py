@@ -44,6 +44,8 @@ CAMERA_THERE = ("With the camera on, the mount is calibrated only while the Sun 
 SUN_AGAIN_S = 60.0          # following looks at the Sun this often
 POLL_AGAIN_S = 0.3          # a lost reply is asked for again before the mount counts as lost
 CAMERA_OFF = "Attach the camera, then confirm it on this page."
+NOT_SOUTH = "Turn the mount with the arrows until the camera faces due {}, then confirm it."
+UP_ON_WEDGE = "On the wedge the camera has to point forward, like the tube. Turn it and change that setting."
 NOT_LEVEL = "First confirm how the mount stood when it was switched on."
 RAW_ONLY = "The camera saves RAW only. Set the file type to RAW + JPEG or JPEG."
 JPEG_PHOTO_S, RAW_PHOTO_S = 2.0, 4.0     # from one photo to the next at least, besides the exposure
@@ -525,6 +527,7 @@ class Session:
     def _new_zero(self) -> None:
         """The mount may have been switched off and on: its angles and limits count from there."""
         self._level_ok = self._camera_on = False
+        self.defaults.south = None
         for run in (self.calibration, self.following, self.centring, self.alignment):
             run.forget("The connection to the mount was new or lost, so it needs a new alignment.")
 
@@ -538,7 +541,7 @@ class Session:
         """The user says the tube was level when the mount was switched on; motion is allowed from here."""
         if self.mount.state != "ready":
             raise SessionError("Connect the mount first.")
-        self.defaults.toward = None              # the mount counts from here now
+        self.defaults.toward = self.defaults.south = None    # the mount counts from here now
         self._level_ok = True
 
     def start_calibration(self) -> None:
@@ -777,10 +780,31 @@ class Session:
             raise SessionError("Wait until the mount has finished, or press STOP.")
         if changes.get("setup") and changes["setup"] not in self.setups.known:
             raise SessionError("There is no saved camera setup with that name.")
-        was = self.defaults.camera_up
+        was, stood = self.defaults.camera_up, self.defaults.wedge
         self.defaults.save(changes)              # writes a file, so not under the lock that STOP needs
         if self.defaults.camera_up != was:
             self.alignment.forget("The camera points another way now, so the mount needs a new alignment.")
+        if self.defaults.wedge != stood:         # the tripod head was tilted: ask again how the tube stood
+            self._level_ok, self.defaults.south, self.defaults.toward = False, None, None
+            self.alignment.forget("The mount stands another way now, so it needs a new alignment.")
+
+    def confirm_south(self) -> None:
+        """On the wedge: the user turned the camera to the meridian. From here the program knows roughly where the sky is."""
+        with self._lock:
+            why = self._mount_not_ready() or ("" if self.defaults.wedge else "Only needed on the wedge.") \
+                or ("Wait until the mount stands still." if self._hold or self._going or self._mount_view.get("moving") else "")
+            if why:
+                raise SessionError(why)
+            self.defaults.south = self._mount_view["az_deg"]
+            self.alignment.forget("The direction was confirmed again, so the mount needs a new alignment.")
+
+    def _wedge_steps(self) -> str:
+        if not self.defaults.wedge:
+            return ""
+        if self.defaults.camera_up:
+            return UP_ON_WEDGE
+        site = self.place.site
+        return NOT_SOUTH.format("north" if site and site.lat_deg < 0 else "south") if self.defaults.south is None else ""
 
     def set_toward(self, az_deg: float | None) -> None:
         """The mount azimuth where the sky is open; the side photos of the next alignment stay there. None = all around."""
@@ -936,7 +960,7 @@ class Session:
                 "calibrate": mount or following or steering or busy or held
                 or ("The camera is connecting." if self.camera.state == "connecting" else
                     CAMERA_THERE if self.camera.state == "ready" and not self._sun_is_down() else ""),
-                "align": never or mount or steps or moving,
+                "align": never or mount or steps or moving or self._wedge_steps(),
                 "object": never or no_objects or aligned or moving,
                 "queue": target or self._raw_only() or ("" if self.queue.waiting else "Add a target first."),
                 "follow": never or self.following.missing() or (mount or steps) or aligned

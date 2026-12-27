@@ -126,7 +126,7 @@
         <button id="mount-connect" disabled>Connect mount</button>
       </div>
       <div id="mount-level" class="off" hidden>
-        <p><strong>Tube level when the mount was switched on?</strong> The mount counts from there and cannot feel being turned by hand. If not: level it, switch it off and on, reconnect.</p>
+        <p><strong id="level-ask">Tube level when the mount was switched on?</strong> The mount counts from there and cannot feel being turned by hand. If not: set it, switch it off and on, reconnect.</p>
         <button id="level-ok" disabled>Yes, it was level</button>
       </div>
       <div id="calibration" class="off" hidden>
@@ -151,6 +151,7 @@
       <div id="align-pattern">
         <p id="align-settings"></p>
         <div class="settings">
+          <label>The mount stands <select id="default-stands" disabled><option value="level">level, no wedge</option><option value="wedge">on the wedge</option></select></label>
           <label>With the tube level, the camera points <select id="default-points" disabled><option value="forward">forward</option><option value="up">straight up</option></select></label>
           <label>Photos <select id="default-photos" disabled><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="7">7</option><option value="9">9</option></select></label>
           <label>Lowest photo, degrees up <input id="align-low" type="number" min="30" max="65" step="1" disabled></label>
@@ -166,7 +167,8 @@
         </div>
         <p class="why" id="toward-why"></p>
         <p id="stood-text"></p>
-        <p class="why" id="wedge-text"></p>
+        <p id="wedge-text"></p>
+        <div class="actions" id="south-row" hidden><button id="south-set" disabled></button><span id="south-text"></span></div>
       </div>
       <div class="actions">
         <button id="align-start" disabled>Start alignment</button>

@@ -10,8 +10,9 @@ from .runs import LOW_MAX, LOW_MIN
 from .worker import SessionError
 
 FORWARD, UP = "forward", "up"      # where the camera looks while the tube is level
+LEVEL, WEDGE = "level", "wedge"    # how the mount stands on its tripod
 PHOTOS = (3, 4, 5, 7, 9)              # pointing.plan.COUNTS
-FACTORY = {"camera_points": FORWARD, "lowest_deg": None, "photos": 5, "setup": "", "focal_mm": None,
+FACTORY = {"camera_points": FORWARD, "stands": LEVEL, "lowest_deg": None, "photos": 5, "setup": "", "focal_mm": None,
            "stood": None,                         # how the last alignment found the mount standing: lean_deg, lean_az, camera_deg
            "lowest_by_lens": {}}                  # focal length -> lowest_deg, for the lenses not in use now
 
@@ -22,6 +23,8 @@ def _checked(values: dict) -> dict:
     low, focal, lenses = v["lowest_deg"], v["focal_mm"], v["lowest_by_lens"]
     if v["camera_points"] not in (FORWARD, UP):
         raise SessionError("The camera points forward or up while the tube is level.")
+    if v["stands"] not in (LEVEL, WEDGE):
+        raise SessionError("The mount stands level or on its wedge.")
     if type(v["photos"]) is not int or v["photos"] not in PHOTOS:
         raise SessionError("Alignment takes 3, 4, 5, 7 or 9 photos.")
     stood = v["stood"]
@@ -48,6 +51,7 @@ class Defaults:
         self._file, self._all, self._last, self.problem = file, {}, "", ""
         self.mount = self.camera = ""
         self.toward: float | None = None         # mount azimuth of the open sky; not kept: its zero is new at every start
+        self.south: float | None = None          # on a wedge: mount azimuth on the meridian; not kept either
         if file is not None and file.exists():
             try:
                 saved = json.loads(file.read_text(encoding="utf-8"))
@@ -68,6 +72,10 @@ class Defaults:
     @property
     def camera_up(self) -> bool:
         return self.values["camera_points"] == UP
+
+    @property
+    def wedge(self) -> bool:
+        return self.values["stands"] == WEDGE
 
     @property
     def photos(self) -> int:
@@ -116,5 +124,5 @@ class Defaults:
         self._all, self._last, self.problem = everything, key, ""
 
     def view(self) -> dict:
-        return {**self.values, "hardware": self.key, "saved": self.key in self._all, "problem": self.problem, "toward": self.toward,
+        return {**self.values, "hardware": self.key, "saved": self.key in self._all, "problem": self.problem, "toward": self.toward, "south": self.south,
                 "ready": bool(self.mount and self.camera)}

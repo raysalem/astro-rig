@@ -26,6 +26,8 @@ CORNER_PX, SMEAR_PX = 5711, 4.0        # half the diagonal of 61 million pixels;
 LONGEST_S = 30.0
 LABEL_WIDTH = 640                      # about as wide as the page shows it: the names keep their size, so they can be read
 UP_TEXT = "With the camera pointing up the mount moves only while the Sun is down."
+WEDGE_TEXT = "On the wedge the mount moves by itself only while the Sun is down."
+WEDGE_TILT_DEG = 15.0                  # an axis leaning more than this stands on a wedge
 UP_HIGH = 88.0                         # straight up, for a camera that looks up when the mount says 0
 SUN_TEXT = "Not moved: the way there may come too close to the Sun."
 
@@ -57,12 +59,13 @@ class Sky:
 
     def __init__(self, place: Place, own: OwnObjects | None = None, camera_up: Callable[[], bool] = lambda: False,
                  photos: Callable[[], int] = lambda: 5,
-                 toward: Callable[[], float | None] = lambda: None):
+                 toward: Callable[[], float | None] = lambda: None, wedge: Callable[[], bool] = lambda: False,
+                 south: Callable[[], float | None] = lambda: None):
         from astro_rig import annotate, pointing
         from astro_rig.solving import Solver
         self._place, self._pointing, self._annotate, self._solver = place, pointing, annotate, Solver()
         self._own, self._camera_up, self._photos = own or OwnObjects(), camera_up, photos
-        self._toward = toward
+        self._toward, self._wedge, self._south = toward, wedge, south
 
     def parts(self) -> dict:
         """As keyword arguments for session.Parts."""
@@ -82,6 +85,19 @@ class Sky:
 
     def plan(self, now: Position, low_deg: float) -> list[tuple[float, float]]:
         sun, toward = self._pointing.sun_position(self._site(), self._place.clock()), self._toward()
+        if self._wedge():
+            if sun.alt_deg >= SUN_DOWN_ALT_DEG:
+                raise SessionError(WEDGE_TEXT)
+            south = self._south()
+            if south is None:
+                raise SessionError("Turn the mount to the meridian and confirm it first.")
+            try:
+                found = self._pointing.around(self._pointing.nominal(self._site().lat_deg, south), south, low_deg, MOUNT_LOW, MOUNT_HIGH,
+                                              current_az_deg=now.az_deg, current_travel_deg=now.travel_deg,
+                                              count=self._photos(), toward_deg=toward)
+            except self._pointing.PlanError as exc:
+                raise SessionError(plain(exc, "alignment")) from exc
+            return [(p.mount_az, p.mount_alt) for p in found]
         if self._camera_up():            # the same places in the sky: the camera is 90 - mount altitude up, on the far side
             if sun.alt_deg >= SUN_DOWN_ALT_DEG:
                 raise SessionError(UP_TEXT)
@@ -127,6 +143,8 @@ class Sky:
         """ "" or why the slew is not allowed."""
         pointing = self._pointing
         sun = pointing.sun_position(self._site(), self._place.clock())
+        if self._wedge() or fitted is not None and fitted.model.tilt_deg > WEDGE_TILT_DEG:
+            return "" if sun.alt_deg < SUN_DOWN_ALT_DEG else WEDGE_TEXT
         if self._camera_up() or fitted is not None and fitted.model.looks_up:
             return "" if sun.alt_deg < SUN_DOWN_ALT_DEG else UP_TEXT
         if fitted is None:               # nobody knows which way the mount's zero points: any direction
@@ -173,8 +191,7 @@ class Sky:
 
         def sharp_s() -> float:
             az, alt = pointing.radec_to_altaz(*there, site, start + timedelta(seconds=time.monotonic() - began))
-            turn = SKY_DEG_S * abs(math.cos(math.radians(site.lat_deg)) * math.cos(math.radians(az))
-                                   / max(math.cos(math.radians(alt)), 1e-3))
+            turn = pointing.turning_deg_s(model, site.lat_deg, az, alt, SKY_DEG_S)
             smear = math.radians(turn) * CORNER_PX                 # px per second in the corners
             return min(LONGEST_S, SMEAR_PX / max(smear, 1e-6))
         return Follow(path, sharp_s)
@@ -200,6 +217,9 @@ class Sky:
         if alt < 0:
             return "Below the horizon now."
         mount_alt = fitted.model.sky_to_mount(az, alt).alt_deg if fitted else alt
+        if fitted and fitted.model.tilt_deg > WEDGE_TILT_DEG and alt >= OBJECT_LOW and not MOUNT_LOW <= mount_alt <= MOUNT_HIGH:
+            return "Out of reach on the wedge: " + ("too near the pole of the sky." if mount_alt > MOUNT_HIGH else
+                                                    f"the tube would have to go {-mount_alt:.0f}° below its level place, and the mount stops at {-MOUNT_LOW:.0f}°.")
         if alt < OBJECT_LOW or mount_alt < MOUNT_LOW:
             return f"Too low now: {alt:.0f}° up."
         if mount_alt > MOUNT_HIGH and fitted and fitted.model.looks_up:

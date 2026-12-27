@@ -50,7 +50,7 @@ def _real_parts(data_dir: Path) -> Parts:
         return SonyCamera()
     place, defaults = Place(data_dir / "site.json"), Defaults(data_dir / "defaults.json")
     sky = _SkyLater(place, data_dir / OWN_OBJECTS, lambda: defaults.camera_up, lambda: defaults.photos,
-                    lambda: defaults.toward)
+                    lambda: defaults.toward, lambda: defaults.wedge, lambda: defaults.south)
     return Parts(open_mount, open_camera, solve=sky.solve, label=sky.label, plan=sky.plan, sun_check=sky.sun_check,
                  fit_model=sky.fit_model, objects=sky, follow=sky.follow, new_stack=_new_stack, place=place, defaults=defaults,
                  check_dust=_check_dust, mark_dust=_mark_dust, setups=_setups(data_dir), sun_alt=_sun_alt, calibrate=True)
@@ -134,7 +134,7 @@ def simulated_parts(data_dir: Path, **mount_options) -> Parts:
 
     def open_camera():
         from astro_rig.sim.camera import SimCamera
-        sky = None if blocked else _simulated_sky(clock, lambda: opened[0].port.angles() if opened else (0.0, 0.0))
+        sky = None if blocked else _simulated_sky(clock, lambda: opened[0].port.angles() if opened else (0.0, 0.0), lambda: defaults.wedge)
         return SimCamera(sky=sky, clock=clock)
 
     place, defaults = Place(site=SIM_SITE, clock=clock), Defaults()
@@ -145,19 +145,22 @@ def simulated_parts(data_dir: Path, **mount_options) -> Parts:
             blocked = NO_CATALOGUE
         else:
             solving = {**Sky(place, OwnObjects(data_dir / OWN_OBJECTS), lambda: defaults.camera_up, lambda: defaults.photos,
-                    lambda: defaults.toward).parts(), "new_stack": _new_stack}
+                    lambda: defaults.toward, lambda: defaults.wedge, lambda: defaults.south).parts(), "new_stack": _new_stack}
     except ImportError as exc:
         blocked = f"Star solving cannot be loaded: {exc}"
     return Parts(open_mount, open_camera, **solving, sun_alt=_sun_alt, place=place, defaults=defaults, align_blocked=blocked, calibrate=True,
                  check_dust=_check_dust, mark_dust=_mark_dust, setups=_setups(data_dir), simulated=True)
 
 
-def _simulated_sky(clock: Clock, angles):
+WEDGE_STANDS = 180.0 + 23.0, 0.8, 90.0 - SIM_SITE.lat_deg + 1.6, 2.5      # a wedge set a little wrong; mount azimuth 337 is due south
+
+
+def _simulated_sky(clock: Clock, angles, wedge=lambda: False):
     """The star catalogue on this computer (never in the repo), the Moon and planets, seen from the simulated site."""
     import numpy as np
 
     from astro_rig import pointing
-    from astro_rig.sim.sky import SimSky
+    from astro_rig.sim.sky import Misalignment, SimSky
     from astro_rig.solving._astro_id import data            # the one guarded, offline way to the catalogue
 
     site = pointing.Site(SIM_SITE.lat_deg, SIM_SITE.lon_deg)
@@ -174,4 +177,5 @@ def _simulated_sky(clock: Clock, angles):
             known[:] = [now, np.stack([np.cos(d) * np.cos(r), np.cos(d) * np.sin(r), np.sin(d)])]
         return known[1]
     return SimSky(np.r_[ra, [b.ra_deg for b in bodies]], np.r_[dec, [b.dec_deg for b in bodies]],
-                  np.r_[cat.vmag, list(SIM_BODIES.values())], horizon, angles)
+                  np.r_[cat.vmag, list(SIM_BODIES.values())], horizon, angles,
+                  lambda: Misalignment(*WEDGE_STANDS) if wedge() else Misalignment())

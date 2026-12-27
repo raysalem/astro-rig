@@ -288,6 +288,8 @@ function render() {
   renderDevice("camera", camera, up);
   $("side-devices").classList.toggle("bad", [mount, camera].some(d => d.state === "lost"));
   renderStatus(status, up);
+  show("level-ask", status.defaults?.stands === "wedge" ? "Tube at a right angle to the fork arm when the mount was switched on?" : "Tube level when the mount was switched on?");
+  show("level-ok", status.defaults?.stands === "wedge" ? "Yes, at a right angle" : "Yes, it was level");
   toggle("mount-level", mount.state === "ready" && !mount.level_ok);
   $("level-ok").disabled = !up;
   renderCalibration(status.calibration, mount, why("calibrate"), up);
@@ -380,8 +382,10 @@ function guide(s) {
   if (mount.state === "connecting") return say(1, "Connecting the mount.");
   if (mount.state === "lost") return say(1, `The mount does not answer. If it still moves, switch it off. ${CHECK.mount}`, { go: button("Connect mount", "mount-connect") });
   if (mount.state !== "ready") return say(1, "Level the tube and switch the mount on. Then connect it.", { go: button("Connect mount", "mount-connect") });
-  if (!mount.level_ok) return say(2, "Was the tube level when you switched the mount on? If not: level it, switch it off and on, and connect again.",
-    { go: button("Yes, it was level", "level-ok") });
+  if (!mount.level_ok) return say(2, s.defaults?.stands === "wedge"
+      ? "On the wedge: was the tube at a right angle to the fork arm when you switched the mount on? If not: set it, switch it off and on, and connect again."
+      : "Was the tube level when you switched the mount on? If not: level it, switch it off and on, and connect again.",
+    { go: button(s.defaults?.stands === "wedge" ? "Yes, at a right angle" : "Yes, it was level", "level-ok") });
 
   if (mount.calibrate && c.state === "running") return say(3, `Calibrating: ${c.step}. The mount moves by itself. Stay near its switch.`,
     { time: [c.n ? `Check ${c.n} of ${c.of}` : "", about(c.left_s)].filter(Boolean).join(", "), bar: Math.max(0, c.n - 1) / c.of });
@@ -419,9 +423,12 @@ function guide(s) {
   if (a.state !== "done") {
     if (!place.site) return say(5, "Where are you? The sky depends on it.", { go: button("Enter site", "site-change", "align") });
     if (!place.time_ok) return say(5, `It is ${new Date(place.now).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })} (${zone(new Date(place.now))}). Is that right? If not, correct the computer's clock first.`, { go: button("The time is right", "time-ok", "align") });
+    if (s.defaults?.stands === "wedge" && s.defaults.south == null && s.defaults.camera_points !== "up")
+      return say(5, `On the wedge: turn the mount with the arrows until the camera faces due ${equator(place)}, the tube still at a right angle to the fork arm. A few degrees off is fine.`,
+        { go: button(`It faces due ${equator(place)}`, "south-set") });
     return say(5, (a.state === "failed" ? `Not aligned. ${a.message} ` : a.state !== "cancelled" && a.message ? `${a.message} ` : "")
       + "Align to the stars. The mount moves by itself and takes photos in several directions. "
-      + (s.defaults?.camera_points === "up" ? "Your setting: the camera points straight up when the tube is level. Is that so?"
+      + (s.defaults?.stands === "wedge" ? "Your setting: the mount stands on the wedge. "  : "") + (s.defaults?.camera_points === "up" ? "Your setting: the camera points straight up when the tube is level. Is that so?"
         : "Your setting: the camera points forward like the tube. If it points straight up, change that first."),
       { time: "takes about 2 to 3 min", go: button("Start alignment", "align-start", "align") });
   }
@@ -493,7 +500,7 @@ function renderGuide(up) {
 }
 
 // While the guide offers one of these, its own button further down is not shown: the same button twice looks like two.
-const ONCE = ["mount-connect", "level-ok", "calibrate", "camera-connect", "camera-on", "site-change", "time-ok", "align-start"];
+const ONCE = ["mount-connect", "level-ok", "calibrate", "camera-connect", "camera-on", "site-change", "time-ok", "south-set", "align-start"];
 
 // Why each button of the guide cannot be pressed now, or "".
 const can = action => () => status.reasons[action];
@@ -608,6 +615,8 @@ function renderSettings(camera, why) {
 // Typical and nearly worst error in degrees anywhere in the sky, before "Go there" corrects it with a photo: worked out
 // with errors of 0.05 degrees in each photo, all around and with the photos on one side.
 const EXPECTED = { 3: [[0.10, 0.16], [0.12, 0.21]], 4: [[0.07, 0.11], [0.10, 0.17]], 5: [[0.08, 0.13], [0.11, 0.18]], 7: [[0.07, 0.12], [0.09, 0.17]], 9: [[0.07, 0.11], [0.08, 0.14]] };
+// Where the sky stands highest: the side the camera has to face on a wedge.
+const equator = place => place.site?.lat_deg < 0 ? "north" : "south";
 const compass = az => ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"][Math.round(az / 45) % 8];
 let alignedBefore = null, towardError = "";
 
@@ -628,12 +637,25 @@ function renderAdvice(a, kept, place, mount, up) {
   $("toward-clear").disabled = !up;
   show("toward-why", towardError);
   const s = kept.stood, straight = kept.camera_points === "up" ? 90 : 0, off = s && s.camera_deg - straight;
-  show("stood-text", !s ? "" : `Last alignment: the mount leaned ${s.lean_deg.toFixed(1)}° to the ${compass(s.lean_az)}, and the camera pointed ${Math.abs(off).toFixed(0)}° `
+  const onWedge = s && s.lean_deg > 15, lat0 = place.site?.lat_deg;
+  if (onWedge && lat0 != null) {
+    const high = 90 - s.lean_deg - Math.abs(lat0), side = ((s.lean_az - (lat0 < 0 ? 180 : 0) + 540) % 360) - 180;
+    show("stood-text", `Last alignment on the wedge: its axis was ${Math.hypot(high, side * Math.cos(lat0 * Math.PI / 180)).toFixed(1)}° from the pole. Next time: `
+      + ([Math.abs(high) > 0.3 && `set the wedge ${Math.abs(high).toFixed(1)}° ${high > 0 ? "lower" : "higher"}`,
+        Math.abs(side) > 0.3 && `turn the tripod ${Math.abs(side).toFixed(1)}° ${side > 0 ? "to the left (seen from above)" : "to the right (seen from above)"}`].filter(Boolean).join(", and ") || "nothing to change") + ".");
+  } else show("stood-text", !s ? "" : `Last alignment: the mount leaned ${s.lean_deg.toFixed(1)}° to the ${compass(s.lean_az)}, and the camera pointed ${Math.abs(off).toFixed(0)}° `
     + `away from ${straight ? "straight up" : "forward"}. Next time: ` + ([s.lean_deg > 1 && `raise the tripod a little on its ${compass(s.lean_az)} side`,
       Math.abs(off) > 5 && `tilt the camera ${Math.abs(off).toFixed(0)}° ${straight ? (off < 0 ? "back, away from the front of the tube" : "toward the front of the tube") : (off < 0 ? "up" : "down")}`]
       .filter(Boolean).join(", and ") || "nothing to change") + ".");
   const lat = place.site?.lat_deg;
-  show("wedge-text", lat == null ? "" : `Keep the top of the tripod level: this program cannot start from a tilted wedge yet. For your site a wedge would be set to ${Math.abs(lat).toFixed(0)}°, facing ${lat < 0 ? "south" : "north"}.`);
+  const wedge = kept.stands === "wedge", pole = lat < 0 ? "south" : "north";
+  show("wedge-text", lat == null ? "" : wedge
+    ? `Set the wedge to ${Math.abs(lat).toFixed(0)}° and point the fork arm at the pole of the sky, due ${pole}. The camera points forward, like the tube. The mount moves by itself only while the Sun is down. It cannot reach objects lower than 5° south of the sky's equator yet, so not M42.`.replace("south of", lat < 0 ? "north of" : "south of").replace(", so not M42", lat < 0 ? "" : ", so not M42")
+    : `No wedge needed: keep the top of the tripod level. With photos over about 5 s the corners get sharper on the wedge (${Math.abs(lat).toFixed(0)}° at your site).`);
+  toggle("south-row", wedge);
+  show("south-set", `It faces due ${equator(place)}`);
+  enable("south-set", no || (mount.moving ? "The mount is moving." : ""));
+  show("south-text", kept.south == null ? `Not confirmed yet that the camera faces due ${equator(place)}.` : `Due ${equator(place)} is at Az ${kept.south.toFixed(0)}°.`);
 }
 
 function renderAlign(a, why, up) {
@@ -655,13 +677,13 @@ function renderAlign(a, why, up) {
   toggle("align-start", !active);
   toggle("align-pattern", !active);
   const kept = status.defaults;
-  for (const [id, value] of [["default-photos", kept.photos], ["default-points", kept.camera_points], ["align-low", kept.lowest_deg ?? ""]]) {
+  for (const [id, value] of [["default-photos", kept.photos], ["default-stands", kept.stands], ["default-points", kept.camera_points], ["align-low", kept.lowest_deg ?? ""]]) {
     $(id).disabled = !up || !kept.ready;
     if (document.activeElement !== $(id)) $(id).value = value;
   }
   show("default-why", defaultError || kept.problem || (kept.ready ? "Kept for this mount, camera and lens, and used every time." : "Used last time. Connect the mount and the camera to change them."));
   const lens = kept.focal_mm ? ` for ${kept.focal_mm} mm` : "";
-  show("align-settings", `${kept.saved ? "Your settings" : "Check once"}: camera ${kept.camera_points === "up" ? "straight up" : "forward"} when level, `
+  show("align-settings", `${kept.saved ? "Your settings" : "Check once"}: ${kept.stands === "wedge" ? "on the wedge" : "no wedge"}, camera ${kept.camera_points === "up" ? "straight up" : "forward"} when level, `
     + `${kept.photos} photos, lowest at ${a.lowest_deg}°${kept.lowest_deg == null ? ` (automatic${lens})` : lens}`);
   $("align-low").placeholder = a.lowest_deg;
   renderAdvice(a, kept, status.place, status.mount, up);
@@ -1178,6 +1200,7 @@ const keep = async (name, value) => {
 };
 $("default-photos").onchange = e => keep("photos", Number(e.target.value));
 $("align-low").onchange = e => keep("lowest_deg", e.target.value === "" ? null : Number(e.target.value));
+$("default-stands").onchange = e => keep("stands", e.target.value);
 $("default-points").onchange = e => keep("camera_points", e.target.value);
 const toward = async az_deg => {
   towardError = "";
@@ -1188,6 +1211,7 @@ const toward = async az_deg => {
 $("toward-set").onclick = () => status?.mount.az_deg != null && toward(status.mount.az_deg);
 $("toward-az").onchange = e => toward(e.target.value === "" ? null : Number(e.target.value));
 $("toward-clear").onclick = () => toward(null);
+$("south-set").onclick = () => align("south");
 $("align-start").onclick = () => align("start");
 $("align-retry").onclick = () => align("retry");
 $("align-skip").onclick = () => align("skip");

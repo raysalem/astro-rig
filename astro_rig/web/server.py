@@ -82,6 +82,7 @@ class Toward(BaseModel):
 class DefaultValues(BaseModel):
     """What is left out stays as it is."""
     camera_points: Literal["forward", "up"] | None = None
+    stands: Literal["level", "wedge"] | None = None
     lowest_deg: float | None = None              # null: what suits the lens
     photos: Literal[3, 4, 5, 7, 9] | None = None
     setup: str | None = Field(None, max_length=100)
@@ -202,6 +203,11 @@ def create_app(session: Session, version: str, port: int = PORT) -> FastAPI:
     @app.post("/api/align/toward")
     async def toward(body: Toward):
         session.set_toward(body.az_deg)
+        return {}
+
+    @app.post("/api/align/south")
+    async def south():
+        session.confirm_south()
         return {}
 
     @app.post("/api/align/{action}", status_code=202)
