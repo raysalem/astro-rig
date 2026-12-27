@@ -124,6 +124,7 @@ def test_the_camera_has_to_be_off(rig):
     s = rig
     s.confirm_level()
     s.connect("camera").result(10)
+    s.parts = dataclasses.replace(s.parts, simulated=False)
     assert "Unplug" in s.reasons()["calibrate"]
     with pytest.raises(SessionError, match="Unplug"):
         s.start_calibration()
@@ -132,6 +133,19 @@ def test_the_camera_has_to_be_off(rig):
     with pytest.raises(SessionError, match="calibrated"):
         s.connect("camera")
     s.calibration.state = "idle"
+
+
+def test_a_simulated_camera_comes_off_by_itself(rig):
+    s = rig
+    s.confirm_level()
+    s.connect("camera").result(10)
+    assert s.reasons()["calibrate"] == ""
+    s.start_calibration()
+    assert s.camera.state == "lost" and s.calibration.running
+    s.stop().result(5)
+    wait_until(lambda: not s.calibration.running, 5)
+    s.connect("camera").result(10)
+    assert s.camera.state == "ready"
 
 
 def test_a_late_start_is_no_error(rig, monkeypatch):

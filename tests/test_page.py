@@ -396,6 +396,23 @@ def test_the_queue_is_listed_reordered_and_shortened_on_the_page(page):
     page.js("document.querySelector('#tab-align').click()")
 
 
+def test_the_mount_is_connected_before_the_camera_when_it_has_to_calibrate(page):
+    asked = """(() => { const was = status, post0 = window.fetch, asked = [];
+      window.fetch = (url, o) => { if (o?.body) asked.push(JSON.parse(o.body).device); return new Promise(() => {}); };
+      const see = (mount, calibration, calibrate) => {
+        status = { ...was, mount: { ...was.mount, state: mount, calibrate }, camera: { ...was.camera, state: "off" },
+                   calibration: { ...was.calibration, state: calibration } };
+        render();
+        const b = document.querySelector("#connect-all");
+        asked.length = 0;
+        if (!b.hidden) b.click();
+        return [b.hidden ? "" : b.textContent, ...asked];
+      };
+      try { return [see("off", "idle", true), see("ready", "idle", true), see("ready", "done", true), see("off", "idle", false)]; }
+      finally { window.fetch = post0; status = was; render(); } })()"""
+    assert page.js(asked) == [["Connect mount", "mount"], [""], ["Connect camera", "camera"], ["Connect devices", "mount", "camera"]]
+
+
 def test_the_calibration_step(page):
     s = page.session
     parts, run = s.parts, s.calibration

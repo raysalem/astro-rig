@@ -814,14 +814,17 @@ function renderView() {
   show("view-why", viewError || (typeof ready === "string" ? ready : ""));
   show("view-caption", now ? now.name + (names && !ready ? " (working out the names)" : "")
     : !live ? "" : !online() ? "Last live picture, not current" : camera.live.paused ? "Live view, paused during the photo" : "Live view");
-  const off = camera.state === "off" || camera.state === "lost";
+  const off = camera.state === "off" || camera.state === "lost", wait = mountFirst() && mount.state === "ready";
   show("view-empty-text", camera.state === "connecting" ? "Connecting the camera."
-    : off ? `The camera is ${DEVICE[camera.state]}, so there is no picture.`
+    : off ? `The camera is ${DEVICE[camera.state]}, so there is no picture.${wait ? " Calibrate the mount first, without the camera." : ""}`
     : camera.live.error || "Waiting for the first live picture.");
-  toggle("connect-all", off);
+  toggle("connect-all", off && !wait);
   enable("connect-all", online() ? "" : NO_LINK);
-  show("connect-all", mount.state === "ready" ? "Connect camera" : "Connect devices");
+  show("connect-all", mount.state === "ready" ? "Connect camera" : mountFirst() ? "Connect mount" : "Connect devices");
 }
+
+// The calibration needs the mount without the camera.
+const mountFirst = () => status.mount.calibrate && status.calibration.state !== "done";
 
 // ---- actions ----------------------------------------------------------------------------------------
 
@@ -836,7 +839,7 @@ const tell = path => post(path).catch(e => { refusal = e.message; render(); });
 $("calibrate").onclick = () => tell("/api/mount/calibrate");
 $("calibrate-stop").onclick = stop;
 $("camera-on").onclick = () => tell("/api/mount/confirm-camera");
-$("connect-all").onclick = () => { if (online()) for (const d of ["mount", "camera"]) if (status[d].state !== "ready") connectDevice(d); };
+$("connect-all").onclick = () => { if (online()) for (const d of mountFirst() ? ["mount"] : ["mount", "camera"]) if (status[d].state !== "ready") connectDevice(d); };
 $("back-live").onclick = () => look(null);
 $("view").onclick = event => {                    // twice as large, with the place that was clicked in the middle
   const img = event.target, box = img.parentElement;

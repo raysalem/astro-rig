@@ -538,6 +538,8 @@ class Session:
         """The user says the camera is off the mount."""
         with self._lock:
             self._refuse("calibrate")
+            if self.parts.simulated:             # nobody can pull its cable
+                self.camera.lose("The simulated camera was taken off for the calibration.")
             self._stop_reason = ""
             self._camera_on = False
             for run in (self.following, self.centring, self.alignment):
@@ -862,7 +864,7 @@ class Session:
                 "settings": camera or busy,
                 "shoot": camera or busy or held or self._raw_only(),
                 "calibrate": mount or following or steering or busy or held
-                or (CAMERA_THERE if self.camera.state in ("ready", "connecting") else ""),
+                or (CAMERA_THERE if self.camera.state in (("connecting",) if self.parts.simulated else ("ready", "connecting")) else ""),
                 "align": never or mount or steps or moving,
                 "object": never or no_objects or aligned or moving,
                 "queue": target or self._raw_only() or ("" if self.queue.waiting else "Add a target first."),
