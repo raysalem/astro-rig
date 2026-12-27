@@ -16,6 +16,7 @@ and solve, not for astrometry).
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Sequence
@@ -269,9 +270,12 @@ def search(text: str, limit: int = 20, extra: Sequence[SkyObject] = ()) -> list[
 
 
 def exact(text: str, extra: Sequence[SkyObject] = ()) -> SkyObject | None:
-    """The object with this designation or common name; case, spaces and signs are ignored."""
-    want = _norm(text)
-    return next((o for o in (*PLANET_OBJECTS, *CATALOGUE, *extra) if want and want in (_norm(o.name), _norm(o.common))), None)
+    """The object with this designation or common name. Case, spaces and signs are ignored, but numbers stay apart:
+    "M 45" and "m-45" are M45, "M4 5" and "M4.5" are not."""
+    def key(name: str) -> tuple:
+        return _norm(name), re.findall(r"\d+", name)
+    want = key(text)
+    return next((o for o in (*PLANET_OBJECTS, *CATALOGUE, *extra) if want[0] and want in (key(o.name), key(o.common))), None)
 
 
 def well_placed(site: Site, when: datetime, *, min_alt_deg: float = 30.0,

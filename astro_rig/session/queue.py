@@ -325,4 +325,5 @@ def exposure_s(shutter: str | None) -> float:
 
 
 def folder_name(name: str) -> str:
-    return re.sub(r"[^\w\-]+", "_", name).strip("_") or "target"
+    clean = re.sub(r"[^\w\-]+", "_", name).strip("_") or "target"
+    return f"{clean}_" if re.fullmatch(r"con|prn|aux|nul|com\d|lpt\d", clean, re.IGNORECASE) else clean     # no names on Windows

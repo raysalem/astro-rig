@@ -1,7 +1,7 @@
 # TODO
 
 - [x] Tracking in the queue: merged from the laptop's `stack-photos` and joined (0.11.0, docs/plans/2026-12-26-queue-follows.md).
-- [ ] Before this branch is pushed: push astro-id's branch with 1.1.3 first; the submodule points at a commit that is only local.
+- [ ] The submodule points at astro-id 1.1.3 on its branch `raw-verify`. Merge that branch into astro-id's main before this one goes to main here.
 - [ ] On the real mount, under real stars: calibration from the page, a whole alignment, following a star, then a queue of two short targets.
 - [ ] Measure how far a target drifts in an hour of following. If it matters, centre it again between photos.
 

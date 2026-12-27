@@ -103,6 +103,17 @@ def test_own_objects_stay_as_they_are_while_the_queue_runs(make):
     ended(s)
 
 
+def test_own_objects_stay_as_they_are_during_a_goto(make):
+    s = make()
+    s.parts.objects.set_own = lambda text: 1
+    s.fm.goto_waits = True
+    s.start_centring("M1")
+    with pytest.raises(SessionError, match="GoTo running"):
+        s.set_own_objects("a, 1, 2")
+    s.stop()
+    wait_until(lambda: not s.centring.running)
+
+
 def test_a_target_out_of_reach_is_passed_over_with_its_reason(make):
     s = make()
     for name in ("Low", "M1"):
@@ -265,7 +276,7 @@ def test_again_and_clear(make):
 
 
 def test_folder_names_are_safe():
-    assert folder_name("NGC 869/884") == "NGC_869_884" and folder_name("../..") == "target"
+    assert folder_name("NGC 869/884") == "NGC_869_884" and folder_name("../..") == "target" and folder_name("Con") == "Con_"
 
 
 def before_begin(s, act, nth):

@@ -539,7 +539,7 @@ function renderPhotos(q, camera, why, up) {
 
 // ---- the queue ----------------------------------------------------------------------------------
 
-let queueError = "", addError = "", added = "", listSaid = "", ownSaid = "";
+let queueError = "", addError = "", added = "", listSaid = "", ownSaid = "", addingList = false;
 const TARGET = { waiting: "waiting", moving: "going there", photos: "taking photos", done: "done", failed: "not done", skipped: "skipped" };
 const minutes = m => {
   const all = Math.round(m);
@@ -951,14 +951,15 @@ $("list-open").onclick = () => { if (!online()) return; listSaid = ""; toggle("l
 $("list-close").onclick = () => { listSaid = ""; toggle("list-form", false); if (status) render(); };
 $("list-form").onsubmit = async event => {
   event.preventDefault();
-  if (!online()) return;
+  if (!online() || addingList) return;                 // a second press would add them twice
+  addingList = true;
   try {
     const { added: n } = await post("/api/queue/list", { text: $("list-text").value, minutes: $("list-minutes").valueAsNumber,
       shutter: $("list-shutter").value || null });
     listSaid = `${n} ${n === 1 ? "target" : "targets"} added.`;
     $("list-text").value = "";                         // else a second press adds them all again
     toggle("list-form", false);
-  } catch (e) { listSaid = e.message; }
+  } catch (e) { listSaid = e.message; } finally { addingList = false; }
   render();
 };
 $("own-open").onclick = async () => {
