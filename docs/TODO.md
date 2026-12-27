@@ -27,3 +27,16 @@ Phases (see docs/DETAILS.md for the workflow):
 - Phase 5: generic adapters (ASCOM Alpaca, INDI, gphoto2) tested against simulators.
 - [ ] Queue: change the minutes and exposure of a waiting target in its row; say whether it will still be high enough at its turn.
 - [ ] Night mode: stronger lines, larger targets for cold fingers on a laptop. Camera: fold white balance, focus, quality and image size away.
+
+After the first night with following (2026-12-26):
+
+- [ ] Use astro-id 1.1.4 (branch `stack-foreground`): 14 of 16 RAW photos were refused because of a lit tree.
+- [ ] The stack: a photo after a gap of several minutes (cloud) is not lined up, because the search starts at the last
+      one that fitted. A sparse field that turns about a still middle is taken for lamps.
+- [ ] Mount controls in a side bar that can be hidden and shown.
+- [ ] "Start over": stops everything, turns the mount back to its start, camera straight up.
+- [ ] One line that says what happens now and what to press next, also during each step of "Go there".
+- [ ] "Go there": when the first check was already close, a failed second check must not keep the mount from following.
+- [ ] "Stop following" away from "Take photos"; say what stopped the following.
+- [ ] Ask where the camera points before the first alignment; show the alignment settings beside its button.
+- [ ] Time and place at the top, the place as city and state from a list on this computer (sent nowhere).
