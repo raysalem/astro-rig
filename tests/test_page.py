@@ -621,6 +621,19 @@ def test_every_button_of_the_guide_exists_and_has_its_reason(page):
     assert missing == [] and used and set(used) <= set(page.js("Object.keys(PRESS)"))
 
 
+def test_no_button_is_on_the_page_twice(page):
+    """The guide's button is not shown a second time below, it still works, and it comes back when the guide moves on."""
+    got = page.js("""(() => { const was = status, seen = [], shown = id => document.getElementById(id).getClientRects().length > 0;
+      const more = changes => { status = { ...was }; for (const k in changes) status[k] = { ...was[k], ...changes[k] }; render(); };
+      try {
+        more({ camera: { state: "off" } }); seen.push(document.getElementById("guide-go").textContent, shown("guide-go"), shown("camera-connect"));
+        more({ mount: { state: "off" }, camera: { state: "off" } });
+        seen.push(document.getElementById("guide-go").textContent, shown("mount-connect"), shown("camera-connect"));
+        return seen;
+      } finally { status = was; render(); } })()""")
+    assert got == ["Connect camera", True, False, "Connect mount", False, True]
+
+
 def test_a_double_click_on_the_guide_does_not_press_the_next_step(page):
     """After "Yes, it was level" the same place says "calibrate", which moves the mount."""
     s = page.session
@@ -734,7 +747,7 @@ def test_the_calibration_step(page):
     try:
         s.parts = dataclasses.replace(parts, calibrate=True)
         wait_until(lambda: not hidden("calibration"))
-        assert "Take the camera off" in text("calibration-text") and hidden("camera-on")
+        assert "cables loose" in text("calibration-text") and hidden("camera-on")
         run.checks = [Check("Following, up", 9 / 3600, 30 / 3600), Check("GoTo", 0.2, 0.1)]
         run.state, run.message = "failed", "Outside the limit: GoTo."
         wait_until(lambda: "Outside the limit: GoTo." in text("calibration-text"))

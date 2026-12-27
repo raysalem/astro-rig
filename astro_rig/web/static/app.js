@@ -444,7 +444,11 @@ function guideQueue(s, say, button) {
 
 function renderGuide(up) {
   toggle("guide", up);
-  if (!up) { guided = null; return; }
+  if (!up) {
+    guided = null;
+    for (const id of ONCE) $(id).classList.remove("twin");
+    return;
+  }
   const g = guide(status), key = x => JSON.stringify([x?.go?.id, x?.other?.id, x?.other?.of]);
   if (key(g) !== key(guided)) { changedAt = performance.now(); setTimeout(render, 1050); }
   guided = g;
@@ -456,6 +460,7 @@ function renderGuide(up) {
   const no = g.go && PRESS[g.go.id]();
   show("guide-text", [`Step ${g.step} of ${STEPS}.`, g.text, no].filter(Boolean).join(" "));
   show("guide-time", g.time);
+  for (const id of ONCE) $(id).classList.toggle("twin", id === g.go?.id);
   for (const [id, b] of [["guide-go", g.go], ["guide-other", g.other]]) {
     toggle(id, !!b);
     if (!b) { $(id).disabled = true; continue; }
@@ -469,6 +474,9 @@ function renderGuide(up) {
   toggle("guide-missed", missed.length > 0);
   show("guide-missed-text", missed.length ? `Not done: ${missed.map(t => `${t.name} (${t.reason.replace(/\.$/, "")})`).join(", ")}. "Again" in the queue tries once more.` : "");
 }
+
+// While the guide offers one of these, its own button further down is not shown: the same button twice looks like two.
+const ONCE = ["mount-connect", "level-ok", "calibrate", "camera-connect", "camera-on", "site-change", "time-ok", "align-start"];
 
 // Why each button of the guide cannot be pressed now, or "".
 const can = action => () => status.reasons[action];
@@ -500,7 +508,7 @@ function renderCalibration(c, mount, no, up) {
     : c.state === "failed" ? `Not calibrated. ${c.message}`
     : done && mount.camera_on ? "Calibrated."
     : done ? "Calibrated: every error is inside its limit. Now attach the camera without turning the mount, connect it and check its cables."
-    : `${c.message && c.message !== "Stopped." ? `${c.message} ` : ""}Take the camera off the mount and keep the space around it free. `
+    : `${c.message && c.message !== "Stopped." ? `${c.message} ` : ""}${status.camera.state === "ready" ? "Keep the space around the mount and the camera free, and the cables loose." : "Take the camera off the mount and keep the space around it free."} `
       + "It moves by itself for about a minute, at most 5° each way, and measures its errors."
       + (up && no ? ` ${no}` : ""));
   toggle("calibration-more", c.checks.length > 0);
@@ -519,7 +527,7 @@ function renderCalibration(c, mount, no, up) {
   }
   toggle("calibrate", !active && !(mount.camera_on && status.camera.state === "ready"));
   enable("calibrate", no);
-  show("calibrate", done ? "Camera is off: calibrate again" : "The camera is off: calibrate");
+  show("calibrate", status.camera.state === "ready" ? (done ? "Calibrate again" : "Calibrate") : done ? "Camera is off: calibrate again" : "The camera is off: calibrate");
   toggle("calibrate-stop", active);
   toggle("camera-on", done && !mount.camera_on);
   $("camera-on").disabled = !up;
