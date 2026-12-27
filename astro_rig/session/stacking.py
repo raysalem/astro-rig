@@ -364,6 +364,7 @@ class Stacking:
             self.changed()
             try:
                 stack.port.finish(stop)
+                stack.unclean = stack.port.note
             except Exception as exc:             # hours of photos: what is there is still shown and saved
                 log.warning("the last pass failed", exc_info=exc)
                 stack.unclean = f"Satellites and planes were not removed. {plain(exc, 'stack')}"

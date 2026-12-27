@@ -65,7 +65,7 @@ class PhotoSequence(_Run):
         return "done", ""
 
     def _take(self, n: int) -> None:
-        """One photo. Nothing keeps the RAW after this: it is 61 MB."""
+        """One photo. Nothing keeps the RAW after this: it is 61 to 123 MB."""
         which = f"Photo {n}{f' of {self.count}' if self.count else ''}"
         try:
             when = self._clock()

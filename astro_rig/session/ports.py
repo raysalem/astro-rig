@@ -124,6 +124,7 @@ class StackPort(Protocol):
 
     reference: int | None          # the photo whose framing the picture has
     reference_solution: object | None            # where picture() looked, as Solved.solution
+    note: str                      # after finish(): why satellites and planes are still in the picture, else ""
 
     def add(self, key: int, path: Path, cancel: Event) -> None:
         """Judge, align and add one photo, a JPEG or a RAW file but not both kinds in one stack. A bad photo gets a verdict and never raises. It asks the `solve` it

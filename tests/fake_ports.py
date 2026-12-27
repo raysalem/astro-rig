@@ -157,7 +157,7 @@ class FakeStack:
         self.gate, self.working = threading.Event(), threading.Event()
         self.gate.set()
         self.unusable, self.finish_waits = set(unusable), False
-        self.add_error = self.finish_error = self.save_error = ""
+        self.add_error = self.finish_error = self.save_error = self.note = ""
 
     def _work(self, *what):
         self.log.append(what)

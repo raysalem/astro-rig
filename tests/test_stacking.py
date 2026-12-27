@@ -119,6 +119,14 @@ def test_a_failed_last_pass_still_saves_and_says_so(make):
     assert view(s)["files"] and "not removed" in view(s)["message"]
 
 
+def test_a_last_pass_that_had_to_leave_trails_in_says_so(make):
+    stack = FakeStack()
+    stack.note = "Satellites and planes were not taken out: there was not enough memory."
+    s = make(stack)
+    run(s, 2)
+    assert view(s)["files"] and "not enough memory" in view(s)["message"]
+
+
 def test_photos_that_do_not_solve_are_stacked_and_say_why_they_have_no_names(make):
     solves = []
 

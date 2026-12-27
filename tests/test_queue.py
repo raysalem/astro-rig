@@ -300,7 +300,7 @@ def test_a_camera_failure_while_centring_keeps_every_target_too(make):
     assert [state for _, state in rows(s)] == ["waiting"] * 3 and gotos(s) == [50.0]
 
 
-@pytest.mark.parametrize("what", ["camera setting", "goto", "turned by hand", "solver"])
+@pytest.mark.parametrize("what", ["camera setting", "goto", "turned by hand", "solver", "no focal length"])
 def test_any_other_failure_keeps_every_target(make, what):
     s = make()
     for name in ("M1", "Vega", "M42"):
@@ -309,6 +309,8 @@ def test_any_other_failure_keeps_every_target(make, what):
         s.fc.refuse = "size"
     elif what == "goto":
         s.fm.goto_error = "The motor did not answer."
+    elif what == "no focal length":
+        s.centring._solve = lambda *a, **k: solved(False, "The focal length of the lens is unknown.", "no_focal")
     elif what == "solver":
         s.centring._solve = lambda *a, **k: solved(False, "The disk is full.", "error")
     else:
