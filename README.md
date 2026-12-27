@@ -16,11 +16,12 @@ Then open http://localhost:8765. `--sim` uses no hardware; leave it out for the 
 Alignment also needs the free solver [ASTAP](https://www.hnsky.org/astap.htm) with a star database (W08 for lenses up to about 85 mm) and astro-id's star catalogues (`uv run astro-id setup`, once).
 
 ## Starting with a real mount
-1. Give the mount its own power: USB alone lights the hand control, not the motors. Tube level, camera off and its USB cable out. Then switch on.
-2. Connect the mount on the page and confirm the level.
-3. Calibrate. The mount moves by itself for about a minute, at most 5 degrees each way, and measures its errors: following in every direction, a GoTo and back, and the stop from full speed. Outside a limit, alignment, objects and following stay off.
-4. Attach the camera without turning the mount, plug it in, connect it, and confirm that it is attached.
-5. Align. After every reconnection or power cut all this starts again.
+1. Set the tube level and put the camera on. Say once, under Setup, whether it then points straight up or forward; that is kept.
+2. Give the mount its own power (USB alone lights the hand control, not the motors) and switch it on. Plug in the camera.
+3. Press "Connect mount and camera". The first time, enter where you are.
+4. After dark, read the question at the top of the page and press "Yes, set it up". The mount measures its errors (at most 5 degrees each way), then takes four photos of the stars and aligns: about 3 minutes in the simulator, by itself. Stay at its switch. Outside a limit, alignment, objects and following stay off.
+
+After every reconnection or power cut all this starts again. Without a camera, or by day with the camera off, the mount can still be calibrated on its own. A mount on a wedge can be chosen under Setup ("level, no wedge" is normal); that was only tried in the simulator.
 
 ## Before you move a real mount
 - Stay at the mount with a hand near its power switch. **If it keeps moving after you let go, switch it off.**

@@ -21,6 +21,7 @@ HEIGHTS = (0.2, 0.8, 0.35, 0.95, 0.55)
 MIN_BAND_DEG = 10.0
 COUNTS = (3, 4, 5, 7, 9)          # up_and_around: one up, the others 90 (two sides only), 120, 90, 60 or 45 degrees apart
 ONE_SIDE_DEG = 120.0             # up_and_around towards open sky: from the first side photo to the last (90 for two)
+THREE_LOW_DEG = 58.0              # higher than this, three photos are too close together for the fit
 AROUND = (0.0, 10.0, 3.0, 14.0)    # up_and_around: degrees above the lowest photo
 
 
@@ -128,6 +129,8 @@ def up_and_around(sun_az_deg: float, sun_alt_deg: float, low_deg: float, up_deg:
         raise PlanError(f"the number of photos can be {COUNTS}")
     if not all(map(math.isfinite, angles)) or not low_deg < up_deg <= 90:
         raise PlanError("an angle is missing or the lowest photo is not below the highest")
+    if count == 3:
+        low_deg = min(low_deg, THREE_LOW_DEG)
     sun = (sun_az_deg, sun_alt_deg)
     rule = dict(exclusion_deg=SUN_EXCLUSION_DEG, az_uncertainty_deg=180.0, alt_uncertainty_deg=ALT_UNCERTAINTY_DEG)
     up = (wrap360(current_az_deg), up_deg)

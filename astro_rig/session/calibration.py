@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 import threading
 import time
+from typing import Callable
 from dataclasses import dataclass
 
 from .runs import Position, _Run, wait_for
@@ -51,15 +52,22 @@ class Calibration(_Run):
         self.checks: list[Check] = []
         self.step = ""
         self._at = (0, 0.0)                      # number of the step, and when it began
+        self._then: Callable[[], None] = lambda: None
 
-    def start(self, bare: bool = True) -> None:
-        """bare: no camera is on the mount, so the Sun does not matter."""
-        self._bare = bare
+    def start(self, bare: bool = True, then: Callable[[], None] = lambda: None) -> None:
+        """bare: no camera is on the mount, so the Sun does not matter. `then` runs once every check has passed."""
+        self._bare, self._then = bare, then
         self.checks, self.step, self._at = [], "Starting", (0, time.monotonic())
         self._launch()
 
     def _drop(self) -> None:
         self.checks = []
+
+    def _guard(self) -> None:
+        then = self._then
+        super()._guard()
+        if self.state == "done":
+            then()
 
     def _next(self, name: str) -> None:
         self.step, self._at = name, (self._at[0] + 1, time.monotonic())

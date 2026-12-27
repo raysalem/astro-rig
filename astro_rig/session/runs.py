@@ -352,6 +352,7 @@ class _Dust:
     stop: threading.Event = field(default_factory=threading.Event)   # set when this alignment is forgotten
 
 
+SOLVE_S = 12.0             # about, until the first photo was solved
 POINT_S = 28.0             # about, until the first point was timed
 
 
@@ -366,6 +367,7 @@ class Alignment(_SkyRun):
         self._one_solve = threading.Lock()       # one at a time: solving is heavy work next to a moving mount
         self._choice: str | None = None
         self._times: list[float] = []            # seconds of each finished try
+        self._solve_times: list[float] = []
         self._since = 0.0                        # start of the current one
         self._cond = threading.Condition()
         self.model: Fitted | None = None
@@ -454,7 +456,10 @@ class Alignment(_SkyRun):
         times, points = list(self._times), list(self.points)
         each = sum(times) / len(times) if times else POINT_S
         left = sum(p.state in ("waiting", "moving", "settling", "photo") for p in points)     # solving goes on beside
-        return round(max(0, left - 1) * each + (max(0.0, each - (time.monotonic() - self._since)) if left else 0))
+        moves = max(0, left - 1) * each + (max(0.0, each - (time.monotonic() - self._since)) if left else 0)
+        took = list(self._solve_times)
+        solves = sum(p.state in ("waiting", "moving", "settling", "photo", "solving") for p in points) * (sum(took) / len(took) if took else SOLVE_S)
+        return round(max(moves, solves))
 
     def view(self) -> dict:
         dust = self._dust
@@ -467,7 +472,7 @@ class Alignment(_SkyRun):
 
     def _work(self, original):
         now = wait_for(self.rig.position(), self.cancel_event)
-        self._times, self._since = [], time.monotonic()
+        self._times, self._solve_times, self._since = [], [], time.monotonic()
         self.points = [_Point(i, *target) for i, target in enumerate(self._plan(now, self._low), 1)]
         self._small_jpeg(original)
         solving: list[tuple[_Point, tuple[SolvedPoint, Future]]] = []
@@ -539,7 +544,11 @@ class Alignment(_SkyRun):
             with self._one_solve:
                 if cancel.is_set():
                     raise Cancelled("Stopped.")
-                return solve(jpeg, shot, cancel)
+                began = time.monotonic()
+                try:
+                    return solve(jpeg, shot, cancel)
+                finally:
+                    self._solve_times = [*self._solve_times, time.monotonic() - began]
         return super()._solve_aside(shot, cancel, in_turn)
 
 

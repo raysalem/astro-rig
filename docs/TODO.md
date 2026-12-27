@@ -37,7 +37,7 @@ After the first night with following (2026-12-26):
 - [x] The arrow keys work on the part that was clicked last (bright frame): pictures, or the mount.
 - [x] One Setup area, one side bar for mount and camera, and a status that nothing can hide; expected error and a
       recommendation for every number of photos; alignment photos on one open side; how the mount stood last time.
-- [ ] Start from a tilted wedge (tilt = latitude): the photo plan, the Sun check and "level" assume an upright mount.
+- [x] A mount on a wedge (tilt = latitude) can be chosen; "level, no wedge" stays the normal setting. Not tried on the real mount.
 - [ ] "Start over": stops everything, turns the mount back to its start, camera straight up.
 - [ ] Turn the mount back before the program ends, or keep the cable turn over a restart.
 - [ ] The stack: a photo after a gap of several minutes (cloud) is not lined up, because the search starts at the last
@@ -45,4 +45,17 @@ After the first night with following (2026-12-26):
 - [ ] The RAW stack has blue and red edges on bright stars that the camera's JPEG has not: look at how the colours are
       halved and at the lens's colour error.
 - [ ] Say before the photos how long an exposure keeps the corners sharp too (the picture turns), not only the middle.
-- [ ] Look at polar alignment on a wedge: then the picture does not turn, and exposures can be long.
+- [ ] On the wedge the mount cannot reach the sky south of about 5 degrees declination south (its lower limit).
+
+From the review of 2026-12-27 by two models (setup, page, photos); done: one answer sets everything up, nothing moves by
+itself in daylight before an alignment, the solver starts at the target, the time left counts the photos still to be solved,
+the camera's noise reduction is noticed, three photos are always far enough apart, STOP messages stay in view on a phone.
+
+- [ ] Keep the level, the calibration and the alignment after a USB reconnection when the mount still says the same place.
+- [ ] Keep the last calibration on file and only make a short check at the next connection.
+- [ ] "Photos this way" as a direction in the sky, kept for each site.
+- [ ] Compare the first alignment photo with where it should look, and stop when the camera looks elsewhere.
+- [ ] Say on the page that the camera's saved setup was applied when it connected.
+- [ ] The error after a GoTo is weighted by the mount's own altitude, which is wrong for a camera that points up.
+- [ ] Stars in the middle are a little longer than explained: compare 4 and 15 seconds with the directions of both axes.
+- [ ] Night colours by themselves after sunset; a help for focusing on a star.

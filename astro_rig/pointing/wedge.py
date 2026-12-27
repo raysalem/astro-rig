@@ -11,7 +11,7 @@ import math
 import numpy as np
 
 from .model import AlignmentModel
-from .plan import AROUND, COUNTS, ONE_SIDE_DEG, TRAVEL_LIMIT_DEG, PlanError, PlanPoint
+from .plan import AROUND, COUNTS, ONE_SIDE_DEG, THREE_LOW_DEG, TRAVEL_LIMIT_DEG, PlanError, PlanPoint
 from .sky import wrap180, wrap360
 
 UP_DEG = 88.0                   # the first photo; at 90 the direction would mean nothing
@@ -40,6 +40,8 @@ def around(model: AlignmentModel, south_az_deg: float, low_deg: float, floor_deg
     angles = (south_az_deg, low_deg, floor_deg, ceiling_deg, current_az_deg, current_travel_deg, toward_deg or 0.0)
     if count not in COUNTS or not all(map(math.isfinite, angles)):
         raise PlanError("an angle is missing or the number of photos is not possible")
+    if count == 3:
+        low_deg = min(low_deg, THREE_LOW_DEG)
     south = current_travel_deg + wrap180(south_az_deg - current_az_deg)   # the cable turn there
     sides = count - 1
 

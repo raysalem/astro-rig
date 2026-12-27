@@ -12,7 +12,7 @@ from .worker import SessionError
 FORWARD, UP = "forward", "up"      # where the camera looks while the tube is level
 LEVEL, WEDGE = "level", "wedge"    # how the mount stands on its tripod
 PHOTOS = (3, 4, 5, 7, 9)              # pointing.plan.COUNTS
-FACTORY = {"camera_points": FORWARD, "stands": LEVEL, "lowest_deg": None, "photos": 5, "setup": "", "focal_mm": None,
+FACTORY = {"camera_points": FORWARD, "stands": LEVEL, "lowest_deg": None, "photos": 4, "setup": "", "focal_mm": None,
            "stood": None,                         # how the last alignment found the mount standing: lean_deg, lean_az, camera_deg
            "lowest_by_lens": {}}                  # focal length -> lowest_deg, for the lenses not in use now
 

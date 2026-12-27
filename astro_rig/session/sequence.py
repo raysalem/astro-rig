@@ -13,11 +13,18 @@ from .worker import Cancelled, PartOfShot, SessionError
 IN_STATUS = 50            # photos in every status; the page asks for the whole list when it changed
 
 
+def doubled(exposure_s: float | None, took_s: float) -> bool:
+    """The camera took a dark photo as long as the photo itself (its long exposure noise reduction). Fetching both files
+    takes some seconds too, so short exposures cannot tell."""
+    return bool(exposure_s and exposure_s >= 6 and took_s - exposure_s > 0.9 * exposure_s + 5)
+
+
 class PhotoSequence(_Run):
     """N photos, or as many as fit in a time, with one exposure; each saved on this machine as it arrives and then handed to the stack."""
 
     def __init__(self, rig: Rig, photos: PhotoStore, folder: Path, clock: Clock, stacking: Stacking):
         super().__init__(rig, photos)
+        self.noise_photo = False                 # the last photo took twice its exposure
         self.folder, self._clock, self._stacking = folder, clock, stacking
         self.shutter: str | None = None
         self.count = self.taken = 0              # count 0: until the time is over
@@ -39,6 +46,7 @@ class PhotoSequence(_Run):
 
     def view(self) -> dict:
         return {"state": self.state, "message": self.message, "settings_error": self.settings_error,
+                "noise_photo": self.noise_photo,
                 "count": self.count, "taken": self.taken, "folder": str(self._saved_in or photo_folder(self.folder, self._into)),
                 "photos": [p.view() for p in self.items[-IN_STATUS:]]}
 
@@ -70,7 +78,9 @@ class PhotoSequence(_Run):
         try:
             when = self._clock()
             # Not cut short by cancel: a photo already being taken is still saved.
+            began = time.monotonic()
             shot = self.rig.shoot().result()
+            self.noise_photo = doubled(shot.exposure_s, time.monotonic() - began)
             path, raw, problem = save_photo(self.folder, shot.name, shot.jpeg, shot.raw, shot.raw_name, self._into)
         except PartOfShot as exc:
             raise SessionError(f"{which} failed: {exc} {save_parts(self.folder, exc.files, self._into)}") from None

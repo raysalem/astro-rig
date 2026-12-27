@@ -175,6 +175,7 @@ textarea { width: 100%; max-width: 72ch; padding: var(--space-2) var(--space-3);
   .guide .now:not(li) { flex-wrap: wrap; }
   .guide p { flex: 1 1 100%; }
   #guide-time { flex: 1 1 100%; }
+  #stop-bar, #link-bar { position: fixed; z-index: 3; left: 0; right: 0; bottom: 0; }      /* neither do these */
   #stop { position: fixed; z-index: 2; right: var(--space-4); top: var(--space-2); }      /* never scrolls away */
   .pad { grid-template: "a up b" 64px "left c right" 64px "d down e" 64px / 80px 80px 80px; }
   .pad button { height: 64px; }

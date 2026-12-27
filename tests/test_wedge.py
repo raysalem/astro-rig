@@ -156,3 +156,10 @@ def test_leaving_the_wedge_starts_again(rig):
     s = rig
     s.save_defaults({"stands": "level"})
     assert s.alignment.state != "done" and s.defaults.south is None and "First confirm" in s.reasons()["align"]
+
+
+def test_the_short_way_under_the_horizon_is_refused():
+    sky = Sky(Place(site=compose.SIM_SITE, clock=lambda: compose.SIM_START), wedge=lambda: True, south=lambda: 0.0)
+    west, east = Position(100.0, 20.0, 100.0), (260.0, 20.0)                # both in the sky; the short way leads past due north, below
+    assert "under the horizon" in sky.sun_check(west, *east, None)
+    assert sky.sun_check(west, 0.0, 20.0, None) == "" and sky.sun_check(Position(0.0, 20.0, 0.0), *east, None) == ""

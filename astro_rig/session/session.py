@@ -415,14 +415,17 @@ class Session:
         """On its own thread: the first look loads a lot, and nothing may delay the hold watchdog."""
         while not self._closed:
             self._look_at_sun.clear()
-            sun, place = "unknown", self.place
-            if not place.missing():
-                try:
-                    sun = "up" if self.parts.sun_alt(place.site, place.clock()) > SUN_DOWN_ALT_DEG else "down"
-                except Exception:
-                    log.exception("the Sun's height could not be found")
-            self.sun = sun
+            self.sun = self._sun_now()
             self._look_at_sun.wait(30)
+
+    def _sun_now(self) -> str:
+        place = self.place
+        if self.parts.sun_alt and not place.missing():
+            try:
+                return "up" if self.parts.sun_alt(place.site, place.clock()) > SUN_DOWN_ALT_DEG else "down"
+            except Exception:
+                log.exception("the Sun's height could not be found")
+        return "unknown"
 
     def goto(self, az_deg: float, alt_deg: float, cancel: threading.Event, bare: bool = False) -> Future:
         def check(port: MountPort) -> None:
@@ -544,7 +547,28 @@ class Session:
         self.defaults.toward = self.defaults.south = None    # the mount counts from here now
         self._level_ok = True
 
-    def start_calibration(self) -> None:
+    def start_setup(self) -> None:
+        """One answer for all: the tube stood as it should, the time is right, the camera sits tight and nothing is in the
+        way. The mount is calibrated with the camera on and then aligned."""
+        with self._lock:
+            self._refuse("setup")
+            if not self._level_ok:
+                self.confirm_level()
+            self.confirm_time()
+            self.sun = self._sun_now()
+            stops = self._epoch
+            self.start_calibration(then=lambda: self._go_on_to_align(stops))
+
+    def _go_on_to_align(self, stops: int) -> None:
+        with self._lock:
+            if self._epoch != stops or self._closed or not self._page_open.is_set() or self.reasons()["align"]:
+                return                           # stopped, nobody watches, or something is left to do: the page says what
+            try:
+                self.start_alignment()
+            except SessionError as exc:
+                log.info("the alignment did not follow the calibration: %s", exc)
+
+    def start_calibration(self, then: Callable[[], None] = lambda: None) -> None:
         """With a connected camera it stays on the mount; without one the user says that it is off."""
         with self._lock:
             self._refuse("calibrate")
@@ -552,7 +576,7 @@ class Session:
             self._camera_on = self.camera.state == "ready"
             for run in (self.following, self.centring, self.alignment):
                 run.forget("The mount was calibrated again, so it needs a new alignment.")
-            self.calibration.start(bare=not self._camera_on)
+            self.calibration.start(bare=not self._camera_on, then=then)
 
     def confirm_camera(self) -> None:
         """The user says the camera is on the mount again and nothing was turned."""
@@ -952,11 +976,17 @@ class Session:
         steps = self._setup_steps()
         never = self.alignment.missing() or self.place.missing()
         aligned = "" if self.alignment.state == "done" else "Align first."
+        link = "" if self.mount.state == "ready" else "Connect the mount first."
+        if not link and self._level_ok:
+            link = mount                         # what else keeps it from moving
+        night = "The Sun is up. With the camera on, the mount moves by itself only after sunset." if self._sun_now() == "up" else ""
         no_objects = "" if self.parts.objects else "Choosing an object is not in this build yet."
         target = never or mount or steps or no_objects or aligned or moving
         return {"jog": mount or (QUEUE_RUNS if self.queue.running else following or steering or busy),
                 "settings": camera or busy,
                 "shoot": camera or busy or held or self._raw_only(),
+                "setup": self.alignment.missing() or link or camera or ("" if self.place.site else "Enter the site first.") or night
+                or following or steering or busy or held,
                 "calibrate": mount or following or steering or busy or held
                 or ("The camera is connecting." if self.camera.state == "connecting" else
                     CAMERA_THERE if self.camera.state == "ready" and not self._sun_is_down() else ""),

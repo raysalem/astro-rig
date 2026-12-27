@@ -217,6 +217,7 @@ def test_a_late_status_about_the_last_move_does_not_end_the_new_one(pad):
 def test_opposite_keys_do_not_move(pad):
     m = pad.session.fm
     pad.down("ArrowLeft", "ArrowRight")
+    time.sleep(0.3)                              # the first key alone moves it for a moment
     wait_until(lambda: not m.moving)
     count = len(pad.moves())
     pad.down("ArrowUp")
@@ -305,10 +306,10 @@ def test_everything_to_set_up_is_in_one_area_and_the_side_can_be_chosen(page):
     def text(name):
         return page.js(f"document.querySelector('#{name}').textContent")
     try:
-        assert "all around" in text("toward-text") and "Expected error with 5 photos: about 0.08" in text("align-advice")
+        assert "all around" in text("toward-text") and "Expected error with 4 photos: about 0.07" in text("align-advice")
         page.js("document.querySelector('#toward-set').click()")
         wait_until(lambda: s.defaults.toward is not None and "at most 60" in text("toward-text"))
-        assert "Recommended for one open side: 4" in text("align-advice")
+        assert "about 0.10" in text("align-advice") and "Recommended" not in text("align-advice")
         page.js("(e => { e.value = 200; e.dispatchEvent(new Event('change')); })(document.querySelector('#toward-az'))")
         wait_until(lambda: s.defaults.toward == 200 and "Az 200" in text("toward-text"))
         page.js("document.querySelector('#toward-clear').click()")
@@ -332,7 +333,7 @@ def test_the_alignment_settings_are_kept_and_shown_on_one_line(page):
         choose("align-low", 60)
         wait_until(lambda: "lowest at 60\u00b0" in line() and "automatic" not in line())
         choose("default-photos", 3)
-        wait_until(lambda: line().startswith("Your settings: camera forward when level, 3 photos"))
+        wait_until(lambda: line().startswith("Your settings: no wedge, camera forward when level, 3 photos"))
         assert s.defaults.values["lowest_deg"] == 60 and s.defaults.photos == 3
         choose("align-low", 10)
         wait_until(lambda: "30 to 65" in page.js("document.querySelector('#default-why').textContent"))
@@ -591,22 +592,34 @@ def targets(*rows):
 
 
 @pytest.mark.parametrize("changes, step, mount, said, time_, go, other", [
-    ({"mount": {"state": "off"}}, 1, "not connected", "Level the tube and switch the mount on", "", "mount-connect", ""),
+    ({"mount": {"state": "off"}}, 1, "not connected", "Level the tube, switch the mount on", "", "mount-connect", ""),
+    ({"mount": {"state": "off"}, "camera": {"state": "off"}}, 1, "not connected", "put the camera on. Then connect", "", "connect-both", ""),
     ({"mount": {"state": "lost"}, "queue": {"state": "running"}}, 1, "not answering", "If it still moves, switch it off", "", "mount-connect", ""),
-    ({"mount": {"level_ok": False}}, 2, "ready, standing still", "Was the tube level", "", "level-ok", ""),
-    ({"calibration": {"state": "idle"}}, 3, "ready, standing still", "It will move by itself", "takes about 1 min", "calibrate", ""),
-    ({"calibration": {"state": "running", "step": "Following, up", "n": 3, "left_s": 41}}, 3, "calibrating", "Calibrating: Following, up.",
+    ({"mount": {"level_ok": False, "calibrate": False}}, 3, "ready, standing still", "Was the tube level", "", "level-ok", ""),
+    ({"mount": {"level_ok": False}, "calibration": {"state": "idle"}}, 3, "ready, standing still", "The tube was level when the mount was switched on.",
+     "takes about 3 min", "setup-start", ""),
+    ({"mount": {"level_ok": False}, "calibration": {"state": "idle"}, "defaults": {"stands": "wedge"}}, 3, "ready, standing still",
+     "at a right angle to the fork arm when", "takes about 1 min", "setup-start", ""),
+    ({"mount": {"level_ok": False}, "calibration": {"state": "idle"}, "place": {"site": None}}, 2, "ready, standing still", "Where are you?", "", "site-change", ""),
+    ({"alignment": {"state": "idle"}, "defaults": {"stands": "wedge", "south": None}}, 5, "ready, standing still", "faces due south", "", "south-set", ""),
+    ({"alignment": {"state": "idle"}, "defaults": {"stands": "wedge", "south": 12.0}}, 5, "ready, standing still", "stands on the wedge", "takes about 2 min", "align-start", ""),
+    ({"calibration": {"state": "idle"}}, 3, "ready, standing still", "then moves by itself", "takes about 3 min", "setup-start", ""),
+    ({"calibration": {"state": "running", "step": "Following, up", "n": 3, "left_s": 41}}, 4, "calibrating", "Measuring the mount: Following, up.",
      "Check 3 of 8, about 50 s left", "", ""),
-    ({"calibration": {"state": "failed", "message": "Outside the limit: GoTo."}}, 3, "ready, standing still", "Not calibrated. Outside the limit: GoTo.",
-     "takes about 1 min", "calibrate", ""),
-    ({"mount": {"camera_on": False}, "camera": {"state": "off"}}, 4, "ready, standing still", "Calibrated. Put the camera on", "", "camera-connect", ""),
+    ({"calibration": {"state": "failed", "message": "Outside the limit: GoTo."}}, 3, "ready, standing still", "The mount did not pass. Outside the limit: GoTo.",
+     "takes about 3 min", "setup-start", ""),
+    ({"mount": {"camera_on": False}, "camera": {"state": "off"}}, 1, "ready, standing still", "Put the camera on", "", "camera-connect", ""),
     ({"mount": {"camera_on": False}}, 4, "ready, standing still", "Is the camera on the mount", "", "camera-on", ""),
-    ({"camera": {"state": "lost"}}, 4, "ready, standing still", "The camera does not answer", "", "camera-connect", ""),
+    ({"camera": {"state": "lost"}}, 1, "ready, standing still", "The camera does not answer", "", "camera-connect", ""),
     ({"alignment": {"state": "idle"}, "place": {"site": None}}, 5, "ready, standing still", "Where are you?", "", "site-change", ""),
     ({"alignment": {"state": "idle"}, "place": {"time_ok": False}}, 5, "ready, standing still", "Is that right?", "", "time-ok", ""),
-    ({"alignment": {"state": "idle"}}, 5, "ready, standing still", "Align to the stars", "takes about 2 to 3 min", "align-start", ""),
+    ({"alignment": {"state": "idle"}}, 5, "ready, standing still", "Align to the stars", "takes about 2 min", "align-start", ""),
     ({"alignment": {"state": "running", "left_s": 100, "points": [{"n": 1, "state": "solved"}, {"n": 2, "state": "photo"}]}}, 5, "aligning",
-     "Aligning, point 2 of 2: taking photo.", "about 2 min left", "", ""),
+     "Aligning, photo 2 of 2: taking photo.", "about 2 min left", "", ""),
+    ({"alignment": {"state": "running", "left_s": 40, "points": [{"n": 1, "state": "solving"}, {"n": 2, "state": "moving"}]}}, 5, "aligning",
+     "photo 2 of 2: moving", "about 40 s left", "", ""),
+    ({"alignment": {"state": "running", "left_s": 40, "points": [{"n": 1, "state": "failed"}, {"n": 2, "state": "solving"}]}}, 5, "aligning",
+     "Finding the stars in photo 2 of 2. The mount stands still.", "about 40 s left", "", ""),
     ({"alignment": {"state": "waiting", "points": [{"n": 1, "state": "failed", "reason": "Too few stars."}]}}, 5, "ready, standing still",
      "Point 1 of 1 was not solved: Too few stars.", "", "align-retry", "align-skip"),
     ({}, 6, "ready, standing still", "Aligned. Choose what to photograph", "", "queue-find", "list-open"),
@@ -630,17 +643,17 @@ def targets(*rows):
     ({"following": {"state": "cancelled", "name": "M1", "message": "Stopped."}}, 6, "ready, standing still",
      "M1 is no longer followed: STOP", "", "queue-find", "list-open"),
     ({"alignment": {"state": "idle"}, "defaults": {"camera_points": "up"}}, 5, "ready, standing still",
-     "points straight up when the tube is level. Is that so?", "takes about 2 to 3 min", "align-start", ""),
+     "points straight up when the tube is level. Is that so?", "takes about 2 min", "align-start", ""),
     ({"sequence": {"state": "running", "taken": 2, "count": 5}}, 6, "ready, standing still", "Taking photos.", "2 of 5 taken", "", "photo-stop"),
     ({"queue": {"state": "done", "message": "1 done"}, "mount": {"held": {"az": 1, "alt": 0}}}, 6, "moving by arrow",
      "The queue has ended: 1 done. Add more", "", "queue-find", "list-open"),
     ({"queue": {"state": "done", "message": "1 done"}, "stop": {"unconfirmed": True}}, 6, "stop not confirmed", "The queue has ended: 1 done. Add more",
      "", "queue-find", "list-open"),
     ({"stop": {"running": True}}, 6, "stopping", "Aligned.", "", "queue-find", "list-open"),
-    ({"camera": {"state": "lost"}, "following": {"state": "running", "name": "M1"}, "mount": {"moving": True}}, 4, "following M1",
+    ({"camera": {"state": "lost"}, "following": {"state": "running", "name": "M1"}, "mount": {"moving": True}}, 1, "following M1",
      "The mount still follows M1. The camera does not answer", "", "camera-connect", "follow"),
     ({"calibration": {"state": "idle", "message": "The mount was not where it should be."}}, 3, "ready, standing still",
-     "The mount was not where it should be. Space around the mount", "takes about 1 min", "calibrate", ""),
+     "The mount was not where it should be. Is all of this so?", "takes about 3 min", "setup-start", ""),
     ({"mount": {"moving": True}}, 6, "moving", "Aligned.", "", "queue-find", "list-open"),
 ])
 def test_the_guide_says_what_happens_and_the_one_next_step(page, changes, step, mount, said, time_, go, other):
@@ -665,7 +678,7 @@ def test_no_button_is_on_the_page_twice(page):
         seen.push(document.getElementById("guide-go").textContent, shown("mount-connect"), shown("camera-connect"));
         return seen;
       } finally { status = was; render(); } })()""")
-    assert got == ["Connect camera", True, False, "Connect mount", False, True]
+    assert got == ["Connect camera", True, False, "Connect mount and camera", True, True]
 
 
 def test_a_double_click_on_the_guide_does_not_press_the_next_step(page):
@@ -681,7 +694,7 @@ def test_a_double_click_on_the_guide_does_not_press_the_next_step(page):
                        reasons: { ...status.reasons, calibrate: '' } };
             render(); const second = [go.textContent, go.disabled]; go.disabled = false; go.click(); return [asked, ...second];
           } finally { window.fetch = fetch0; } })()""")
-        assert got == [["/api/mount/confirm-level"], "Calibrate", True]
+        assert got == [["/api/mount/confirm-level"], "Yes, set it up", True]
     finally:
         s.confirm_level()
 

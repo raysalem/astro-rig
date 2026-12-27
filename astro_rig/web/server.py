@@ -178,6 +178,11 @@ def create_app(session: Session, version: str, port: int = PORT) -> FastAPI:
         session.confirm_level()
         return {}
 
+    @app.post("/api/setup/start", status_code=202)
+    async def setup():
+        session.start_setup()
+        return {}
+
     @app.post("/api/mount/calibrate", status_code=202)
     async def calibrate():
         session.start_calibration()

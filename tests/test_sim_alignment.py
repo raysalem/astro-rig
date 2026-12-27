@@ -128,7 +128,7 @@ def test_whole_alignment_and_an_object_with_real_solving(tmp_path):
         view, model = s.snapshot()["alignment"], s.alignment.model.model
         print(f"\nalignment {time.monotonic() - began:.0f} s, rms {view['error_deg']:.4f}, "
               f"worst over the sky {worst_error(model):.4f} deg, notes {view['notes']}")
-        assert [p["state"] for p in view["points"]] == ["solved"] * 5 and worst_error(model) < 0.5
+        assert [p["state"] for p in view["points"]] == ["solved"] * 4 and worst_error(model) < 0.5
         wait_until(lambda: all(p.labelled for p in s.alignment.points), 20)
         assert Image.open(io.BytesIO(s.photos.get(s.alignment.points[0].labelled))).width == 640
         began = time.monotonic()
