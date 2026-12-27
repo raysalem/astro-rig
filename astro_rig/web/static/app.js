@@ -52,6 +52,16 @@ const newest = run => (run.photos ?? run.points).findLast(p => (run.photos ? p.i
 const photoOf = run => { const p = newest(run); return p ? p.id ?? p.photo : null; };
 const active = run => ["running", "waiting"].includes(run.state);
 const hasEnded = (was, now) => !!was && !active(now) && (active(was) || (photoOf(now) != null && photoOf(now) !== photoOf(was)));
+// Which run ended last; several may have. Ids of photos only rise. None while another one goes on: that one is shown.
+function lastEnded(was, now) {
+  if (!was || [now.queue, now.sequence, now.alignment, now.centring].some(active)) return null;
+  const age = key => photoOf(now[key]) ?? -1;
+  return ["sequence", "alignment", "centring"].filter(key => hasEnded(was[key], now[key]))
+    .reduce((a, b) => a === null || age(b) > age(a) ? b : a, null);
+}
+// Also a queue that ran and ended unseen; not one that was only edited.
+const queueRan = (was, now) => was.state !== now.state || was.message !== now.message
+  || now.targets.some(t => { const old = was.targets.find(o => o.id === t.id); return !!old && (t.spent_s > old.spent_s || (old.state === "waiting" && t.state !== "waiting")); });
 
 function connect() {
   takenOver = false;
@@ -61,13 +71,12 @@ function connect() {
     lastMessage = performance.now();
     const message = JSON.parse(event.data);
     if (message.type === "status") {
-      const queued = message.queue.state === "running";      // the view follows the queue by itself
-      if (!queued && hasEnded(status?.sequence, message.sequence))
-        pinned = awaiting = photoOf(message.sequence);       // stays until "Show live"
+      const ended = lastEnded(status, message);              // the view follows a running queue by itself
+      if (ended === "sequence") pinned = awaiting = photoOf(message.sequence);       // stays until "Show live"
       if (message.stack.state === "done" && message.stack.photo != null && awaiting != null && pinned === awaiting) pinned = STACK;
       if (message.stack.state === "done" || pinned !== awaiting) awaiting = null;
-      if (hasEnded(status?.alignment, message.alignment) && message.alignment.state === "done") pinned = photoOf(message.alignment);
-      if (!queued && hasEnded(status?.centring, message.centring)) pinned = photoOf(message.centring);
+      if (ended === "alignment" && message.alignment.state === "done") pinned = photoOf(message.alignment);
+      if (ended === "centring") pinned = photoOf(message.centring);
       if (status?.alignment.state !== message.alignment.state) setTimeout(listObjects);   // what is in reach may change
       if (!status) setTimeout(listObjects);
       noteChanges(status, message);
@@ -313,7 +322,7 @@ const isActive = s => s.calibration.state === "running" || ["running", "waiting"
 
 function noteChanges(was, now) {
   if (!was) return;
-  if (was.queue.state === "running" && now.queue.state !== "running") endedLast = "queue";
+  if (now.queue.state !== "running" && queueRan(was.queue, now.queue)) endedLast = "queue";
   else if (now.queue.state !== "running" && hasEnded(was.centring, now.centring)) endedLast = "centring";
   if (isActive(now) && !isActive(was)) stopped = false;
 }
@@ -339,10 +348,10 @@ const about = left => left == null ? "" : left <= 5 ? "nearly done" : left >= 90
 
 function guide(s) {
   const { mount, camera, calibration: c, alignment: a, centring: o, following: f, sequence: p, queue: q, place } = s;
-  const still = stopped && standsStill(s) ? "Stopped. The mount stands still. " : "";
+  const still = stopped && mount.state === "ready" && standsStill(s) ? "Stopped. The mount stands still. " : "";
   const follows = f.state === "running";
   const button = (text, id, tab) => ({ text, id, tab });
-  const say = (step, text, more = {}) => ({ step, text, time: "", bar: null, go: null, other: null, ...more });
+  const say = (step, text, more = {}) => ({ step, text: still + text, time: "", bar: null, go: null, other: null, ...more });
 
   if (mount.state === "connecting") return say(1, "Connecting the mount.");
   if (mount.state === "lost") return say(1, `The mount does not answer. If it still moves, switch it off. ${CHECK.mount}`, { go: button("Connect mount", "mount-connect") });
@@ -352,7 +361,7 @@ function guide(s) {
 
   if (mount.calibrate && c.state === "running") return say(3, `Calibrating: ${c.step}. The mount moves by itself. Stay near its switch.`,
     { time: [c.n ? `Check ${c.n} of ${c.of}` : "", about(c.left_s)].filter(Boolean).join(", "), bar: Math.max(0, c.n - 1) / c.of });
-  if (mount.calibrate && c.state !== "done") return say(3, still + (c.state === "failed" ? `Not calibrated. ${c.message} Check that nothing blocks or pulls on the mount, then try again. ` : c.message && c.message !== "Stopped." ? `${c.message} ` : "")
+  if (mount.calibrate && c.state !== "done") return say(3, (c.state === "failed" ? `Not calibrated. ${c.message} Check that nothing blocks or pulls on the mount, then try again. ` : c.message && c.message !== "Stopped." ? `${c.message} ` : "")
     + "Camera off the mount, space around it free? It will move by itself, at most 5° each way.",
     { time: "takes about 1 min", go: button(c.state === "failed" ? "Camera is off: calibrate again" : "Camera is off: calibrate", "calibrate") });
 
@@ -375,7 +384,7 @@ function guide(s) {
     { time: `${p.taken} of ${p.count} taken`, bar: p.count ? p.taken / p.count : null, other: button("Stop photos", "photo-stop") });
 
   if (camera.state === "connecting") return say(4, "Connecting the camera.");
-  if (camera.state !== "ready") return say(4, still + (follows ? `The mount still follows ${f.name || "the sky"}. ` : "") + (camera.state === "lost" ? `The camera does not answer. ${CHECK.camera}`
+  if (camera.state !== "ready") return say(4, (follows ? `The mount still follows ${f.name || "the sky"}. ` : "") + (camera.state === "lost" ? `The camera does not answer. ${CHECK.camera}`
     : `${mount.calibrate && !mount.camera_on ? "Calibrated. Put the camera on without turning the mount, and plug in its cable. " : ""}${CHECK.camera}`),
     { go: button("Connect camera", "camera-connect"), other: follows ? button("Stop following", "follow") : null });
   if (mount.calibrate && !mount.camera_on) return say(4, "Is the camera on the mount, tight, with its cables free to turn?", { go: button("The camera is attached", "camera-on") });
@@ -383,7 +392,7 @@ function guide(s) {
   if (a.state !== "done") {
     if (!place.site) return say(5, "Where are you? The sky depends on it.", { go: button("Enter site", "site-change", "align") });
     if (!place.time_ok) return say(5, `It is ${new Date(place.now).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })} (${zone(new Date(place.now))}). Is that right? If not, correct the computer's clock first.`, { go: button("The time is right", "time-ok", "align") });
-    return say(5, still + (a.state === "failed" ? `Not aligned. ${a.message} ` : a.state !== "cancelled" && a.message ? `${a.message} ` : "")
+    return say(5, (a.state === "failed" ? `Not aligned. ${a.message} ` : a.state !== "cancelled" && a.message ? `${a.message} ` : "")
       + "Align to the stars. The mount moves by itself and takes photos in several directions.",
       { time: "takes about 2 to 3 min", go: button("Start alignment", "align-start", "align") });
   }
@@ -396,10 +405,10 @@ function guide(s) {
   const trouble = f.state === "failed" && !news ? `Following stopped: ${f.message} ` : "";
   if (waiting.length) {
     const on = waiting[0].spent_s > 0;
-    return say(6, still + news + trouble + `${on ? "Go on with" : "Ready:"} ${waiting.length} ${waiting.length === 1 ? "target" : "targets"}, first ${waiting[0].name}.`,
+    return say(6, news + trouble + `${on ? "Go on with" : "Ready:"} ${waiting.length} ${waiting.length === 1 ? "target" : "targets"}, first ${waiting[0].name}.`,
       { time: `${minutes(Math.max(left / 60, 0.1))} of photos`, go: button(on ? "Continue queue" : "Start queue", "queue-start", "queue"), other: button("Add targets", "queue-find") });
   }
-  return say(6, still + news + trouble + (q.state === "done" ? "Add more targets, or switch the mount off." : "Aligned. Choose what to photograph, and for how many minutes."),
+  return say(6, news + trouble + (q.state === "done" ? "Add more targets, or switch the mount off." : "Aligned. Choose what to photograph, and for how many minutes."),
     { go: button("Choose targets", "queue-find"), other: button("Paste a list", "list-open", "queue") });
 }
 

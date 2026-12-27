@@ -575,7 +575,7 @@ def test_what_the_guide_remembers(page):
 
 def test_the_result_is_shown_also_when_the_page_missed_the_run(page):
     """A short run, or one that ended while there was no connection: the next status says done, with new photos."""
-    got = page.js("""(() => { const was = [status, pinned, awaiting], receive = socket.onmessage, idle = structuredClone(status), seen = [];
+    got = page.js("""(() => { const was = [status, pinned, awaiting, endedLast], receive = socket.onmessage, idle = structuredClone(status), seen = [];
       const run = (state, photo) => ({ ...idle.sequence, state, taken: photo ? 1 : 0, photos: photo ? [{ ...idle.sequence.photos[0], id: photo, n: 1, name: "x" }] : [] });
       const point = photo => ({ n: 1, state: "solved", photo });
       const tell = changes => { receive({ data: JSON.stringify({ ...idle, ...changes }) }); return pinned; };
@@ -592,9 +592,19 @@ def test_the_result_is_shown_also_when_the_page_missed_the_run(page):
         seen.push(tell({ ...none, centring: { ...none.centring, state: "done", points: [point(9003)] } }));
         tell(none); pinned = null;
         seen.push(tell({ ...none, alignment: { ...none.alignment, state: "done", points: [point(9004)] } }));
+        const aimed = { ...none.centring, state: "failed", name: "M1", message: "why", points: [point(9005)] };
+        const target = { id: 1, name: "M1", minutes: 1, shutter: null, state: "waiting", reason: "", spent_s: 0, taken: 0 };
+        const queue = (state, message, target) => ({ ...idle.queue, state, message, targets: [target] });
+        const waits = queue("idle", "", target), over = queue("done", "1 done", { ...target, state: "done", spent_s: 60, taken: 2 });
+        tell({ ...none, queue: waits }); pinned = null; endedLast = "centring";
+        seen.push(tell({ ...none, queue: over, centring: aimed, sequence: run("done", 9006) }), endedLast);     // slept through a queue
+        tell({ ...none, queue: over }); endedLast = "centring";
+        tell({ ...none, queue: { ...over, targets: [...over.targets, { ...target, id: 2 }] } }); seen.push(endedLast);         // only edited
+        tell(none); pinned = null;
+        seen.push(tell({ ...none, centring: aimed, sequence: run("running", 9006) }));                          // another one goes on
         return seen;
-      } finally { [status, pinned, awaiting] = was; render(); } })()""")
-    assert got == ["stack", None, 9001, "stack", 9003, 9004]
+      } finally { [status, pinned, awaiting, endedLast] = was; render(); } })()""")
+    assert got == ["stack", None, 9001, "stack", 9003, 9004, 9006, "queue", "centring", None]
 
 
 def test_without_a_connection_the_page_does_not_say_what_the_mount_does(page):
@@ -605,6 +615,7 @@ def test_without_a_connection_the_page_does_not_say_what_the_mount_does(page):
 
 
 def test_stop_is_answered_in_the_guide(page):
+    wait_until(lambda: not page.js("document.querySelector('#guide').hidden"), 10)
     page.js("document.querySelector('#stop').click()")
     wait_until(lambda: "Stopped. The mount stands still." in page.js("document.querySelector('#guide-text').textContent"))
 
