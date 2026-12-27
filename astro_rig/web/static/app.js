@@ -259,7 +259,7 @@ function render() {
   const { mount, camera, reasons } = status;
   const why = action => up ? reasons[action] : NO_LINK;
 
-  show("mount-line", `Mount: ${doing(status)}`);
+  show("mount-line", up ? `Mount: ${doing(status)}` : "Mount: unknown, no connection");
   renderGuide(up);
   const battery = camera.battery_pct == null ? "unknown" : `${camera.battery_pct} %`;
   show("camera-line", camera.state === "ready"
