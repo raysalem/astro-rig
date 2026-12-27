@@ -96,6 +96,7 @@
       <div class="actions">
         <button id="object-go" disabled>Go there</button>
         <button id="object-stop" hidden>Stop</button>
+        <button id="follow" disabled>Follow the sky</button>
         <button id="object-photos" hidden disabled>Take photos</button>
         <span class="why" id="object-why"></span>
       </div>
@@ -106,6 +107,7 @@
         <span class="why" id="queue-add-why" role="status"></span>
       </form>
       <p id="object-text"></p>
+      <p id="follow-text" role="status"></p>
       <ol id="tries" class="shots"></ol>
       <p class="why" id="trails"></p>
     </div>
@@ -152,6 +154,14 @@
         <p><strong>Tube level when the mount was switched on?</strong> The mount counts from there and cannot feel being turned by hand. If not: level it, switch it off and on, reconnect.</p>
         <button id="level-ok" disabled>Yes, it was level</button>
       </div>
+      <div id="calibration" class="off" hidden>
+        <p id="calibration-text" role="status"></p>
+        <ul id="calibration-checks"></ul>
+        <button id="calibrate" disabled>The camera is off: calibrate</button>
+        <button id="calibrate-stop" hidden>Stop</button>
+        <button id="camera-on" hidden disabled>The camera is attached</button>
+      </div>
+      <p class="small" id="mount-error-now"></p>
       <dl class="angles">
         <div><dt>Az</dt><dd id="az">-</dd></div>
         <div><dt>Alt</dt><dd id="alt">-</dd></div>
@@ -191,6 +201,8 @@
         <label>F-stop <select data-key="fnumber" disabled></select></label>
         <label>White balance <select data-key="wb" disabled></select></label>
         <label>Focus <select data-key="focus" disabled></select></label>
+        <label>File type <select data-key="format" disabled></select></label>
+        <label>JPEG quality <select data-key="quality" disabled></select></label>
         <label>Image size <select data-key="size" disabled></select></label>
       </div>
       <p class="why" id="settings-why"></p>

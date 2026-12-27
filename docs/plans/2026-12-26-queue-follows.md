@@ -1,0 +1,24 @@
+# Plan: the queue follows its targets
+
+Status: in progress 2026-12-26, branch `queue-tracking` = `target-queue` (0.10.2) + the laptop's `stack-photos` 04eddf6 (0.10.0: RAW,
+following, calibration). Becomes 0.11.0.
+
+```mermaid
+flowchart LR
+  A[Room on the disk?] --> B{Page open?} -- yes --> C[GoTo + centre] --> D[Following starts] --> E[Photos for the target's time] --> F[Following ends] --> A
+  B -- no --> B
+  E -- Skip --> F
+  E -- STOP --> G[Everything ends, list kept]
+  E -- limit or Sun --> F
+  E -- other failure --> G
+```
+
+| # | Subtask | Files | Status |
+|---|---|---|---|
+| 1 | Merge, keeping both sides: RAW with `into`, `page_gone` with `set_page_open`, one set of reasons | `session/`, `web/` | done |
+| 2 | `TargetQueue._follow_sky`, `_check_following`, `_end_following`; gates and disk check in `Session` | `session/queue.py`, `session/session.py`, `session/runs.py` | done |
+| 3 | Page, README, DETAILS, TODO, version 0.11.0 | `web/static/`, docs | done |
+| 4 | Tests of the join, all tests, simulator run in the browser | `tests/test_queue_following.py` | done |
+| 5 | Review by somebody who did not write it | | open |
+
+The mount driver is not changed.

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from concurrent.futures import Future
@@ -12,30 +13,39 @@ from typing import Callable, Mapping
 
 from astro_rig.mount import MountError, MountStopped
 
+from .calibration import FOLLOW_LIMIT_DEG, GOTO_LIMIT_DEG, Calibration
 from .place import Place, Site
 from .ports import CameraPort, MountPort, Shot, StackPort
-from .queue import QueueStopped, TargetQueue
-from .runs import (Alignment, Centring, CheckDust, Fitted, FitModel, Label, MarkDust, Objects, Plan, Position,
-                   Solve)
+from .queue import QueueStopped, TargetQueue, exposure_s
+from .runs import (Alignment, Centring, CheckDust, Fitted, FitModel, Following, Label, MarkDust, Objects, Path as MountPath,
+                   Plan, Position, Solve, StartFollow)
 from .sequence import PhotoSequence
 from .stacking import SolveFile, Stacking
 from .storage import PhotoStore, SetupFiles, Setups
-from .worker import Cancelled, DeviceWorker, NotThisTarget, SessionError, plain
+from .worker import Cancelled, DeviceWorker, NotThisTarget, PartOfShot, SessionError, plain
 
 log = logging.getLogger("astro_rig.session")
 
 HOLD_TIMEOUT_S = 0.6        # an arrow counts as released after this long without "held"
 STOP_ANSWER_S = 4.0         # a stop without an answer for this long counts as not confirmed; 1.5 s is usual
 POLL_MOUNT_S = 0.4          # reading both axes takes about 0.16 s through the hand control
-CLOSE_WAIT_S = 45           # the longest exposure is 30 s; then download and put the settings back
+CLOSE_WAIT_S = 80           # the longest exposure is 30 s, the same again for noise reduction; then download and put the settings back
 SUN_DOWN_ALT_DEG = -1.0     # the whole disc is below the horizon
 SPEEDS = ("slow", "medium", "fast")
 QUEUE_RUNS = "The queue is running: press STOP to take over."
 GOTO_RUNS = "GoTo running: press STOP to take over."
+FOLLOWS = "The mount is following the sky. Press STOP first."
 NO_WATCHDOG = "The safety watch of this program has ended. Restart the program."
+NOT_CALIBRATED = "Calibrate the mount first, with the camera off."
+CAMERA_THERE = "The camera is still connected. Unplug its USB cable and take it off the mount first."
+SUN_AGAIN_S = 60.0          # following looks at the Sun this often
+POLL_AGAIN_S = 0.3          # a lost reply is asked for again before the mount counts as lost
+CAMERA_OFF = "Attach the camera, then confirm it on this page."
 NOT_LEVEL = "First confirm how the mount stood when it was switched on."
+RAW_ONLY = "The camera saves RAW only. Set the file type to RAW + JPEG or JPEG."
+JPEG_PHOTO_S, RAW_PHOTO_S = 2.0, 4.0     # from one photo to the next at least, besides the exposure
 PIXEL_UM = 3.76             # full-frame sensor with 61 million pixels
-SETTINGS = ("shutter", "iso", "fnumber", "wb", "focus", "size")
+SETTINGS = ("shutter", "iso", "fnumber", "wb", "focus", "format", "quality", "size")
 
 
 @dataclass(frozen=True)
@@ -54,8 +64,10 @@ class Parts:
     # Asked before every GoTo.
     sun_check: Callable[[Position, float, float, Fitted | None], str] | None = None
     objects: Objects | None = None
+    follow: StartFollow | None = None
     sun_alt: Callable[[Site, datetime], float] | None = None     # the Sun's true altitude
     place: Place | None = None     # None: the site saved in the data folder and the PC clock
+    calibrate: bool = False        # the mount has to pass Calibration after every connection, before it aligns
     align_blocked: str = ""        # a reason to keep alignment and objects off although their parts are there
     setups: SetupFiles | None = None
     new_stack: Callable[[SolveFile], StackPort] | None = None
@@ -103,6 +115,7 @@ class Session:
         self._gotos = 0            # asked for and not finished
         self._after_goto = False   # until the mount reports idle after the last one
         self._level_ok = False      # the user confirmed how the mount stood when it was switched on
+        self._camera_on = False     # the user attached the camera after the calibration
         self._mount_view: dict = {}
         self._camera_view: dict = {}
         self._settings: dict[str, str] = {}
@@ -125,14 +138,16 @@ class Session:
                                    parts.check_dust, parts.mark_dust)
         self.centring = Centring(self, self.photos, parts.solve, parts.label, self.place.clock, parts.objects,
                                  parts.settle_s)
+        self.calibration = Calibration(self, self.photos)
+        self.following = Following(self, self.photos, parts.follow)
         self.stacking = Stacking(self.photos, parts.new_stack, parts.solve, parts.label,
                                  lambda: self.alignment.running or self.centring.running)
         self.sequence = PhotoSequence(self, self.photos, data_dir / "photos", self.place.clock, self.stacking)
         self._page_stops = 0
         self._page_open = threading.Event()
         self._page_open.set()                    # cleared when the page closes
-        self.queue = TargetQueue(self.centring, self.sequence, self._begin_for_queue, self._page_open,
-                                 lambda: self._page_stops, data_dir / "queue.json")
+        self.queue = TargetQueue(self.centring, self.following, self.sequence, self._begin_for_queue, self._room_for,
+                                 self._page_open, lambda: self._page_stops, data_dir / "queue.json")
         self._watchdog = threading.Thread(target=self._watch_hold, name="hold-watchdog", daemon=True)
         self._watchdog.start()
         self.sun = "unknown"        # "up", "down"
@@ -150,6 +165,8 @@ class Session:
 
     def connect(self, device: str) -> Future:
         worker = {"mount": self.mount, "camera": self.camera}[device]
+        if worker is self.camera and self.calibration.running:
+            raise SessionError("The mount is being calibrated. Attach the camera afterwards.")
         if worker is self.camera or worker.port is None:
             return worker.connect()
 
@@ -177,7 +194,7 @@ class Session:
                 log.error("THE MOUNT DID NOT CONFIRM THE STOP. Switch the mount off now.")
         except TimeoutError:
             log.error("THE MOUNT DID NOT ANSWER THE STOP. Switch the mount off now.")
-        runs = (self.queue, self.alignment, self.centring, self.sequence)
+        runs = (self.queue, self.calibration, self.alignment, self.centring, self.following, self.sequence)
         for run in runs:
             run.join(1)
         if any(run.busy for run in runs):
@@ -196,7 +213,7 @@ class Session:
     # -- stop -------------------------------------------------------------------------------------
 
     def stop(self, reason: str = "", photos: bool = True) -> Future:
-        """Stop the mount, alignment, centring and (unless photos=False) the photo sequence and the queue.
+        """Stop the mount, alignment, centring, following and (unless photos=False) the photo sequence and the queue.
 
         Never waits for the queue and may be called from any thread.
 
@@ -214,8 +231,10 @@ class Session:
                 self.queue.cancel()              # under the lock: it cannot start another run after this
             else:
                 self._page_stops += 1
+        self.calibration.cancel()
         self.alignment.cancel()
         self.centring.cancel()
+        self.following.cancel()
         if photos:
             self.sequence.cancel()
         fut: Future = Future()
@@ -225,6 +244,14 @@ class Session:
             threading.Thread(target=lambda: fut.set_result(self._finish_stop(port, number)),
                              name="stop", daemon=True).start()
         return fut
+
+    def page_gone(self, reason: str = "") -> None:
+        """No page is connected any more. What a hand or a GoTo moves stops; following goes on, as the photos do: it is
+        as slow as the sky, keeps to every limit, and a page that is loaded again must not cost the night."""
+        with self._lock:
+            if self.following.running and not self._hold:
+                return
+            self.stop(reason, photos=False)
 
     def _begin_stop(self) -> int:
         with self._lock:
@@ -389,8 +416,10 @@ class Session:
             self.sun = sun
             self._look_at_sun.wait(30)
 
-    def goto(self, az_deg: float, alt_deg: float, cancel: threading.Event) -> Future:
+    def goto(self, az_deg: float, alt_deg: float, cancel: threading.Event, bare: bool = False) -> Future:
         def check(port: MountPort) -> None:
+            if bare:
+                return
             if self.parts.sun_check is None:
                 raise SessionError("The site is not known, so the way cannot be checked against the Sun.")
             why = self.parts.sun_check(self._position(port), az_deg, alt_deg, self.alignment.model)
@@ -422,6 +451,45 @@ class Session:
         fut.add_done_callback(done)
         return fut
 
+    def off_path(self) -> float | None:
+        view = self._mount_view
+        return view.get("off_deg") if self._going and view.get("off_kind") == "track" else None
+
+    def track(self, path: MountPath, cancel: threading.Event, bare: bool = False) -> Future:
+        def check(port: MountPort) -> None:
+            if bare:
+                return
+            if self.parts.sun_check is None:
+                raise SessionError("The site is not known, so the Sun cannot be avoided.")
+            here = self._position(port)
+            why = self.parts.sun_check(here, here.az_deg, here.alt_deg, self.alignment.model)
+            if why:
+                raise NotThisTarget(why)
+
+        def action(port: MountPort) -> None:
+            if cancel.is_set():
+                raise Cancelled("Stopped.")
+            self._going = True
+            next_look = time.monotonic() + SUN_AGAIN_S
+
+            def watched(ahead_s: float) -> tuple[float, float]:
+                nonlocal next_look
+                az, alt = path(ahead_s)
+                if not bare and time.monotonic() > next_look:      # it may have come up since
+                    next_look = time.monotonic() + SUN_AGAIN_S
+                    here = Position(az, alt, self._mount_view["travel_deg"])
+                    why = self.parts.sun_check(here, az, alt, self.alignment.model)
+                    if why:
+                        raise NotThisTarget(why)
+                return az, alt
+            try:
+                port.track(watched, cancel)
+            finally:
+                self._going = False
+        fut = self._move(action, check)
+        fut.add_done_callback(lambda _f: self.mount.wake())
+        return fut
+
     def position(self) -> Future:
         return self.mount.submit(self._position)
 
@@ -434,7 +502,8 @@ class Session:
         self._mount_view = {"az_deg": s.az_deg, "alt_deg": s.alt_deg, "moving": s.moving,
                             "travel_deg": s.cable_travel_deg,
                             "link": s.link, "firmware": dict(s.firmware),
-                            "note": s.note}
+                            "note": s.note, "off_deg": s.off_deg, "off_kind": s.off_kind,
+                            "off_limit_deg": FOLLOW_LIMIT_DEG if s.off_kind == "track" else GOTO_LIMIT_DEG}
         with self._lock:
             if s.activity == "idle" and not self._gotos and not self._stops_running:
                 self._after_goto = False
@@ -449,9 +518,15 @@ class Session:
 
     def _new_zero(self) -> None:
         """The mount may have been switched off and on: its angles and limits count from there."""
-        self._level_ok = False
-        for run in (self.centring, self.alignment):
+        self._level_ok = self._camera_on = False
+        for run in (self.calibration, self.following, self.centring, self.alignment):
             run.forget("The connection to the mount was new or lost, so it needs a new alignment.")
+
+    def distrust(self, why: str) -> None:
+        """The motors did not do what they were told, so nothing that was measured with them counts."""
+        self._camera_on = False
+        for run in (self.calibration, self.centring, self.alignment):
+            run.forget(why)
 
     def confirm_level(self) -> None:
         """The user says the tube was level when the mount was switched on; motion is allowed from here."""
@@ -459,15 +534,46 @@ class Session:
             raise SessionError("Connect the mount first.")
         self._level_ok = True
 
+    def start_calibration(self) -> None:
+        """The user says the camera is off the mount."""
+        with self._lock:
+            self._refuse("calibrate")
+            self._stop_reason = ""
+            self._camera_on = False
+            for run in (self.following, self.centring, self.alignment):
+                run.forget("The camera was taken off, so the mount needs a new alignment.")
+            self.calibration.start()
+
+    def confirm_camera(self) -> None:
+        """The user says the camera is on the mount again and nothing was turned."""
+        with self._lock:
+            if self.calibration.state != "done":
+                raise SessionError(NOT_CALIBRATED)
+            self._camera_on = True
+
     def _mount_opened(self, port: MountPort) -> None:
         self._read_mount(port)
         self._new_zero()
         if self.stop_unconfirmed:
             self._stop_inline(port)
 
+    def _read_patiently(self, port: MountPort) -> None:
+        """One lost reply must not cost the calibration and the alignment. After one the driver accepts only the same
+        position, so a mount that was switched off meanwhile is still found."""
+        for left in (2, 1, 0):
+            try:
+                self._read_mount(port)
+                return
+            except SessionError:                 # the position jumped
+                raise
+            except Exception:
+                if not left or self._hold:
+                    raise
+            time.sleep(POLL_AGAIN_S)
+
     def _poll_mount(self, port: MountPort) -> float:
         try:
-            self._read_mount(port)
+            self._read_patiently(port)
         except Exception:
             with self._lock:
                 if self._hold:
@@ -527,7 +633,12 @@ class Session:
             self._shooting += 1                  # live view pauses from here on
 
         def job(port: CameraPort) -> Shot:
-            shot = port.shoot()
+            try:
+                shot = port.shoot()
+            except Exception as exc:
+                if files := getattr(exc, "files", None):
+                    raise PartOfShot(plain(exc, "camera"), files) from None
+                raise
             self._lens = {"lens": shot.lens, "focal_mm": shot.focal_mm, "fnumber": shot.fnumber}
             return shot
 
@@ -576,10 +687,12 @@ class Session:
             raise SessionError(QUEUE_RUNS)
         if self.alignment.running or self.centring.running:
             raise SessionError(GOTO_RUNS)
+        if self.following.running:
+            raise SessionError(FOLLOWS)
         changed = site != self.place.site
         self.place.change(site)                  # writes a file, so not under the lock that STOP needs
         if changed:
-            for run in (self.centring, self.alignment):
+            for run in (self.following, self.centring, self.alignment):
                 run.forget("The site was changed, so the mount needs a new alignment.")
             self.sun = "unknown"
             self._look_at_sun.set()
@@ -606,7 +719,20 @@ class Session:
             if fitted is None:                   # forgotten just now
                 raise SessionError("Align first.")
             self._stop_reason = ""
-            self.centring.start(name, fitted)
+            epoch = self._epoch
+            self.centring.start(name, fitted, lambda: self._follow_on(name, epoch))
+
+    def _follow_on(self, name: str, epoch: int) -> None:
+        """The object is in the middle: keep it there, unless somebody pressed STOP meanwhile."""
+        with self._lock:
+            if epoch == self._epoch and self.alignment.model and not self.following.missing() and not self._hold:
+                self.following.start(name, self.alignment.model)
+
+    def start_following(self) -> None:
+        with self._lock:
+            self._refuse("follow")
+            self._stop_reason = ""
+            self.following.start("", self.alignment.model)
 
     # -- runs -------------------------------------------------------------------------------------
 
@@ -617,6 +743,9 @@ class Session:
             self.alignment.start()
 
     def start_photos(self, shutter: str | None, count: int) -> None:
+        self._refuse("shoot")
+        if 1 <= count <= 999:                    # asks the disk, so not under the lock that STOP needs
+            self.sequence.check_room(count, raw=self._settings.get("format") == "raw+jpeg")
         with self._lock:
             self._refuse("shoot")
             if not 1 <= count <= 999:
@@ -656,6 +785,16 @@ class Session:
         else:
             self.sequence.cancel()
 
+    def stop_following(self) -> None:
+        self.stop("The queue was stopped." if self.queue.running else "Following was stopped.", photos=self.queue.running)
+
+    def _room_for(self, seconds: float, shutter: str | None) -> None:
+        """Refuse a target that would fill the disk. The number of photos is an estimate, rather too high."""
+        settings = self._settings
+        raw = settings.get("format") == "raw+jpeg"
+        each = exposure_s(shutter or settings.get("shutter")) + (RAW_PHOTO_S if raw else JPEG_PHOTO_S)
+        self.sequence.check_room(math.ceil(seconds / each), raw)
+
     def skip_target(self) -> None:
         with self._lock:
             self.queue.skip()
@@ -665,7 +804,7 @@ class Session:
             if self.queue.cancel_event.is_set():
                 raise Cancelled("Stopped.")
             fitted = self.alignment.model
-            why = self._not_ready() or ("" if fitted else "The alignment was lost. Align again.")
+            why = self._not_ready() or self._setup_steps() or self._raw_only() or ("" if fitted else "The alignment was lost. Align again.")
             if why:
                 raise QueueStopped(why)
             if moves and not self._page_open.is_set():
@@ -690,6 +829,15 @@ class Session:
             mount = NOT_LEVEL
         return mount
 
+    def _setup_steps(self) -> str:
+        """What is left to do after a connection, before the mount may align."""
+        if not self.parts.calibrate:
+            return ""
+        return NOT_CALIBRATED if self.calibration.state != "done" else "" if self._camera_on else CAMERA_OFF
+
+    def _raw_only(self) -> str:
+        return RAW_ONLY if self._settings.get("format") == "raw" else ""
+
     def _not_ready(self) -> str:
         return self._mount_not_ready() or ("" if self.camera.state == "ready" else "Connect the camera first.")
 
@@ -698,21 +846,28 @@ class Session:
         mount = self._mount_not_ready()
         camera = "" if self.camera.state == "ready" else "Connect the camera first."
         steering = GOTO_RUNS if self.alignment.running or self.centring.running or self._after_goto else ""
-        busy = (QUEUE_RUNS if self.queue.running else "Alignment is running." if self.alignment.running else
+        busy = (QUEUE_RUNS if self.queue.running else "The mount is being calibrated." if self.calibration.running else
+                "Alignment is running." if self.alignment.running else
                 f"Going to {self.centring.name}." if self.centring.running else
                 "Photos are being taken." if self.sequence.running else "")
         held = "Release the arrow first." if self._hold else ""
-        moving = mount or camera or busy or steering or held
+        following = FOLLOWS if self.following.running else ""
+        moving = mount or camera or busy or steering or held or following
+        steps = self._setup_steps()
         never = self.alignment.missing() or self.place.missing()
         aligned = "" if self.alignment.state == "done" else "Align first."
         no_objects = "" if self.parts.objects else "Choosing an object is not in this build yet."
-        target = never or no_objects or aligned or moving
-        return {"jog": mount or (QUEUE_RUNS if self.queue.running else steering or busy),
+        target = never or mount or steps or no_objects or aligned or moving
+        return {"jog": mount or (QUEUE_RUNS if self.queue.running else following or steering or busy),
                 "settings": camera or busy,
-                "shoot": camera or busy or held,
-                "align": never or moving,
-                "object": target,
-                "queue": target or ("" if self.queue.waiting else "Add a target first.")}
+                "shoot": camera or busy or held or self._raw_only(),
+                "calibrate": mount or following or steering or busy or held
+                or (CAMERA_THERE if self.camera.state in ("ready", "connecting") else ""),
+                "align": never or mount or steps or moving,
+                "object": never or no_objects or aligned or moving,
+                "queue": target or self._raw_only() or ("" if self.queue.waiting else "Add a target first."),
+                "follow": never or self.following.missing() or (mount or steps) or aligned
+                or (QUEUE_RUNS if self.queue.running else following or steering or held)}
 
     def snapshot(self) -> dict:
         """Everything the page shows. Any thread; never touches a device."""
@@ -722,17 +877,20 @@ class Session:
             stop = {"unconfirmed": self.stop_unconfirmed, "running": bool(self._stops_running),
                     "confirmed": self._confirmed_no, "reason": self._stop_reason}
             mount = {"state": self.mount.state, "error": self.mount.error, **self._mount_view,
-                     "level_ok": self._level_ok,
+                     "level_ok": self._level_ok, "camera_on": self._camera_on,
+                     "calibrate": self.parts.calibrate,
                      "held": {"az": hold.az, "alt": hold.alt} if hold else None}
             settings = dict(self._settings)
             lens = self._lens and {**self._lens,
-                                   "sharp_s": sharp_stars_s(self._lens["focal_mm"], self._lens["fnumber"])}
+                                   "sharp_s": self.following.sharp_s if self.following.running else
+                                   sharp_stars_s(self._lens["focal_mm"], self._lens["fnumber"])}
             camera = {**self._camera_view, "state": self.camera.state, "error": self.camera.error,
                       "settings": settings, "choices": self._choices, "lens": lens,
                       "live": {"on": self._live_on, "paused": self._shooting > 0,
                                "frame": live[0] if live else None, "error": self._live_error}}
             return {"simulated": self.parts.simulated, "stop": stop, "mount": mount, "camera": camera,
                     "alignment": self.alignment.view(), "centring": self.centring.view(),
+                    "following": self.following.view(), "calibration": self.calibration.view(),
                     "place": self.place.view(), "sun": self.sun, "sequence": self.sequence.view(),
                     "queue": self.queue.view(),
                     "stack": self.stacking.view(),

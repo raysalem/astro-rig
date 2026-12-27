@@ -1,12 +1,17 @@
+import shutil
 import threading
 import time
+import weakref
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fake_ports import FakeCamera, FakeMount, make_session, solved, wait_until
 
 from astro_rig.session.place import Place, Site
 from astro_rig.session.session import HOLD_TIMEOUT_S, sharp_stars_s
+from astro_rig.session import storage
+from astro_rig.session.storage import photo_folder, save_parts, save_photo
 from astro_rig.session.worker import SessionError
 
 PAGE = object()
@@ -379,6 +384,136 @@ def test_cancel_keeps_the_photo_being_taken(make):
     assert s.sequence.taken == 1
 
 
+def files_in(folder):
+    return {p.name: p.read_bytes() for p in photo_folder(folder).iterdir()}
+
+
+def test_raw_and_jpeg_are_saved_under_one_name_and_never_over_a_file(tmp_path):
+    day = photo_folder(tmp_path)
+    assert save_photo(tmp_path, "a.JPG", b"j1", b"r1", "a.ARW") == (day / "a.JPG", day / "a.ARW", "")
+    assert save_photo(tmp_path, "a.JPG", b"j2", b"r2", "a.ARW") == (day / "a-1.JPG", day / "a-1.ARW", "")
+    (day / "b.arw").write_bytes(b"another photo")
+    assert save_photo(tmp_path, "B.JPG", b"j3").path == day / "B-1.JPG"       # else it would pass for that RAW's JPEG
+    assert files_in(tmp_path) == {"a.JPG": b"j1", "a.ARW": b"r1", "a-1.JPG": b"j2", "a-1.ARW": b"r2",
+                                  "b.arw": b"another photo", "B-1.JPG": b"j3"}
+
+
+@pytest.fixture
+def full_for(monkeypatch):
+    """Files with these endings cannot be written: half of one arrives, then the disk is full."""
+    bad = set()
+
+    def opened(path, mode="r", *a, **kw):
+        f = open(path, mode, *a, **kw)
+        if Path(path).suffix in bad and "x" in mode:
+            real = f.write
+
+            class Full:
+                def __enter__(self): return self
+                def __exit__(self, *_): f.close()
+                def write(self, data):
+                    real(data[:1])
+                    raise OSError("disk full")
+            return Full()
+        return f
+    monkeypatch.setattr(storage, "open", opened, raising=False)
+    return bad
+
+
+def test_one_file_that_cannot_be_written_does_not_lose_the_other(tmp_path, full_for):
+    full_for.add(".ARW")
+    saved = save_photo(tmp_path, "a.JPG", b"jpeg", b"raw", "a.ARW")
+    assert saved.raw is None and "disk full" in saved.problem and files_in(tmp_path) == {"a.JPG": b"jpeg"}
+    full_for.clear()
+    full_for.add(".JPG")
+    with pytest.raises(SessionError, match="JPEG could not be saved: disk full. The RAW is saved as b.ARW"):
+        save_photo(tmp_path, "b.JPG", b"jpeg", b"raw", "b.ARW")
+    with pytest.raises(OSError, match="disk full"):
+        save_photo(tmp_path, "c.JPG", b"jpeg")
+    assert files_in(tmp_path) == {"a.JPG": b"jpeg", "b.ARW": b"raw"}
+
+
+def test_parts_of_a_photo_are_saved_and_reported(tmp_path, full_for):
+    full_for.add(".ARW")
+    said = save_parts(tmp_path, [("a.ARW", b"r"), ("a.JPG", b"1"), ("a.JPG", b"2")])
+    assert said == "a.ARW could not be saved: disk full. a.JPG is saved. a-1.JPG is saved."
+    assert files_in(tmp_path) == {"a.JPG": b"1", "a-1.JPG": b"2"}
+
+
+def test_a_sequence_saves_raw_beside_the_jpeg(make, tmp_path):
+    s = make()
+    s.change_settings({"format": "raw+jpeg"}).result(1)
+    s.start_photos(None, 2)
+    wait_until(lambda: s.sequence.state == "done")
+    assert sorted(p.name for p in tmp_path.rglob("DSC*")) == ["DSC001-1.ARW", "DSC001-1.JPG", "DSC001.ARW", "DSC001.JPG"]
+    assert [p["raw"] for p in s.snapshot()["sequence"]["photos"]] == [True, True]
+
+
+def test_a_raw_that_cannot_be_saved_stops_the_sequence_and_keeps_the_jpeg(make, tmp_path, full_for):
+    full_for.add(".ARW")
+    s = make()
+    s.change_settings({"format": "raw+jpeg"}).result(1)
+    s.start_photos(None, 3)
+    wait_until(lambda: s.sequence.state == "failed")
+    assert s.sequence.message == "The RAW of photo 1 could not be saved: disk full. Its JPEG is saved."
+    assert s.sequence.taken == 1 and [p.name for p in tmp_path.rglob("DSC*")] == ["DSC001.JPG"]
+
+
+def test_a_raw_without_its_jpeg_is_saved_and_the_sequence_stops(make, tmp_path):
+    from astro_rig.camera import IncompleteShot
+    s = make()
+
+    def shoot():
+        raise IncompleteShot("the camera sent the RAW but not its JPEG", (("DSC7.ARW", b"raw"),))
+    s.fc.shoot = shoot
+    s.start_photos(None, 3)
+    wait_until(lambda: s.sequence.state == "failed")
+    assert s.sequence.message == ("Photo 1 of 3 failed: The camera sent the RAW but not its JPEG. DSC7.ARW is saved.")
+    assert [p.read_bytes() for p in tmp_path.rglob("DSC*")] == [b"raw"]
+
+
+def test_nothing_keeps_a_photo_with_its_raw_after_saving(make):
+    s = make()
+    s.change_settings({"format": "raw+jpeg"}).result(1)
+    real, shots = s.fc.shoot, []
+
+    class Shot(SimpleNamespace):             # a plain one takes no weak reference
+        pass
+
+    def shoot():
+        assert not any(ref() for ref in shots)   # the one before is gone
+        shot = Shot(**vars(real()))
+        shots.append(weakref.ref(shot))
+        return shot
+    s.fc.shoot = shoot
+    s.start_photos(None, 2)
+    wait_until(lambda: s.sequence.state == "done")
+    assert len(shots) == 2
+    wait_until(lambda: not any(ref() for ref in shots), 1)
+    assert s.snapshot()["camera"]["lens"]["focal_mm"] == 24.0
+
+
+def test_raw_only_is_refused_before_the_first_photo(make):
+    s = make()
+    s.change_settings({"format": "raw"}).result(1)
+    with pytest.raises(SessionError, match="RAW only"):
+        s.start_photos(None, 1)
+    assert "RAW \u002b JPEG or JPEG" in s.reasons()["shoot"] and s.reasons()["settings"] == ""
+
+
+def test_a_sequence_that_does_not_fit_on_the_disk_is_refused(make, monkeypatch):
+    s = make()
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: SimpleNamespace(free=1.0e9))
+    with pytest.raises(SessionError, match="23 photos can take 1.0 GB and 1.0 GB is free"):
+        s.start_photos(None, 23)
+    s.change_settings({"format": "raw+jpeg"}).result(1)
+    with pytest.raises(SessionError, match="10 photos with RAW can take 1.1 GB"):
+        s.start_photos(None, 10)
+    assert s.sequence.state == "idle"
+    s.start_photos(None, 9)
+    wait_until(lambda: s.sequence.state == "done")
+
+
 # -- alignment ------------------------------------------------------------------------------------------
 
 def aligner(make, answers=(), **kw):
@@ -412,6 +547,18 @@ def test_alignment_runs_at_size_s_and_restores_it(make):
     assert points(s) == ["solved"] * 5 and len(s.fitted) == 5
     assert s.fc.log[:1] == [{"size": "S"}] and s.fc.now["size"] == "L"
     assert s.snapshot()["alignment"]["error_deg"] == 0.12
+
+
+@pytest.mark.parametrize("own", ["raw+jpeg", "raw"])
+def test_alignment_takes_jpeg_only_and_puts_the_file_type_back(make, own):
+    s = aligner(make)
+    s.change_settings({"format": own}).result(1)
+    s.fc.log.clear()
+    s.start_alignment()
+    wait_until(lambda: s.alignment.state == "done")
+    sets = [x for x in s.fc.log if isinstance(x, dict)]
+    assert sets == [{"format": "jpeg"}, {"size": "S"}, {"format": own, "size": "L"}]
+    assert all(p.shot.raw is None for p in s.fitted)
 
 
 def test_failed_solve_waits_then_retry_and_skip(make):
@@ -576,6 +723,15 @@ def test_centring_corrects_until_it_is_close_enough(make):
     assert view["state"] == "done" and view["centred"] and [p["off_deg"] for p in view["points"]] == [0.4, 0.05]
     assert s.parts.objects.aims[-2] is None and s.parts.objects.aims[-1] is s.centring.points[0].result
     assert s.fc.now["size"] == "L"
+
+
+def test_centring_takes_jpeg_only_and_puts_the_file_type_back(make):
+    s = pointed(make, 0.05)
+    s.change_settings({"format": "raw+jpeg"}).result(1)
+    s.start_centring("M1")
+    wait_until(lambda: not s.centring.running)
+    assert s.centring.state == "done" and s.centring.points[0].result.shot.raw is None
+    assert (s.fc.now["format"], s.fc.now["size"]) == ("raw+jpeg", "L")
 
 
 def test_centring_gives_up_after_three_photos_and_says_how_far_it_is(make):

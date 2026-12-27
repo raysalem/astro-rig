@@ -48,7 +48,9 @@ POSTS = [("/api/stop", None), ("/api/connect", {"device": "mount"}), ("/api/came
          ("/api/queue/add", {"name": "M1", "minutes": 1}), *((f"/api/queue/row/{a}", {"id": 1}) for a in ("remove", "up", "down", "again")),
          *((f"/api/queue/{a}", None) for a in ("start", "skip", "stop", "clear")),
          ("/api/site", {"lat_deg": 1, "lon_deg": 2}), ("/api/time/confirm", None), ("/api/object/start", {"name": "M1"}),
-         ("/api/stack/choose", {"n": 1, "use": True})]
+         ("/api/stack/choose", {"n": 1, "use": True}),
+         ("/api/mount/calibrate", None), ("/api/mount/confirm-camera", None), ("/api/follow/start", None),
+         ("/api/follow/stop", None)]
 
 
 @pytest.mark.parametrize("path,body", POSTS)

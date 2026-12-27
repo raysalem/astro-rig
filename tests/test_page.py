@@ -1,4 +1,5 @@
 """The page's own JavaScript in a real browser: everything that must let go of an arrow does."""
+import dataclasses
 import socket
 import threading
 import time
@@ -7,6 +8,7 @@ import pytest
 from browser import Page, find_browser
 from fake_ports import FakeStack, jpeg, make_session, solved, wait_until
 
+from astro_rig.session.calibration import Check
 from astro_rig.session.place import Place, Site
 from astro_rig.session.runs import _Dust, _Point
 from astro_rig.session.worker import SessionError
@@ -311,6 +313,32 @@ def test_stack_and_single_photos(page):
     page.errors[:] = [e for e in page.errors if "409" not in str(e)]
 
 
+def test_the_page_says_what_is_raw(page):
+    s = page.session
+
+    def text(name):
+        return page.js(f"document.querySelector('{name}').textContent")
+    wait_until(lambda: page.js("document.querySelector('[data-key=format]').disabled") is False, 10)
+    assert page.js("[...document.querySelector('[data-key=format]').options].map(o => o.textContent)") == [
+        "RAW only (no photos from here)", "RAW + JPEG (needed to stack from RAW)", "JPEG"]
+    assert page.js("[...document.querySelector('[data-key=quality]').options].map(o => o.textContent)") == [
+        "Extra fine", "Fine", "Standard"]
+    choose = "(v => {{ const e = document.querySelector('[data-key=format]'); e.value = v; e.onchange(); }})('{}')"
+    page.js("document.querySelector('#tab-photos').click()")
+    page.js(choose.format("raw"))
+    wait_until(lambda: "RAW only" in text("#photo-why"))
+    assert page.js("document.querySelector('#photo-start').disabled")
+    page.js(choose.format("raw+jpeg"))
+    wait_until(lambda: page.js("document.querySelector('#photo-start').disabled") is False)
+    page.js("document.querySelector('#photo-count').value = 3")
+    page.js("document.querySelector('#photo-start').click()")
+    wait_until(lambda: "Stack from RAW finished: 2 of 3 photos used." in text("#stack-text"), 20)
+    wait_until(lambda: ".JPG + RAW: used" in text("#photos li"))
+    assert page.js("document.documentElement.scrollWidth <= innerWidth")
+    page.js("document.querySelector('#back-live').click()")
+    s.change_settings({"format": "jpeg"}).result(2)
+
+
 def test_a_picture_that_no_longer_exists_makes_way_for_live_view(page):
     align = page.session.alignment
     align.points = [_Point(1, 0.0, 40.0, state="solved", photo=page.session.photos.add(jpeg()))]
@@ -366,6 +394,36 @@ def test_the_queue_is_listed_reordered_and_shortened_on_the_page(page):
     press(0, "remove")
     wait_until(lambda: not what() and page.js("document.querySelector('#tab-queue').textContent") == "Queue")
     page.js("document.querySelector('#tab-align').click()")
+
+
+def test_the_calibration_step(page):
+    s = page.session
+    parts, run = s.parts, s.calibration
+
+    def text(name):
+        return page.js(f"document.querySelector('#{name}').textContent")
+
+    def hidden(name):
+        return page.js(f"document.querySelector('#{name}').hidden")
+    try:
+        s.parts = dataclasses.replace(parts, calibrate=True)
+        wait_until(lambda: not hidden("calibration"))
+        assert "Take the camera off" in text("calibration-text") and hidden("camera-on")
+        run.checks = [Check("Following, up", 9 / 3600, 30 / 3600), Check("GoTo", 0.2, 0.1)]
+        run.state, run.message = "failed", "Outside the limit: GoTo."
+        wait_until(lambda: "Outside the limit: GoTo." in text("calibration-text"))
+        rows = page.js("[...document.querySelectorAll('#calibration-checks li')].map(e => [e.textContent, e.className])")
+        assert rows == [["Following, up: 9\u2033 (limit 30\u2033)", ""],
+                        ["GoTo: 0.20\u00b0 (limit 0.10\u00b0), outside the limit", "problem"]]
+        assert hidden("camera-on") and not s._camera_on
+        run.state, run.message = "done", ""
+        wait_until(lambda: not hidden("camera-on"))
+        page.js("document.querySelector('#camera-on').click()")
+        wait_until(lambda: s._camera_on and hidden("camera-on"))
+        assert page.js("document.documentElement.scrollWidth <= innerWidth")
+    finally:
+        s.parts, s._camera_on = parts, False
+        run.checks, run.state, run.message = [], "idle", ""
 
 
 def test_nothing_can_be_done_or_breaks_before_the_first_status(page):

@@ -218,10 +218,12 @@ def test_what_is_left_survives_a_restart_and_a_broken_file_does_not_hurt(make, t
     s.start_queue()
     ended(s)
     s.add_target("Vega", 180, "2")
-    again = TargetQueue(s.centring, s.sequence, lambda start, moves: True, threading.Event(), lambda: 0, tmp_path / "queue.json")
+    again = TargetQueue(s.centring, s.following, s.sequence, lambda start, moves: True, lambda *a: None,
+                        threading.Event(), lambda: 0, tmp_path / "queue.json")
     assert [(t.name, t.minutes, t.shutter, t.state) for t in again.targets] == [("Vega", 180.0, "2", "waiting")]
     (tmp_path / "queue.json").write_text("{", encoding="utf-8")
-    assert TargetQueue(s.centring, s.sequence, lambda start, moves: True, threading.Event(), lambda: 0, tmp_path / "queue.json").targets == []
+    assert TargetQueue(s.centring, s.following, s.sequence, lambda start, moves: True, lambda *a: None,
+                       threading.Event(), lambda: 0, tmp_path / "queue.json").targets == []
 
 
 def test_again_and_clear(make):

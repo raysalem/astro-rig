@@ -147,6 +147,16 @@ def create_app(session: Session, version: str, port: int = PORT) -> FastAPI:
         session.confirm_level()
         return {}
 
+    @app.post("/api/mount/calibrate", status_code=202)
+    async def calibrate():
+        session.start_calibration()
+        return {}
+
+    @app.post("/api/mount/confirm-camera")
+    async def confirm_camera():
+        session.confirm_camera()
+        return {}
+
     @app.post("/api/camera/settings")
     async def settings(body: Settings):
         return {"settings": await asyncio.wrap_future(session.change_settings(body.changes))}
@@ -184,9 +194,17 @@ def create_app(session: Session, version: str, port: int = PORT) -> FastAPI:
         await asyncio.to_thread(session.start_centring, body.name)
         return {}
 
+    @app.post("/api/follow/{action}", status_code=202)
+    async def follow(action: Literal["start", "stop"]):
+        if action == "start":
+            session.start_following()
+        else:
+            session.stop_following()
+        return {}
+
     @app.post("/api/photos/start", status_code=202)
     async def start_photos(body: Photos):
-        session.start_photos(body.shutter, body.count)
+        await asyncio.to_thread(session.start_photos, body.shutter, body.count)
         return {}
 
     @app.post("/api/photos/cancel", status_code=202)
@@ -228,7 +246,7 @@ def create_app(session: Session, version: str, port: int = PORT) -> FastAPI:
         await sock.accept(subprotocol=SUBPROTOCOL)
         old, page = page, sock
         if old is not None:
-            session.stop("The page was opened a second time.", photos=False)
+            session.page_gone("The page was opened a second time.")
             session.set_live(False)
         session.set_page_open(True)
         sending = asyncio.Lock()
@@ -270,7 +288,7 @@ def create_app(session: Session, version: str, port: int = PORT) -> FastAPI:
             if page is sock:
                 page = None
                 session.set_page_open(False)     # first: the queue must not set off after this stop
-                session.stop(photos=False)
+                session.page_gone()
                 session.set_live(False)
 
     return app
@@ -307,6 +325,27 @@ async def _close_quietly(sock: WebSocket, code: int) -> None:
         pass                                # already closed
 
 
+def stop_when_closed(stop) -> object:
+    """Windows: call `stop` when the window is closed, the user logs off or the computer shuts down. Python hears none
+    of these, and the motors would go on. Keep the returned object; Windows waits about 5 s for `stop`."""
+    import sys
+    if sys.platform != "win32":
+        return None
+    import ctypes
+
+    @ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_uint)
+    def handler(event):
+        if event not in (2, 5, 6):                          # close, log off, shut down; Ctrl+C goes its usual way
+            return 0
+        try:
+            stop()
+        except Exception as exc:
+            print(f"The mount may still move: switch it off. ({exc or type(exc).__name__})", flush=True)
+        return 1
+    ctypes.windll.kernel32.SetConsoleCtrlHandler(handler, 1)
+    return handler
+
+
 def serve(session: Session, version: str, port: int = PORT) -> int:
     """Run until Ctrl+C. The mount is stopped and both devices are let go on the way out."""
     import uvicorn
@@ -316,7 +355,9 @@ def serve(session: Session, version: str, port: int = PORT) -> int:
         return 1
     if session.parts.simulated:
         print("SIMULATED: no real mount or camera is used.")
-    print(f"{version}\nOpen http://localhost:{port}  (Ctrl+C ends the program and stops the mount)", flush=True)
+    print(f"{version}\nOpen http://localhost:{port}  (Ctrl+C ends the program and stops the mount)\n"
+          "If this computer or program dies while the mount moves, switch the mount off.", flush=True)
+    kept = stop_when_closed(lambda: session.stop("The program is closing.").result(4))  # noqa: F841 (Windows calls it)
 
     class Server(uvicorn.Server):
         def handle_exit(self, sig, frame):

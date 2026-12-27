@@ -23,6 +23,14 @@ class Cancelled(SessionError):
     """The work was stopped before it finished."""
 
 
+class PartOfShot(SessionError):
+    """A photo came without one of its files, or with too many. `files`, (name, bytes) each, are to be saved."""
+
+    def __init__(self, text: str, files):
+        super().__init__(text)
+        self.files = files
+
+
 def plain(exc: BaseException, device: str) -> str:
     """The text for the screen. Our parts and the OS write readable messages; anything else is a bug."""
     text = str(exc).strip()
@@ -134,6 +142,7 @@ class DeviceWorker:
                 job = self._queue.popleft() if self._queue else None
             if job:
                 self._do(*job)
+                job = None       # else the last result, a photo of 75 MB, lives until the next job
             else:
                 self._do_poll()
         for fut, _ in self._queue:

@@ -38,6 +38,7 @@ class Photo:
     path: Path
     when: datetime                # when the shutter opened
     shot: SimpleNamespace         # what the photo's own data says, without the picture
+    raw: Path | None = None       # its RAW file; `path` is the JPEG, for looking, solving and naming
     state: str = ""               # "", waiting, working, used, left_out
     reason: str = ""
     usable: bool = True           # False: no choice can bring it in
@@ -47,8 +48,8 @@ class Photo:
     unsolved: str = ""            # why there is none, after trying
 
     def view(self) -> dict:
-        return {"n": self.n, "id": self.id, "name": self.path.name, "labelled": self.labelled, "state": self.state,
-                "reason": self.reason, "usable": self.usable, "choice": self.choice}
+        return {"n": self.n, "id": self.id, "name": self.path.name, "raw": self.raw is not None, "labelled": self.labelled,
+                "state": self.state, "reason": self.reason, "usable": self.usable, "choice": self.choice}
 
 
 def without_picture(shot) -> SimpleNamespace:
@@ -65,6 +66,7 @@ class _Stack:
     unclean: str = ""             # the last pass,
     unsaved: str = ""             # writing the files
     photos: dict[int, Photo] = field(default_factory=dict)
+    from_raw: bool | None = None  # the engine takes RAW or JPEG, never both: the first photo decides
     port: StackPort | None = None
     jobs: deque[Callable[[], None]] = field(default_factory=deque)
     ended: bool = False           # no more photos will come
@@ -118,6 +120,8 @@ class Stacking:
             photo.labelled = name_later(self._store, self._label, lambda: self._photo_point(photo))
         with self._cond:
             stack.photos[photo.n] = photo
+            if stack.from_raw is None:
+                stack.from_raw = photo.raw is not None
             if self._stacks(stack):
                 photo.state = "waiting"
                 self._put(stack, lambda: self._take(stack, photo))
@@ -155,7 +159,7 @@ class Stacking:
         s = self._now
         if s is None or not s.wanted or self._new is None:
             return {"state": "idle", "message": "", "name": "", "total": 0, "done": 0, "used": 0, "left_out": 0,
-                    "photo": None, "labelled": None, "files": [], "revision": self.revision}
+                    "photo": None, "labelled": None, "files": [], "raw": False, "revision": self.revision}
         first = next(iter(s.photos.values()), None) if s.photos else None
         older = [o for o in list(self._open) if o is not s]
         waits = any(o.jobs or o.unfinished or not o.ended for o in older)
@@ -164,7 +168,8 @@ class Stacking:
             *(f"The stack before this one: {o.unsaved}" for o in older if o.unsaved)]))
         return {"state": s.state, "message": message, "name": first.path.stem if first else "", "total": s.total,
                 "done": s.done, "used": s.used, "left_out": s.left_out, "photo": s.pictures[-1] if s.pictures else None,
-                "labelled": s.labelled, "files": [f.name for f in s.files], "revision": self.revision}
+                "labelled": s.labelled, "files": [f.name for f in s.files], "raw": bool(s.from_raw),
+                "revision": self.revision}
 
     def cancel(self) -> None:
         """The program is closing: end the solver, start nothing new."""
@@ -246,14 +251,15 @@ class Stacking:
         self.changed()
         if stack.port is None:
             stack.port = self._new(lambda path, cancel: self._solve_file(stack, path, cancel))
-        stack.port.add(photo.n, photo.path, self._closing)
+        # a photo without the RAW that the others have goes as a JPEG, and the engine leaves it out with a reason
+        stack.port.add(photo.n, photo.raw if stack.from_raw and photo.raw else photo.path, self._closing)
         self._judge(stack)
         if not stack.jobs or time.monotonic() - stack.shown_at > PREVIEW_S:
             self._show(stack)
 
     def _solve_file(self, stack: _Stack, path: Path, cancel: threading.Event | None) -> object | None:
-        """For the engine, on the stacking thread."""
-        photo = next(p for p in list(stack.photos.values()) if p.path == path)
+        """For the engine, on the stacking thread. `path` is what it was given; the JPEG is what is solved."""
+        photo = next(p for p in list(stack.photos.values()) if path in (p.path, p.raw))
         try:
             return self._solved(photo, cancel or self._closing)[0]
         except Cancelled:

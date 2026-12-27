@@ -8,10 +8,11 @@ import re
 import threading
 import time
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from typing import Callable
 
-from .runs import Centring, Fitted, _Run
+from .runs import Centring, Fitted, Following, _Run
 from .sequence import PhotoSequence
 from .worker import Cancelled, NotThisTarget, SessionError
 
@@ -20,6 +21,7 @@ log = logging.getLogger("astro_rig.session")
 MAX_MINUTES, MAX_TARGETS = 600.0, 50
 ENDED = ("done", "failed", "skipped")
 REOPEN_S = 2.0            # after a page was closed or opened again, before the mount sets off once more
+STILL_S = 10.0            # a stop takes about 1.5 s
 CHANGED = "That target is not waiting any more."
 
 
@@ -44,17 +46,21 @@ class Target:
 
 
 class TargetQueue(_Run):
-    """Uses the same centring and photo runs as the page, one after the other.
+    """Uses the same runs as the page: centring, then photos while the mount follows the sky. Following ends with the
+    target, so nothing turns while the queue waits.
 
     `begin(start, moves)` runs start(alignment) under the lock of STOP. It raises when a stop came first or the rig
     cannot be used, and gives False when a move has to wait: no page is open, so nobody could press STOP.
+    `room(seconds, shutter)` raises when the photos of that time may not fit on the disk.
     `page_stops` counts the stops that only a closed or a second page caused.
     """
 
-    def __init__(self, centring: Centring, sequence: PhotoSequence, begin: Callable[[Callable[[Fitted], None], bool], bool],
+    def __init__(self, centring: Centring, following: Following, sequence: PhotoSequence,
+                 begin: Callable[[Callable[[Fitted], None], bool], bool], room: Callable[[float, str | None], None],
                  page_open: threading.Event, page_stops: Callable[[], int], file: Path):
         super().__init__(centring.rig, centring.photos)
-        self._centring, self._sequence, self._begin, self._page_open = centring, sequence, begin, page_open
+        self._centring, self._following, self._sequence = centring, following, sequence
+        self._begin, self._room, self._page_open = begin, room, page_open
         self._page_stops, self._file = page_stops, file
         self._last_id = 0
         self._edit = threading.Lock()            # never held while a file is written: STOP may wait for it
@@ -198,8 +204,13 @@ class TargetQueue(_Run):
                 t.state, t.reason, self._skip = "moving", "", None
             state, reason = "waiting", ""        # after a stop it waits, and goes on from where it was
             try:
+                self._room(t.minutes * 60 - t.spent_s, t.shutter)
                 self._go(t)
-                self._shoot(t)
+                try:
+                    self._follow_sky(t)
+                    self._shoot(t)
+                finally:
+                    self._end_following()
                 state = "done"
             except _Skipped:
                 state = "skipped"
@@ -222,7 +233,7 @@ class TargetQueue(_Run):
                 self._centring.start(t.name, fitted)
             if not self._begin(start, True):
                 continue
-            self._follow(self._centring, t)
+            self._wait(self._centring, t)
             if self._centring.state == "done":
                 return
             if self._centring.state == "failed":
@@ -232,6 +243,40 @@ class TargetQueue(_Run):
                 raise QueueStopped(f"The mount stopped on the way to {t.name}.")
             self.cancel_event.wait(REOPEN_S)     # a page was closed or opened again: once more, then
 
+    def _follow_sky(self, t: Target) -> None:
+        """Back when the mount follows. No page is needed: it is as slow as the sky and keeps to every limit."""
+        if self._following.missing():
+            return
+
+        def start(fitted: Fitted) -> None:
+            self._check(t)
+            self._following.start(t.name, fitted)
+        self._begin(start, False)
+        while self._following.running and self.rig.off_path() is None:
+            time.sleep(0.05)
+            self._check(t)
+        self._check(t)
+        self._check_following()
+
+    def _check_following(self) -> None:
+        if self._following.missing() or self._following.running:
+            return
+        why = self._following.message
+        if not self._following.only_this_target:
+            raise QueueStopped("Following ended." if why == "Stopped." else why)
+        self._begin(lambda _fitted: None, False)                 # raises when the rig itself is gone
+        raise NotThisTarget(why)
+
+    def _end_following(self) -> None:
+        """Back when the motors stand still. A mount that cannot say so is found by the next look at the rig."""
+        if self._following.missing():
+            return
+        self._following.cancel()
+        while self._following.running:
+            self._following.join(0.05)
+        with contextlib.suppress(Exception):
+            self.rig.position().result(STILL_S)  # waits in line behind the move that is being stopped
+
     def _shoot(self, t: Target) -> None:
         def start(_fitted: Fitted) -> None:
             self._check(t)
@@ -240,16 +285,21 @@ class TargetQueue(_Run):
             t.state = "photos"
         self._begin(start, False)
         try:
-            self._follow(self._sequence, t)
+            while self._sequence.running:
+                self._sequence.join(0.05)
+                if not (self._following.missing() or self._following.running):
+                    self._sequence.cancel()                      # the stars would be trails
+            self._check(t)
         finally:
             with self._edit:
                 t.spent_s += time.monotonic() - self._shooting_since
                 t.taken += self._sequence.taken
                 self._shooting_since, t.state = None, "moving"
         if self._sequence.state != "done":
+            self._check_following()
             raise QueueStopped(self._sequence.message)           # camera or disk: this target and the rest wait
 
-    def _follow(self, run: _Run, t: Target) -> None:
+    def _wait(self, run: _Run, t: Target) -> None:
         """Wait until the run has ended and put the camera back. A stop or a skip has cancelled it already."""
         while run.running:
             run.join(0.05)
@@ -260,6 +310,13 @@ class TargetQueue(_Run):
             raise Cancelled("Stopped.")
         if self._skip == t.id:
             raise _Skipped
+
+
+def exposure_s(shutter: str | None) -> float:
+    try:
+        return float(Fraction(shutter or ""))    # "1/250", "0.5", "30"
+    except (ValueError, ZeroDivisionError):
+        return 0.0
 
 
 def folder_name(name: str) -> str:

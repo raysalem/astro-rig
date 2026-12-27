@@ -6,7 +6,7 @@ import threading
 import pytest
 from PIL import Image
 
-from astro_rig.camera import CameraError, SonyCamera, read_shot, ptp, values, wpd
+from astro_rig.camera import CameraError, IncompleteShot, SonyCamera, read_shot, ptp, values, wpd
 from camera_guard import no_hardware  # noqa: F401  (autouse)
 
 U8, U16, U32, I8 = 0x2, 0x4, 0x6, 0x1
@@ -29,8 +29,8 @@ def prop(code, dt, current, enabled=1, choices=None, second=None) -> bytes:
     return out
 
 
-def object_info(name: str, size: int) -> bytes:
-    return struct.pack("<IHHIHIIIIIIIHII", 0x10001, 0x3801, 0, size, 0, 0, 0, 0, 0, 0, 24, 0, 0, 0, 0) + ptp_str(name)
+def object_info(name: str, size: int, fmt: int = 0x3801) -> bytes:
+    return struct.pack("<IHHIHIIIIIIIHII", 0x10001, fmt, 0, size, 0, 0, 0, 0, 0, 0, 24, 0, 0, 0, 0) + ptp_str(name)
 
 
 def jpeg_with_exif(tags: dict) -> bytes:
@@ -52,6 +52,8 @@ class FakeBody:
             0x5007: [U16, 280, 1, [280, 400]],
             0x5005: [U16, 2, 1, [2, 4, 6, 0x8001]],
             0xD203: [U8, 1, 1, [1, 2, 3]],
+            0xD253: [U8, 3, 1, [1, 2, 3]],
+            0xD252: [U8, 2, 1, [1, 2, 3]],
             0x500E: [U32, 1, 2, None],
             0xD218: [I8, 98, 2, None],
             0xD215: [U16, 0, 2, None],
@@ -138,7 +140,8 @@ def test_truncated_blob_raises():
     ("iso", "auto", 0xFFFFFF), ("iso", "800", 800), ("shutter", "1/250", 0x100FA), ("shutter", "2", 20 << 16 | 10),
     ("shutter", "0.5", 5 << 16 | 10), ("shutter", "1/10", 1 << 16 | 10), ("shutter", "30", 300 << 16 | 10),
     ("fnumber", "2.8", 280), ("fnumber", "4", 400), ("wb", "tungsten", 6), ("focus", "af-a", 0x8005),
-    ("size", "L", 1), ("size", "S", 3)])
+    ("size", "L", 1), ("size", "S", 3), ("format", "raw", 1), ("format", "raw+jpeg", 2), ("format", "jpeg", 3),
+    ("quality", "extra fine", 1), ("quality", "standard", 3)])
 def test_text_and_code_go_both_ways(name, text, code):
     assert values.code_for(name, text) == code and values.text_for(name, code) == text
 
@@ -157,23 +160,33 @@ def test_bad_text_never_reaches_the_camera(camera, body, name, text):
 
 def test_settings_and_choices_are_text(camera):
     assert camera.settings() == {"focus": "af-a", "iso": "auto", "shutter": "1/250", "fnumber": "2.8",
-                                 "wb": "auto", "size": "L"}
+                                 "wb": "auto", "format": "jpeg", "quality": "fine", "size": "L"}
     assert camera.choices() == {"focus": ["mf", "af-s", "af-c", "af-a"], "iso": ["auto", "100", "1600"],
                                 "shutter": ["1/250", "2"], "fnumber": ["2.8", "4"],
-                                "wb": ["auto", "daylight", "tungsten"], "size": ["L", "M", "S"]}
+                                "wb": ["auto", "daylight", "tungsten"], "size": ["L", "M", "S"],
+                                "format": ["raw", "raw+jpeg", "jpeg"], "quality": ["extra fine", "fine", "standard"]}
 
 
 def test_a_value_without_text_is_left_out(camera, body):
     body.props[0xD20D][1] = 0                                          # bulb
     del body.props[0xD203]
-    assert set(camera.settings()) == {"focus", "iso", "fnumber", "wb"}
+    assert set(camera.settings()) == {"focus", "iso", "fnumber", "wb", "format", "quality"}
     assert camera.choices()["size"] == []
 
 
 def test_apply_writes_every_setting_and_reads_back(camera, body):
-    want = {"size": "S", "wb": "daylight", "fnumber": "4", "shutter": "2", "iso": "1600", "focus": "mf"}
+    want = {"size": "S", "wb": "daylight", "fnumber": "4", "shutter": "2", "iso": "1600", "focus": "mf",
+            "quality": "extra fine", "format": "raw+jpeg"}
     assert camera.apply(want) == want
-    assert body.sets() == [0x500A, 0xD21E, 0xD20D, 0x5007, 0x5005, 0xD203]
+    assert body.sets() == [0x500A, 0xD21E, 0xD20D, 0x5007, 0x5005, 0xD253, 0xD252, 0xD203]
+
+
+def test_raw_only_is_set_after_what_it_may_lock(camera, body):
+    camera.apply({"format": "raw", "size": "S", "quality": "standard"})
+    assert body.sets() == [0xD252, 0xD203, 0xD253]
+    body.writes.clear()
+    camera.apply({"format": "jpeg", "size": "L"})
+    assert body.sets() == [0xD253, 0xD203]
 
 
 class StartingBody(FakeBody):
@@ -319,6 +332,96 @@ def test_shoot_releases_the_buttons_when_no_image_comes(camera, body):
 def test_shoot_refuses_while_an_image_waits(camera, body):
     body.props[0xD215][1] = 0x8001
     with pytest.raises(CameraError, match="previous image"):
+        camera.shoot()
+    assert not [w for w in body.writes if w[0] == ptp.OC_SONY_CONTROL_DEVICE]
+
+
+class PairBody(FakeBody):
+    """As the real body on 2026-12-23: the files of a shot come one after the other through one handle, RAW first.
+    `gap` = reads of the properties that say "nothing there" between two files."""
+
+    def __init__(self, *files, gap=0, file_type=2):
+        super().__init__()
+        self.props[0xD253][1] = file_type
+        self.waiting, self.gap, self.quiet, self.fetched = list(files), gap, 0, 0
+        self.fail = {}                                     # number of the GetObject -> what it raises
+
+    def read(self, op, *params):
+        if op == ptp.OC_SONY_GET_ALL_EXT_PROPS and self.fetched and self.waiting:
+            self.quiet -= 1
+            self.props[0xD215][1] = 1 if self.quiet >= 0 else 0x8001
+        if op == ptp.OC_GET_OBJECT_INFO:
+            name, fmt, data = self.waiting[0]
+            return ptp.RC_OK, object_info(name, len(data), fmt)
+        if op == ptp.OC_GET_OBJECT and params == (ptp.SHOT_HANDLE,):
+            self.fetched += 1
+            if self.fetched in self.fail:
+                raise self.fail[self.fetched]
+            data = self.waiting.pop(0)[2]
+            self.quiet = self.gap
+            self.props[0xD215][1] = 0x8001 if self.waiting and not self.gap else 0
+            return ptp.RC_OK, data
+        return super().read(op, *params)
+
+
+RAW = ("DSC00001.ARW", 0xB101, b"II*\x00 raw")
+JPG = ("DSC00001.JPG", 0x3801, jpeg_with_exif({0x8827: 800}))
+
+
+def pair_camera(body, gap_s=0.3):
+    camera = SonyCamera(transport=body)
+    camera.wait_s, camera.gap_s = 0.2, gap_s
+    return camera
+
+
+@pytest.mark.parametrize("gap", [0, 2])
+def test_raw_and_jpeg_of_one_shot_are_both_fetched(gap):
+    body = PairBody(RAW, JPG, gap=gap)
+    shot = pair_camera(body, gap_s=5).shoot(focus_s=0)
+    assert (shot.name, shot.jpeg, shot.iso) == ("DSC00001.JPG", JPG[2], 800)
+    assert (shot.raw_name, shot.raw) == ("DSC00001.ARW", RAW[2])
+    assert body.props[0xD215][1] == 0 and "raw=" not in repr(shot)
+
+
+def test_a_failed_download_is_tried_again():
+    body = PairBody(RAW, JPG)
+    body.fail = {2: OSError("busy")}
+    shot = pair_camera(body, gap_s=5).shoot(focus_s=0)
+    assert shot.jpeg == JPG[2] and shot.raw == RAW[2]
+
+
+@pytest.mark.parametrize("came, text", [(RAW, "RAW but not its JPEG"), (JPG, "JPEG but not its RAW")])
+def test_a_missing_second_file_does_not_lose_the_first(came, text):
+    with pytest.raises(IncompleteShot, match=text) as e:
+        pair_camera(PairBody(came)).shoot(focus_s=0)
+    assert e.value.files == ((came[0], came[2]),)
+
+
+def test_a_second_file_that_cannot_be_read_says_why():
+    body = PairBody(RAW, JPG)
+    body.fail = dict.fromkeys(range(2, 99), OSError("unplugged"))
+    with pytest.raises(IncompleteShot, match="not its JPEG .*unplugged") as e:
+        pair_camera(body).shoot(focus_s=0)
+    assert e.value.files == ((RAW[0], RAW[2]),)
+
+
+def test_a_first_file_that_cannot_be_read_fails_the_shot():
+    body = PairBody(RAW, JPG)
+    body.fail = dict.fromkeys(range(1, 99), OSError("unplugged"))
+    with pytest.raises(CameraError, match="unplugged"):
+        pair_camera(body).shoot(focus_s=0)
+
+
+def test_more_files_than_one_shot_has_are_handed_over_up_to_a_limit():
+    files = [(f"DSC0000{n}.JPG", 0x3801, b"%d" % n) for n in range(6)]
+    with pytest.raises(IncompleteShot, match="4 files for one photo.*single shooting") as e:
+        pair_camera(PairBody(*files, file_type=3)).shoot(focus_s=0)
+    assert [name for name, _ in e.value.files] == [f[0] for f in files[:4]]
+
+
+def test_raw_only_is_refused_before_the_shutter_opens(camera, body):
+    body.props[0xD253][1] = 1
+    with pytest.raises(CameraError, match="RAW only: set the file type to RAW \\+ JPEG or JPEG"):
         camera.shoot()
     assert not [w for w in body.writes if w[0] == ptp.OC_SONY_CONTROL_DEVICE]
 

@@ -1,10 +1,12 @@
 """What needs stars, a site and a clock: solving, planning, the Sun, and finding objects."""
 from __future__ import annotations
 
+import math
 import threading
+import time
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Sequence
+from typing import Callable, Sequence
 
 from .place import Place
 from .ports import Shot
@@ -17,6 +19,9 @@ MOUNT_LOW, MOUNT_HIGH = -5.0, 80.0     # the limits mount.Mount has by default
 CABLE_LIMIT_DEG = 270.0
 SUN_DOWN_ALT_DEG = -1.0                # as in pointing: the whole disc is gone
 SUN_MARGIN_DEG = 1.0                   # on top of the 20 degrees, once aligned
+SKY_DEG_S = 15.041 / 3600
+CORNER_PX, SMEAR_PX = 5711, 4.0        # half the diagonal of 61 million pixels; about what the NPF rule allows
+LONGEST_S = 30.0
 LABEL_WIDTH = 640                      # about as wide as the page shows it: the names keep their size, so they can be read
 SUN_TEXT = "Not moved: the way there may come too close to the Sun."
 
@@ -27,6 +32,13 @@ class FittedModel:
     model: object
     error_deg: float
     notes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Follow:
+    """runs.Follow"""
+    path: object
+    sharp_s: Callable[[], float]
 
 
 class Sky:
@@ -40,7 +52,7 @@ class Sky:
     def parts(self) -> dict:
         """As keyword arguments for session.Parts."""
         return {"solve": self.solve, "plan": self.plan, "sun_check": self.sun_check,
-                "fit_model": self.fit_model, "label": self.label, "objects": self}
+                "fit_model": self.fit_model, "label": self.label, "objects": self, "follow": self.follow}
 
     def _site(self):
         site = self._place.site
@@ -108,6 +120,31 @@ class Sky:
         if turned > CABLE_LIMIT_DEG + 1:
             return [other]
         return [short] if turned < CABLE_LIMIT_DEG - 1 and abs(short) < 179 else [short, other]
+
+    # -- following --------------------------------------------------------------------------------
+
+    def follow(self, now: Position, fitted: FittedModel) -> Follow:
+        """Mount angles that keep the point of the sky in the middle that is there now."""
+        pointing, site, model = self._pointing, self._site(), fitted.model
+        start, began = self._place.clock(), time.monotonic()       # a clock set later must not move the mount
+        az, alt = model.mount_to_sky(now.az_deg, now.alt_deg)
+        there = pointing.altaz_to_radec(az, alt, site, start)
+        near = now.az_deg
+
+        def path(ahead_s: float) -> tuple[float, float]:
+            nonlocal near
+            when = start + timedelta(seconds=time.monotonic() - began + ahead_s)
+            to = model.sky_to_mount(*pointing.radec_to_altaz(*there, site, when), near_az=near)
+            near = to.az_deg
+            return to.az_deg, to.alt_deg
+
+        def sharp_s() -> float:
+            az, alt = pointing.radec_to_altaz(*there, site, start + timedelta(seconds=time.monotonic() - began))
+            turn = SKY_DEG_S * abs(math.cos(math.radians(site.lat_deg)) * math.cos(math.radians(az))
+                                   / max(math.cos(math.radians(alt)), 1e-3))
+            smear = math.radians(turn) * CORNER_PX                 # px per second in the corners
+            return min(LONGEST_S, SMEAR_PX / max(smear, 1e-6))
+        return Follow(path, sharp_s)
 
     # -- objects ----------------------------------------------------------------------------------
 

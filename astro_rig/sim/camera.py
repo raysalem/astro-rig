@@ -1,7 +1,8 @@
 """A camera that draws its own star field: same interface as camera.SonyCamera, no hardware.
 
 With a `sky` (sky.SimSky) it shows the real stars over the simulated mount, which can be plate-solved. Without one
-the stars are random and cannot.
+the stars are random and cannot. It offers no RAW: there is no way to write a real one, and a made-up file would be
+refused by the stack.
 """
 from __future__ import annotations
 
@@ -32,7 +33,10 @@ CHOICES = {
     "fnumber": ["1.8", "2", "2.8", "4", "5.6", "8"],
     "wb": ["auto", "daylight", "tungsten"],
     "size": ["L", "M", "S"],
+    "format": ["jpeg"],
+    "quality": ["extra fine", "fine", "standard"],
 }
+JPEG_QUALITY = {"extra fine": 95, "fine": 90, "standard": 80}
 
 
 class SimCamera:
@@ -49,7 +53,8 @@ class SimCamera:
         rnd = random.Random(seed)
         self._stars = [(rnd.random(), rnd.random(), rnd.random() ** 4) for _ in range(500)]
         self._noise = random.Random(seed + 1)
-        self._settings = {"focus": "mf", "iso": "1600", "shutter": "2", "fnumber": "2.8", "wb": "auto", "size": "L"}
+        self._settings = {"focus": "mf", "iso": "1600", "shutter": "2", "fnumber": "2.8", "wb": "auto", "size": "L",
+                          "format": "jpeg", "quality": "fine"}
         self._shots = 0
         self._closed = False
 
@@ -137,7 +142,7 @@ class SimCamera:
         tags[0xA434] = "Simulated 20mm F1.8"
         tags[0x9003] = when.strftime("%Y:%m:%d %H:%M:%S")
         out = io.BytesIO()
-        img.save(out, "JPEG", quality=90, exif=exif)
+        img.save(out, "JPEG", quality=JPEG_QUALITY[self._settings["quality"]], exif=exif)
         self._shots += 1
         return read_shot(out.getvalue(), f"SIM{self._shots:05d}.JPG")
 

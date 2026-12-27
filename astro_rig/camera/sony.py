@@ -9,14 +9,21 @@ import functools
 import struct
 import threading
 import time
-from typing import Mapping
+from typing import Mapping, NamedTuple
 
 from . import ptp, values, wpd
-from .ptp import CameraError
+from .ptp import CameraError, IncompleteShot
 from .shot import Shot, read_shot
 
 EXPOSURE_MODES = {1: "M", 2: "P", 3: "A", 4: "S"}       # standard PTP; 1 = M is measured
 JPEG_START = b"\xff\xd8\xff"
+MAX_FILES = 4                                           # of one shot; it has one or two
+
+
+class _File(NamedTuple):
+    name: str
+    data: bytes
+    raw: bool
 
 
 def _public(method):
@@ -40,6 +47,7 @@ class SonyCamera:
     """A connected body. `transport` (read/write/note/close) is for tests; by default WPD."""
 
     wait_s = 5.0                                          # for a lock to end and a setting to read back
+    gap_s = 10.0                                          # for the next file of the same shot
 
     def __init__(self, device_id: str | None = None, log=None, transport=None):
         self._thread = threading.get_ident()
@@ -170,7 +178,10 @@ class SonyCamera:
         return {name: now.get(name) for name, code in wanted.items() if now.get(name) != values.text_for(name, code)}
 
     def _apply(self, wanted: Mapping[str, int]) -> None:
-        for s in values.SETTINGS.values():                # a fixed order, whatever the caller's
+        order = list(values.SETTINGS.values())            # a fixed order, whatever the caller's
+        if wanted.get("format") == values.FORMAT["raw"]:  # UNVERIFIED: with RAW only the body may lock the JPEG's
+            order.sort(key=lambda s: s.name == "format")  # size and quality, so those go first
+        for s in order:
             if s.name not in wanted:
                 continue
             code = wanted[s.name]
@@ -239,6 +250,9 @@ class SonyCamera:
         before = self._props()
         if (before.get(ptp.DPC_OBJECT_IN_MEMORY) or 0) >= 0x8000:
             raise CameraError("a previous image is still waiting in the camera; reconnect the USB cable")
+        file_type = before.get(ptp.DPC_FILE_TYPE)
+        if file_type == values.FORMAT["raw"]:             # the program needs a JPEG to show and to solve
+            raise CameraError("the camera saves RAW only: set the file type to RAW + JPEG or JPEG")
         if wait_s is None:                                # exposure, the same again for noise reduction, margin
             wait_s = 35.0 + 2 * values.exposure_seconds(before.get(ptp.DPC_SHUTTER_SPEED))
         manual = before.get(ptp.DPC_FOCUS_MODE) == values.FOCUS["mf"]
@@ -277,13 +291,59 @@ class SonyCamera:
                     if focus.endswith("not found") else ""
                 raise CameraError(f"no image after {wait_s:.0f} s (0xD215 = 0x{v:04X}, focus {focus}){hint}")
             time.sleep(0.2)
+        want_raw = file_type == values.FORMAT["raw+jpeg"]
+        files, problem = self._fetch(want_raw)
+        self._w.note(f"shot {', '.join(f'{f.name}: {len(f.data)} bytes' for f in files)}, focus {focus}, "
+                     f"{time.monotonic() - start:.2f} s")
+        raws, jpegs = [f for f in files if f.raw], [f for f in files if not f.raw]
+        if len(jpegs) == 1 and (len(raws) == 1 or not raws and not want_raw):
+            raw = raws[0] if raws else None
+            return read_shot(jpegs[0].data, jpegs[0].name, raw and raw.data, raw and raw.name)
+        why = f" ({problem})" if problem else ""
+        if not jpegs and len(raws) == 1:
+            text = f"the camera sent the RAW but not its JPEG{why}"
+        elif not raws and len(jpegs) == 1:
+            text = f"the camera sent the JPEG but not its RAW{why}"
+        else:
+            text = f"the camera sent {len(files)} files for one photo: set its drive mode to single shooting{why}"
+        raise IncompleteShot(text, tuple((f.name, f.data) for f in files))
+
+    def _fetch(self, want_raw: bool) -> tuple[list[_File], str]:
+        """All files of the shot, and why there are not more. They come one after the other through one handle, the RAW
+        first, and what is not fetched blocks the next shot. A file that is here is never lost to a later error."""
+        files: list[_File] = []
+        problem = ""
+        until = time.monotonic() + self.gap_s
+        while len(files) < MAX_FILES:
+            complete = any(not f.raw for f in files) and (not want_raw or any(f.raw for f in files))
+            try:
+                if (self._props().get(ptp.DPC_OBJECT_IN_MEMORY) or 0) >= 0x8000:
+                    got = self._fetch_file()
+                    if got not in files:                  # else the body still offers the one just fetched
+                        files.append(got)
+                        problem, until = "", time.monotonic() + self.gap_s
+                        continue
+                elif complete:
+                    break
+            except Exception as e:                        # noqa: BLE001 (COM, struct)
+                problem = str(e) or type(e).__name__
+                self._w.note(f"   file {len(files) + 1} of the shot: {problem}")
+                if complete:
+                    break
+            if time.monotonic() > until:
+                break
+            time.sleep(0.1)
+        if not files:
+            raise CameraError(problem or "the photo was gone before it could be fetched")
+        return files, problem
+
+    def _fetch_file(self) -> _File:
         info = ptp.parse_object_info(self._read("GetObjectInfo", ptp.OC_GET_OBJECT_INFO, ptp.SHOT_HANDLE))
         data = self._read("GetObject", ptp.OC_GET_OBJECT, ptp.SHOT_HANDLE)
         if info["size"] and len(data) != info["size"]:
             raise CameraError(f"download incomplete: {len(data)} of {info['size']} bytes")
-        self._w.note(f"shot {info['filename']}: {len(data)} bytes, focus {focus}, "
-                     f"{time.monotonic() - start:.2f} s")
-        return read_shot(data, info["filename"] or "frame.jpg")
+        raw = info["format"] == ptp.FORMAT_ARW or info["filename"].lower().endswith(".arw")
+        return _File(info["filename"] or ("frame.arw" if raw else "frame.jpg"), data, raw)
 
     def close(self) -> None:
         if self._w is None:
