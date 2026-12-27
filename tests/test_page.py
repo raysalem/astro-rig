@@ -442,21 +442,102 @@ def test_a_list_and_own_objects_are_pasted_on_the_page(page):
         click("tab-align")
 
 
-def test_the_mount_is_connected_before_the_camera_when_it_has_to_calibrate(page):
-    asked = """(() => { const was = status, post0 = window.fetch, asked = [];
-      window.fetch = (url, o) => { if (o?.body) asked.push(JSON.parse(o.body).device); return new Promise(() => {}); };
-      const see = (mount, calibration, calibrate) => {
-        status = { ...was, mount: { ...was.mount, state: mount, calibrate }, camera: { ...was.camera, state: "off" },
-                   calibration: { ...was.calibration, state: calibration } };
-        render();
-        const b = document.querySelector("#connect-all");
-        asked.length = 0;
-        if (!b.hidden) b.click();
-        return [b.hidden ? "" : b.textContent, ...asked];
-      };
-      try { return [see("off", "idle", true), see("ready", "idle", true), see("ready", "done", true), see("off", "idle", false)]; }
-      finally { window.fetch = post0; status = was; render(); } })()"""
-    assert page.js(asked) == [["Connect mount", "mount"], [""], ["Connect camera", "camera"], ["Connect devices", "mount", "camera"]]
+GUIDE = """(changes => { const was = status, merge = (a, b) => { const out = { ...a };
+      for (const k in b) out[k] = b[k] && typeof b[k] === "object" && !Array.isArray(b[k]) ? merge(a?.[k] ?? {}, b[k]) : b[k]; return out; };
+    const base = { mount: { state: "ready", level_ok: true, calibrate: true, camera_on: true, moving: false, held: null },
+      camera: { state: "ready", settings: { shutter: "2" } }, calibration: { state: "done", message: "", step: "", n: 8, of: 8, left_s: null },
+      alignment: { state: "done", message: "", points: [], left_s: null }, centring: { state: "idle", name: "", message: "", points: [] },
+      following: { state: "idle", name: "", message: "" }, sequence: { state: "idle", taken: 0, count: 0 },
+      queue: { state: "idle", message: "", targets: [], waits_for_page: false }, place: { site: { lat_deg: 1, lon_deg: 1, height_m: 0 }, time_ok: true } };
+    const s = merge(merge(was, base), changes), g = guide(s);
+    return [g.step, doing(s), g.text, g.time, g.go?.id ?? "", g.other?.id ?? ""]; })"""
+
+
+def targets(*rows):
+    return [{"id": i, "name": n, "minutes": 5, "shutter": None, "state": st, "reason": why, "spent_s": spent, "taken": 0}
+            for i, (n, st, spent, why) in enumerate(rows, 1)]
+
+
+@pytest.mark.parametrize("changes, step, mount, said, time_, go, other", [
+    ({"mount": {"state": "off"}}, 1, "not connected", "Take the camera off, level the tube", "", "mount-connect", ""),
+    ({"mount": {"state": "lost"}, "queue": {"state": "running"}}, 1, "not answering", "If it still moves, switch it off", "", "mount-connect", ""),
+    ({"mount": {"level_ok": False}}, 2, "ready, standing still", "Was the tube level", "", "level-ok", ""),
+    ({"calibration": {"state": "idle"}}, 3, "ready, standing still", "It will move by itself", "takes about 1 min", "calibrate", ""),
+    ({"calibration": {"state": "running", "step": "Following, up", "n": 3, "left_s": 41}}, 3, "calibrating", "Calibrating: Following, up.",
+     "Check 3 of 8, about 50 s left", "", ""),
+    ({"calibration": {"state": "failed", "message": "Outside the limit: GoTo."}}, 3, "ready, standing still", "Not calibrated. Outside the limit: GoTo.",
+     "takes about 1 min", "calibrate", ""),
+    ({"mount": {"camera_on": False}, "camera": {"state": "off"}}, 4, "ready, standing still", "Calibrated. Put the camera on", "", "camera-connect", ""),
+    ({"mount": {"camera_on": False}}, 4, "ready, standing still", "Is the camera on the mount", "", "camera-on", ""),
+    ({"camera": {"state": "lost"}}, 4, "ready, standing still", "The camera does not answer", "", "camera-connect", ""),
+    ({"alignment": {"state": "idle"}, "place": {"site": None}}, 5, "ready, standing still", "Where are you?", "", "site-change", ""),
+    ({"alignment": {"state": "idle"}, "place": {"time_ok": False}}, 5, "ready, standing still", "Is that right?", "", "time-ok", ""),
+    ({"alignment": {"state": "idle"}}, 5, "ready, standing still", "Align to the stars", "takes about 2 to 3 min", "align-start", ""),
+    ({"alignment": {"state": "running", "left_s": 100, "points": [{"n": 1, "state": "solved"}, {"n": 2, "state": "photo"}]}}, 5, "aligning",
+     "Aligning, point 2 of 2: taking photo.", "about 2 min left", "", ""),
+    ({"alignment": {"state": "waiting", "points": [{"n": 1, "state": "failed", "reason": "Too few stars."}]}}, 5, "ready, standing still",
+     "Point 1 of 1 was not solved: Too few stars.", "", "align-retry", "align-skip"),
+    ({}, 6, "ready, standing still", "Aligned. Choose what to photograph", "", "queue-find", "list-open"),
+    ({"queue": {"targets": targets(("M1", "waiting", 0, ""), ("M2", "waiting", 0, ""))}}, 6, "ready, standing still", "Ready: 2 targets, first M1.",
+     "10 min of photos", "queue-start", "queue-find"),
+    ({"queue": {"state": "cancelled", "targets": targets(("M1", "waiting", 60, ""))}}, 6, "ready, standing still", "Go on with 1 target, first M1.",
+     "4 min of photos", "queue-start", "queue-find"),
+    ({"queue": {"state": "running", "targets": targets(("M1", "moving", 0, ""), ("M2", "waiting", 0, ""))},
+      "centring": {"state": "running", "name": "M1", "points": [{"n": 2, "state": "solving"}]}}, 6, "going to M1",
+     "Going to M1. The mount moves by itself. Next: M2.", "Photo 2 of at most 3: solving, then 5 min of photos", "", "queue-skip"),
+    ({"queue": {"state": "running", "targets": targets(("M1", "photos", 60, ""))}, "following": {"state": "running", "name": "M1"}, "mount": {"moving": True}},
+     6, "following M1", "Taking photos of M1 while the mount follows it. It is the last one.", "4:00 left here, all done after ", "", "queue-skip"),
+    ({"queue": {"state": "running", "waits_for_page": True}}, 6, "ready, standing still", "waits for a page", "", "", ""),
+    ({"queue": {"state": "done", "message": "1 done, 1 failed"}}, 6, "ready, standing still", "The queue has ended: 1 done, 1 failed.", "", "queue-find", "list-open"),
+    ({"queue": {"state": "failed", "message": "The disk is full.", "targets": targets(("M1", "waiting", 0, ""))}}, 6, "ready, standing still",
+     "The queue stopped: The disk is full. Ready: 1 target", "5 min of photos", "queue-start", "queue-find"),
+    ({"following": {"state": "running", "name": "M1"}, "mount": {"moving": True}}, 6, "following M1", "The mount follows M1.", "", "object-photos", "follow"),
+    ({"centring": {"state": "running", "name": "M1"}}, 6, "going to M1", "Going to M1.", "", "", ""),
+    ({"sequence": {"state": "running", "taken": 2, "count": 5}}, 6, "ready, standing still", "Taking photos.", "2 of 5 taken", "", "photo-stop"),
+    ({"mount": {"moving": True}}, 6, "moving", "Aligned.", "", "queue-find", "list-open"),
+])
+def test_the_guide_says_what_happens_and_the_one_next_step(page, changes, step, mount, said, time_, go, other):
+    got = page.js(f"{GUIDE}({json.dumps(changes)})")
+    assert got[:2] == [step, mount] and said in got[2] and got[4:] == [go, other], got
+    assert got[3].startswith(time_) and bool(got[3]) == bool(time_), got
+
+
+def test_every_button_of_the_guide_exists_and_has_its_reason(page):
+    missing = page.js("Object.keys(PRESS).filter(id => !document.getElementById(id)?.onclick)")
+    used = page.js("[...document.querySelector('script[src*=app]') && guide.toString().matchAll(/button\\([^)]*?\"([a-z]+-[a-z]+|follow|calibrate)\"/g)].map(m => m[1])")
+    assert missing == [] and used and set(used) <= set(page.js("Object.keys(PRESS)"))
+
+
+def test_a_double_click_on_the_guide_does_not_press_the_next_step(page):
+    """After "Yes, it was level" the same place says "calibrate", which moves the mount."""
+    s = page.session
+    s._level_ok = False
+    try:
+        wait_until(lambda: page.js("document.querySelector('#guide-go').textContent === 'Yes, it was level' && !document.querySelector('#guide-go').disabled"))
+        got = page.js("""(async () => { const go = document.querySelector('#guide-go'), asked = [], fetch0 = window.fetch;
+          window.fetch = (url, o) => { if (o?.method) asked.push(url); return o?.method ? new Promise(() => {}) : fetch0(url, o); };
+          try { go.click();
+            status = { ...status, mount: { ...status.mount, level_ok: true, calibrate: true, camera_on: false }, calibration: { ...status.calibration, state: 'idle' },
+                       reasons: { ...status.reasons, calibrate: '' } };
+            render(); const second = [go.textContent, go.disabled]; go.disabled = false; go.click(); return [asked, ...second];
+          } finally { window.fetch = fetch0; } })()""")
+        assert got == [["/api/mount/confirm-level"], "Camera is off: calibrate", True]
+    finally:
+        s.confirm_level()
+
+
+def test_a_target_that_was_not_done_stays_on_top_until_it_was_seen(page):
+    s = page.session
+    s.queue.add("M31", 5, None)              # past the check for the catalogue, which this page does not have
+    hidden = lambda: page.js("document.querySelector('#guide-missed').hidden")
+    try:
+        s.queue.targets[0].state, s.queue.targets[0].reason = "failed", "It is too low."
+        wait_until(lambda: not hidden())
+        assert page.js("document.querySelector('#guide-missed-text').textContent").startswith("Not done: M31 (It is too low).")
+        page.js("document.querySelector('#guide-missed-ok').click()")
+        assert hidden()
+    finally:
+        s.queue.remove(s.queue.targets[0].id)
 
 
 def test_the_calibration_step(page):

@@ -32,6 +32,7 @@ Alignment also needs the free solver [ASTAP](https://www.hnsky.org/astap.htm) wi
 - STOP, Ctrl+C and closing the program's window stop the mount. A crash, an empty battery, a closed lid or a pulled USB cable cannot: **the motors then go on, also while following. Switch the mount off.** So do not leave it alone for long.
 
 ## What it does
+- **Guide:** a bar at the top of the page says which of the six steps you are at, what is happening, about how long it still takes, and has one button for the next step. Targets of the queue that were not done stay there until you have seen them.
 - **Align:** photos in several directions, each solved from its stars, give a pointing model of the mount.
 - **Object:** a list of what is well placed now; GoTo with a Sun check, then photo, solve and correct until the object is centred. Your own objects, such as tonight's comet, are added with their coordinates.
 - **Queue:** a list of objects, each with its minutes and exposure; the mount goes from one to the next, follows it and takes photos of it for its time. Paste a whole list (`M45 60, Vega 3 min, M31 1.5 h`, or an AstroHopper watch list) or add them one by one. Change the order, skip or stop at any time. After the last target the mount stands still. Tried on the simulator only.

@@ -15,7 +15,7 @@
 <header>
   <div class="top">
     <span class="version" id="version">%VERSION%</span>
-    <strong id="simulated" class="badge" hidden>Simulated: no real mount or camera</strong>
+    <strong id="simulated" class="badge" hidden>Simulated<span class="wide">: no real mount or camera</span></strong>
     <span id="mount-line">Mount: loading</span>
     <span id="camera-line">Camera: loading</span>
     <button id="night">Night mode</button>
@@ -29,6 +29,20 @@
     <span id="link-text"></span>
     <button id="take-over" hidden>Use here</button>
   </div>
+  <section id="guide" class="guide" aria-label="What to do now" hidden>
+    <ol id="guide-steps"><li>Mount</li><li>Level</li><li>Calibrate</li><li>Camera</li><li>Align</li><li>Observe</li></ol>
+    <div class="now">
+      <p id="guide-text" role="status"></p>
+      <span id="guide-time"></span>
+      <button id="guide-other" hidden disabled></button>
+      <button id="guide-go" class="primary" hidden disabled></button>
+    </div>
+    <progress id="guide-bar" max="1" aria-label="Progress" hidden></progress>
+    <div id="guide-missed" class="now" hidden>
+      <p id="guide-missed-text" class="problem" role="alert"></p>
+      <button id="guide-missed-ok">OK</button>
+    </div>
+  </section>
 </header>
 
 <main>
@@ -45,7 +59,6 @@
         <img id="view" alt="" title="Click to enlarge" hidden>
         <div id="view-empty" class="empty">
           <p id="view-empty-text">Loading</p>
-          <button id="connect-all" class="primary" hidden disabled>Connect devices</button>
         </div>
       </div>
       <figcaption>
@@ -65,7 +78,7 @@
       <p class="why" id="align-dust"></p>
       <div class="actions">
         <button id="align-start" disabled>Start alignment</button>
-        <button id="align-retry" class="primary" hidden disabled>Retry point</button>
+        <button id="align-retry" hidden disabled>Retry point</button>
         <button id="align-skip" hidden disabled>Skip point</button>
         <button id="align-stop" hidden disabled>Stop alignment</button>
         <span class="why" id="align-why"></span>
@@ -145,7 +158,7 @@
         </div>
       </form>
       <p class="why" id="list-why" role="status"></p>
-      <p class="why">Targets are shot from top to bottom. The time counts from the first photo; going there comes on top. A target that is too low or cannot be reached when its turn comes is passed over.</p>
+      <p class="why" id="queue-rules">Targets are shot from top to bottom. The time counts from the first photo; going there comes on top. A target that is too low or cannot be reached when its turn comes is passed over.</p>
     </div>
 
     <div class="pane" role="tabpanel" id="panel-photos" aria-labelledby="tab-photos" hidden>
@@ -178,7 +191,10 @@
       </div>
       <div id="calibration" class="off" hidden>
         <p id="calibration-text" role="status"></p>
-        <ul id="calibration-checks"></ul>
+        <details id="calibration-more" hidden>
+          <summary id="calibration-sum"></summary>
+          <ul id="calibration-checks"></ul>
+        </details>
         <button id="calibrate" disabled>The camera is off: calibrate</button>
         <button id="calibrate-stop" hidden>Stop</button>
         <button id="camera-on" hidden disabled>The camera is attached</button>
@@ -200,7 +216,7 @@
       </div>
       <p class="why" id="jog-why"></p>
       <p id="sun"></p>
-      <p class="small">If it keeps moving after you let go, switch the mount off.</p>
+      <p>If it keeps moving after you let go, switch the mount off.</p>
       <fieldset class="speed">
         <legend>Speed</legend>
         <label><input type="radio" name="speed" value="slow" checked disabled> Slow</label>

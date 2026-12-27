@@ -21,6 +21,7 @@ flowchart LR
 | 4 | Tests of the join, all tests, simulator run in the browser | `tests/test_queue_following.py` | done |
 | 5 | Review by somebody who did not write it | | attempt 1, 2026-12-26: changes needed (a following failure during a target's last photo was ignored). Fixed in 0.11.1. dev-notes-reviewer, attempt 2: pass |
 | 6 | astro-id 1.1.3 (keeps photos that memory was missing for) and its `note` on the page, 0.11.2 | `session/stacking.py`, `vendor/astro-id` | done. Reviewed, attempt 3: pass (astro-id 447c0cf, astro-rig 650d8f8) |
-| 7 | Pasted target lists and own objects, 0.12.0 | `session/targets.py`, `session/sky.py`, `pointing/objects.py`, `web/` | attempt 1: changes needed (input read silently wrong). Fixed in 0.12.1 |
+| 7 | Pasted target lists and own objects, 0.12.0 | `session/targets.py`, `session/sky.py`, `pointing/objects.py`, `web/` | attempt 1: changes needed (input read silently wrong), fixed in 0.12.1; attempt 2: pass |
+| 8 | The guide: steps, next button, time left; activity after "Mount:"; targets not done stay in view, 0.13.0 | `web/static/`, `session/calibration.py`, `session/runs.py` | in review |
 
 The mount driver is not changed.

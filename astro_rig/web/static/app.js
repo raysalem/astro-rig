@@ -65,6 +65,7 @@ function connect() {
         pinned = message.centring.points.findLast(p => p.photo != null)?.photo ?? null;
       if (status?.alignment.state !== message.alignment.state) setTimeout(listObjects);   // what is in reach may change
       if (!status) setTimeout(listObjects);
+      noteChanges(status, message);
       status = message;
       if (gone(pinned)) pinned = null;
       endLostHold();
@@ -257,10 +258,11 @@ function render() {
   const { mount, camera, reasons } = status;
   const why = action => up ? reasons[action] : NO_LINK;
 
-  show("mount-line", `Mount: ${mount.state === "ready" && mount.moving ? "moving" : DEVICE[mount.state]}`);
-  const battery = camera.battery_pct == null ? "battery unknown" : `${camera.battery_pct} %`;
+  show("mount-line", `Mount: ${doing(status)}`);
+  renderGuide(up);
+  const battery = camera.battery_pct == null ? "unknown" : `${camera.battery_pct} %`;
   show("camera-line", camera.state === "ready"
-    ? `Camera: ${[camera.mode, camera.settings.focus?.toUpperCase(), battery].filter(Boolean).join(", ")}`
+    ? `Camera: ${[camera.mode, camera.settings.focus?.toUpperCase(), `battery ${battery}`].filter(Boolean).join(", ")}`
     : `Camera: ${DEVICE[camera.state]}`);
   toggle("simulated", status.simulated);
   document.title = status.simulated ? "astro-rig (simulated)" : "astro-rig";
@@ -270,7 +272,6 @@ function render() {
   toggle("mount-level", mount.state === "ready" && !mount.level_ok);
   $("level-ok").disabled = !up;
   renderCalibration(status.calibration, mount, why("calibrate"), up);
-  $("mount-connect").classList.toggle("primary", camera.state === "ready" && mount.state !== "ready");
 
   const known = mount.state !== "off" && mount.az_deg != null;
   show("az", known ? `${mount.az_deg.toFixed(2)}°` : "-");
@@ -291,6 +292,170 @@ function render() {
   renderView();
 }
 
+// ---- the guide: what happens now, how long still, and the one next step ------------------------------
+// It says nothing the panels do not know, and its buttons press theirs: one place decides what may be done.
+
+const STEPS = 6;
+let guided = null;                 // what the guide shows
+let changedAt = 0;                 // when its button got another meaning
+let endedLast = "queue";           // which of the two ended last
+let stopped = false;               // STOP was confirmed and nothing has started since
+const seenMissed = new Set();      // targets not done that the person has seen
+
+const isActive = s => s.calibration.state === "running" || ["running", "waiting"].includes(s.alignment.state)
+  || [s.centring, s.following, s.sequence, s.queue].some(r => r.state === "running") || !!s.mount.held;
+
+function noteChanges(was, now) {
+  if (!was) return;
+  if (was.queue.state === "running" && now.queue.state !== "running") endedLast = "queue";
+  else if (now.queue.state !== "running" && was.centring.state === "running" && now.centring.state !== "running") endedLast = "centring";
+  if (isActive(now)) stopped = false;
+  else if (now.stop.confirmed > was.stop.confirmed) stopped = true;
+}
+
+// The word after "Mount:". A fast move and following the sky must never look the same.
+function doing(s) {
+  if (s.mount.state !== "ready") return DEVICE[s.mount.state];
+  if (s.calibration.state === "running") return "calibrating";
+  if (s.alignment.state === "running") return "aligning";
+  if (s.centring.state === "running") return `going to ${s.centring.name}`;
+  if (s.following.state === "running") return `following ${s.following.name || "the sky"}`;
+  if (s.mount.held) return "moving by arrow";
+  return s.mount.moving ? "moving" : "ready, standing still";
+}
+
+const about = left => left == null ? "" : left <= 5 ? "nearly done" : left >= 90 ? `about ${Math.round(left / 60)} min left`
+  : `about ${Math.ceil(left / 10) * 10} s left`;
+
+function guide(s) {
+  const { mount, camera, calibration: c, alignment: a, centring: o, following: f, sequence: p, queue: q, place } = s;
+  const still = stopped && !mount.moving ? "Stopped. The mount stands still. " : "";
+  const button = (text, id, tab) => ({ text, id, tab });
+  const say = (step, text, more = {}) => ({ step, text, time: "", bar: null, go: null, other: null, ...more });
+
+  if (mount.state === "connecting") return say(1, "Connecting the mount.");
+  if (mount.state === "lost") return say(1, `The mount does not answer. If it still moves, switch it off. ${CHECK.mount}`, { go: button("Connect mount", "mount-connect") });
+  if (mount.state !== "ready") return say(1, "Take the camera off, level the tube and switch the mount on. Then connect it.", { go: button("Connect mount", "mount-connect") });
+  if (!mount.level_ok) return say(2, "Was the tube level when you switched the mount on? If not: level it, switch it off and on, and connect again.",
+    { go: button("Yes, it was level", "level-ok") });
+
+  if (mount.calibrate && c.state === "running") return say(3, `Calibrating: ${c.step}. The mount moves by itself. Stay near its switch.`,
+    { time: [c.n ? `Check ${c.n} of ${c.of}` : "", about(c.left_s)].filter(Boolean).join(", "), bar: Math.max(0, c.n - 1) / c.of });
+  if (mount.calibrate && c.state !== "done") return say(3, still + (c.state === "failed" ? `Not calibrated. ${c.message} Check that nothing blocks or pulls on the mount, then try again. ` : "")
+    + "Camera off the mount, space around it free? It will move by itself, at most 5° each way.",
+    { time: "takes about 1 min", go: button(c.state === "failed" ? "Camera is off: calibrate again" : "Camera is off: calibrate", "calibrate") });
+
+  // Work that runs comes before everything that could still be asked.
+  if (a.state === "waiting") {
+    const bad = a.points.find(x => x.state === "failed");
+    return say(5, `Point ${bad?.n} of ${a.points.length} was not solved: ${bad?.reason} Clouds or trees there: skip it. Otherwise try again.`,
+      { go: button("Try again", "align-retry", "align"), other: button("Skip point", "align-skip", "align") });
+  }
+  if (a.state === "running") {
+    const done = a.points.filter(x => ["solved", "skipped"].includes(x.state)).length;
+    const now = a.points.find(x => !["solved", "skipped", "waiting"].includes(x.state));
+    return say(5, `Aligning${now ? `, point ${now.n} of ${a.points.length}: ${STATES[now.state]}` : ""}. The mount moves by itself.`,
+      { time: about(a.left_s), bar: a.points.length ? done / a.points.length : 0 });
+  }
+  if (q.state === "running") return guideQueue(s, say, button);
+  if (o.state === "running") return say(6, `Going to ${o.name}. The mount moves by itself.`,
+    { time: o.points.length ? `Photo ${o.points.at(-1).n} of at most 3: ${STATES[o.points.at(-1).state]}` : "" });
+  if (p.state === "running") return say(6, `Taking photos${f.state === "running" ? ` of ${f.name || "the sky"} while the mount follows` : ""}.`,
+    { time: `${p.taken} of ${p.count} taken`, bar: p.taken / p.count, other: button("Stop photos", "photo-stop") });
+
+  if (camera.state === "connecting") return say(4, "Connecting the camera.");
+  if (camera.state !== "ready") return say(4, still + (camera.state === "lost" ? `The camera does not answer. ${CHECK.camera}`
+    : `${mount.calibrate && !mount.camera_on ? "Calibrated. Put the camera on without turning the mount, and plug in its cable. " : ""}${CHECK.camera}`),
+    { go: button("Connect camera", "camera-connect") });
+  if (mount.calibrate && !mount.camera_on) return say(4, "Is the camera on the mount, tight, with its cables free to turn?", { go: button("The camera is attached", "camera-on") });
+
+  if (a.state !== "done") {
+    if (!place.site) return say(5, "Where are you? The sky depends on it.", { go: button("Enter site", "site-change", "align") });
+    if (!place.time_ok) return say(5, `${$("time-text").textContent} Is that right? If not, correct the computer's clock first.`, { go: button("The time is right", "time-ok", "align") });
+    return say(5, still + (a.state === "failed" ? `Not aligned. ${a.message} ` : a.state !== "cancelled" && a.message ? `${a.message} ` : "")
+      + "Align to the stars. The mount moves by itself and takes photos in several directions.",
+      { time: "takes about 2 to 3 min", go: button("Start alignment", "align-start", "align") });
+  }
+
+  if (f.state === "running") return say(6, `The mount follows ${f.name || "the sky"}. Take photos, or stop following before the queue or another object.`,
+    { go: button("Take photos", "object-photos"), other: button("Stop following", "follow") });
+  const waiting = q.targets.filter(t => t.state === "waiting"), left = waiting.reduce((sum, t) => sum + t.minutes * 60 - t.spent_s, 0);
+  const news = endedLast === "centring" ? (o.state === "failed" ? `Did not reach ${o.name}: ${o.message} ` : "")
+    : q.state === "failed" ? `The queue stopped: ${q.message} ` : q.state === "done" ? `The queue has ended: ${q.message}. The mount stands still. ` : "";
+  const trouble = f.state === "failed" && !news ? `Following stopped: ${f.message} ` : "";
+  if (waiting.length) {
+    const on = waiting[0].spent_s > 0;
+    return say(6, still + news + trouble + `${on ? "Go on with" : "Ready:"} ${waiting.length} ${waiting.length === 1 ? "target" : "targets"}, first ${waiting[0].name}.`,
+      { time: `${minutes(Math.max(left / 60, 0.1))} of photos`, go: button(on ? "Continue queue" : "Start queue", "queue-start", "queue"), other: button("Add targets", "queue-find") });
+  }
+  return say(6, still + news + trouble + (q.state === "done" ? "Add more targets, or switch the mount off." : "Aligned. Choose what to photograph, and for how many minutes."),
+    { go: button("Choose targets", "queue-find"), other: button("Paste a list", "list-open", "queue") });
+}
+
+function guideQueue(s, say, button) {
+  const { queue: q, centring: o, following: f } = s, all = q.targets;
+  const at = all.findIndex(t => ["moving", "photos"].includes(t.state)), now = all[at];
+  if (q.waits_for_page) return say(6, "The queue waits for a page before the mount moves.");
+  if (!now) return say(6, "The queue goes on with the next target.");
+  const waiting = all.filter(t => t.state === "waiting"), here = now.minutes * 60 - now.spent_s;
+  const then = waiting.length ? ` Next: ${waiting[0].name}.` : " It is the last one.";
+  const total = here + waiting.reduce((sum, t) => sum + t.minutes * 60 - t.spent_s, 0);
+  const end = `all done after ${new Date(Date.now() + total * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+  const more = { other: button("Skip target", "queue-skip"), bar: now.spent_s / (now.minutes * 60) };
+  if (now.state === "photos") return say(6, `Taking photos of ${now.name}${f.state === "running" ? " while the mount follows it" : ""}.${then}`,
+    { ...more, time: `${clock(Math.max(0, Math.round(here)))} left here, ${end}` });
+  const photo = o.state === "running" && o.points.at(-1);
+  return say(6, `Going to ${now.name}. The mount moves by itself.${then}`,
+    { ...more, time: `${photo ? `Photo ${photo.n} of at most 3: ${STATES[photo.state]}, ` : ""}then ${minutes(Math.max(here / 60, 0.1))} of photos` });
+}
+
+function renderGuide(up) {
+  toggle("guide", up);
+  if (!up) { guided = null; return; }
+  const g = guide(status), key = x => JSON.stringify([x?.go?.id, x?.other?.id]);
+  if (key(g) !== key(guided)) { changedAt = performance.now(); setTimeout(render, 1050); }
+  guided = g;
+  const settled = performance.now() - changedAt >= 1000;           // a double click must not press the next step too
+  [...$("guide-steps").children].forEach((li, i) => {
+    li.className = i + 1 < g.step ? "done" : i + 1 === g.step ? "now" : "";
+    if (i + 1 === g.step) li.setAttribute("aria-current", "step"); else li.removeAttribute("aria-current");
+  });
+  const no = g.go && PRESS[g.go.id]();
+  show("guide-text", [`Step ${g.step} of ${STEPS}.`, g.text, no].filter(Boolean).join(" "));
+  show("guide-time", g.time);
+  for (const [id, b] of [["guide-go", g.go], ["guide-other", g.other]]) {
+    toggle(id, !!b);
+    if (!b) { $(id).disabled = true; continue; }
+    show(id, b.text);
+    enable(id, PRESS[b.id]() || (settled ? "" : "One moment."));
+  }
+  toggle("guide-bar", g.bar != null);
+  $("guide-bar").value = g.bar ?? 0;
+  const missed = status.queue.targets.filter(t => t.state === "failed" && !seenMissed.has(t.id));
+  toggle("guide-missed", missed.length > 0);
+  show("guide-missed-text", missed.length ? `Not done: ${missed.map(t => `${t.name} (${t.reason.replace(/\.$/, "")})`).join(", ")}. "Again" in the queue tries once more.` : "");
+}
+
+// Why each button of the guide cannot be pressed now, or "".
+const can = action => () => status.reasons[action];
+const PRESS = {
+  "mount-connect": () => "", "level-ok": () => "", "calibrate": can("calibrate"), "camera-connect": () => "", "camera-on": () => "",
+  "align-start": can("align"), "align-retry": () => "", "align-skip": () => "", "site-change": () => "", "time-ok": () => "",
+  "object-photos": can("shoot"), "follow": () => "", "photo-stop": () => "", "queue-start": can("queue"), "queue-skip": () => "",
+  "queue-find": () => "", "list-open": () => "",
+};
+for (const [id, which] of [["guide-go", "go"], ["guide-other", "other"]]) $(id).onclick = () => {
+  const b = online() && guided?.[which];
+  if (!b || $(id).disabled || PRESS[b.id]() || performance.now() - changedAt < 1000) return;
+  if (b.tab) openTab(b.tab);
+  $(b.id).click();
+};
+$("guide-missed-ok").onclick = () => {
+  if (!online()) return;
+  for (const t of status.queue.targets) if (t.state === "failed") seenMissed.add(t.id);
+  render();
+};
+
 const small = deg => deg < 0.05 ? `${(deg * 3600).toFixed(0)}\u2033` : `${deg.toFixed(2)}°`;
 const within = (error, limit) => `${small(error)} (limit ${small(limit)})`;
 
@@ -299,11 +464,15 @@ function renderCalibration(c, mount, no, up) {
   toggle("calibration", mount.calibrate && mount.state === "ready" && mount.level_ok);
   show("calibration-text", active ? `Calibrating: ${c.step}. Stay near the mount's switch.`
     : c.state === "failed" ? `Not calibrated. ${c.message}`
-    : done && mount.camera_on ? "Calibrated: every error is inside its limit."
+    : done && mount.camera_on ? "Calibrated."
     : done ? "Calibrated: every error is inside its limit. Now attach the camera without turning the mount, connect it and check its cables."
     : `${c.message && c.message !== "Stopped." ? `${c.message} ` : ""}Take the camera off the mount and keep the space around it free. `
       + "It moves by itself for about a minute, at most 5° each way, and measures its errors."
       + (up && no ? ` ${no}` : ""));
+  toggle("calibration-more", c.checks.length > 0);
+  if ($("calibration-more").dataset.state !== c.state) $("calibration-more").open = !done;      // the person may open it again
+  $("calibration-more").dataset.state = c.state;
+  show("calibration-sum", `${c.checks.filter(k => k.ok).length} of ${c.checks.length} checks inside their limit`);
   const list = $("calibration-checks"), key = JSON.stringify(c.checks);
   if (list.dataset.shown !== key) {
     list.dataset.shown = key;
@@ -314,14 +483,12 @@ function renderCalibration(c, mount, no, up) {
       return row;
     }));
   }
-  toggle("calibrate", !active);
+  toggle("calibrate", !active && !(mount.camera_on && status.camera.state === "ready"));
   enable("calibrate", no);
   show("calibrate", done ? "Camera is off: calibrate again" : "The camera is off: calibrate");
-  $("calibrate").classList.toggle("primary", !no && !done);
   toggle("calibrate-stop", active);
   toggle("camera-on", done && !mount.camera_on);
   $("camera-on").disabled = !up;
-  $("camera-on").classList.toggle("primary", done);
   const measured = mount.state === "ready" && mount.off_deg != null && !active
     && (mount.off_kind !== "track" || status.following.state === "running");
   const out = measured && !(mount.off_deg <= mount.off_limit_deg);
@@ -394,7 +561,7 @@ function renderAlign(a, why, up) {
   show("align-notes", a.notes.join(" "));
   toggle("align-start", !active);
   enable("align-start", why);
-  $("align-start").classList.toggle("primary", !why);
+  show("align-start", a.state === "done" ? "Align again" : "Start alignment");
   show("align-why", active ? alignError : why || alignError);
   toggle("align-retry", !!failed);
   toggle("align-skip", !!failed);
@@ -461,7 +628,7 @@ function renderObject(c, why, up) {
   $("object-go").classList.toggle("primary", !no && !(c.centred && c.name === chosen));
   toggle("object-stop", active);
   toggle("object-photos", c.state === "done");
-  enable("object-photos", up ? "" : NO_LINK);
+  enable("object-photos", up ? status.reasons.shoot : NO_LINK);
   $("object-photos").classList.toggle("primary", c.centred && c.name === chosen);
   show("object-why", active ? "" : no || objectError);
   if (!no && objectError) show("object-why", objectError);
@@ -519,7 +686,6 @@ function renderPhotos(q, camera, why, up) {
   select.disabled = $("photo-count").disabled = !!why;
   toggle("photo-start", !active);
   enable("photo-start", why);
-  $("photo-start").classList.toggle("primary", !why);
   show("photo-why", active ? photoError : why || photoError);
   toggle("photo-stop", active && status.queue.state !== "running");     // the queue has its own Stop and Skip
   $("photo-stop").disabled = !up;
@@ -539,7 +705,9 @@ function renderPhotos(q, camera, why, up) {
 
 // ---- the queue ----------------------------------------------------------------------------------
 
-let queueError = "", addError = "", added = "", listSaid = "", ownSaid = "", addingList = false;
+let queueError = "", addError = "", added = "", listSaid = "", listFailed = false, ownSaid = "", addingList = false;
+const exposure = t => t.shutter ? WORDS.shutter(t.shutter)
+  : status.camera.settings.shutter ? `${WORDS.shutter(status.camera.settings.shutter)} (as the camera is set)` : "exposure as the camera is set";
 const TARGET = { waiting: "waiting", moving: "going there", photos: "taking photos", done: "done", failed: "not done", skipped: "skipped" };
 const minutes = m => {
   const all = Math.round(m);
@@ -572,10 +740,10 @@ function renderQueue(q, camera, why, up) {
     }
     const put = (part, text) => { const el = li.querySelector(part); if (el.textContent !== text) el.textContent = text; };
     const busy = t === now, over = !busy && t.state !== "waiting", place = waiting.indexOf(t);
-    li.className = busy ? "now" : over ? "ended" : "";
+    li.className = busy ? "now" : t.state === "failed" ? "ended missed" : over ? "ended" : "";
     put(".n", `${i + 1}`);
     put(".what", `${t.name} \u00b7 ${minutes(t.minutes)}`);
-    put(".how", [t.shutter ? WORDS.shutter(t.shutter) : "exposure as set", TARGET[t.state],
+    put(".how", [exposure(t), TARGET[t.state],
       t.taken || t.spent_s ? `${clock(t.spent_s)} of ${clock(Math.round(t.minutes * 60))}, ${t.taken} ${t.taken === 1 ? "photo" : "photos"}` : "",
       t.reason].filter(Boolean).join(" \u00b7 "));
     const bar = li.querySelector("progress");
@@ -590,7 +758,8 @@ function renderQueue(q, camera, why, up) {
 
   toggle("queue-start", !active);
   enable("queue-start", why);
-  $("queue-start").classList.toggle("primary", !why);
+  show("queue-start", waiting.some(t => t.spent_s) ? "Continue queue" : "Start queue");
+  toggle("queue-rules", !all.length);
   toggle("queue-skip", active);
   $("queue-skip").disabled = !up || !now;
   toggle("queue-stop", active);
@@ -608,6 +777,7 @@ function renderQueue(q, camera, why, up) {
   toggle("list-open", $("list-form").hidden);
   toggle("own-open", $("own-form").hidden);
   show("list-why", listSaid);
+  $("list-why").className = listFailed ? "problem" : "why";
   show("own-why", ownSaid);
   const no = !up ? NO_LINK : !objects.some(o => o.name === chosen) ? "Choose an object from the list." : "";
   enable("queue-add", no);
@@ -638,7 +808,7 @@ function queueRow(t) {
 
 async function queue(action, body) {
   if (!online()) return;
-  queueError = "";
+  queueError = listSaid = addError = added = "";
   if (action === "start") pinned = null;
   try { await post(`/api/queue/${action}`, body); } catch (e) { queueError = e.message; }
   render();
@@ -729,7 +899,7 @@ function shownPhoto() {
 
 // What the viewer needs to know about a photo: its picture, the one with names, and what it is.
 function photo(id) {
-  if (id === STACK) return { src: status.stack.photo, labelled: status.stack.labelled, name: `Stack of ${status.stack.used} photos` };
+  if (id === STACK) return { src: status.stack.photo, labelled: status.stack.labelled, name: `Stack of ${status.stack.used} ${status.stack.used === 1 ? "photo" : "photos"}` };
   const point = status.alignment.points.find(p => p.photo === id);
   if (point) return { src: id, labelled: point.labelled, name: `Alignment photo, point ${point.n}` };
   if (id === status.alignment.dust?.photo) return { src: id, name: "Dust check on an alignment photo: spots in yellow, uncertain places (trees or a roof near) in blue with ?" };
@@ -788,7 +958,7 @@ function drawNames(id) {
 
 function renderView() {
   if (!status) return;
-  const { camera, mount } = status;
+  const { camera } = status;
   const id = shownPhoto();
   const live = id == null && camera.state === "ready" && !camera.live.error ? liveUrl : null;
   const now = id != null ? photo(id) : null;
@@ -821,17 +991,10 @@ function renderView() {
   show("view-why", viewError || (typeof ready === "string" ? ready : ""));
   show("view-caption", now ? now.name + (names && !ready ? " (working out the names)" : "")
     : !live ? "" : !online() ? "Last live picture, not current" : camera.live.paused ? "Live view, paused during the photo" : "Live view");
-  const off = camera.state === "off" || camera.state === "lost", wait = mountFirst() && mount.state === "ready";
   show("view-empty-text", camera.state === "connecting" ? "Connecting the camera."
-    : off ? `The camera is ${DEVICE[camera.state]}, so there is no picture.${wait ? " Calibrate the mount first, without the camera." : ""}`
+    : camera.state !== "ready" ? `The camera is ${DEVICE[camera.state]}, so there is no picture.`
     : camera.live.error || "Waiting for the first live picture.");
-  toggle("connect-all", off && !wait);
-  enable("connect-all", online() ? "" : NO_LINK);
-  show("connect-all", mount.state === "ready" ? "Connect camera" : mountFirst() ? "Connect mount" : "Connect devices");
 }
-
-// The calibration needs the mount without the camera.
-const mountFirst = () => status.mount.calibrate && status.calibration.state !== "done";
 
 // ---- actions ----------------------------------------------------------------------------------------
 
@@ -846,7 +1009,6 @@ const tell = path => post(path).catch(e => { refusal = e.message; render(); });
 $("calibrate").onclick = () => tell("/api/mount/calibrate");
 $("calibrate-stop").onclick = stop;
 $("camera-on").onclick = () => tell("/api/mount/confirm-camera");
-$("connect-all").onclick = () => { if (online()) for (const d of mountFirst() ? ["mount"] : ["mount", "camera"]) if (status[d].state !== "ready") connectDevice(d); };
 $("back-live").onclick = () => look(null);
 $("view").onclick = event => {                    // twice as large, with the place that was clicked in the middle
   const img = event.target, box = img.parentElement;
@@ -948,19 +1110,21 @@ $("queue-form").onsubmit = async event => {
   render();
 };
 $("list-open").onclick = () => { if (!online()) return; listSaid = ""; toggle("list-form", true); $("list-text").focus(); render(); };
-$("list-close").onclick = () => { listSaid = ""; toggle("list-form", false); if (status) render(); };
+$("list-close").onclick = () => { listSaid = ""; listFailed = false; toggle("list-form", false); if (status) render(); };
 $("list-form").onsubmit = async event => {
   event.preventDefault();
   if (!online() || addingList) return;                 // a second press would add them twice
   addingList = true;
+  listFailed = false;
   try {
     const { added: n } = await post("/api/queue/list", { text: $("list-text").value, minutes: $("list-minutes").valueAsNumber,
       shutter: $("list-shutter").value || null });
     listSaid = `${n} ${n === 1 ? "target" : "targets"} added.`;
     $("list-text").value = "";                         // else a second press adds them all again
     toggle("list-form", false);
-  } catch (e) { listSaid = e.message; } finally { addingList = false; }
+  } catch (e) { listSaid = e.message; listFailed = true; } finally { addingList = false; }
   render();
+  if (listFailed) $("list-why").scrollIntoView({ block: "nearest" });
 };
 $("own-open").onclick = async () => {
   if (!online()) return;

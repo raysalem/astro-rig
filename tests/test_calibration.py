@@ -47,7 +47,11 @@ def test_the_order_of_the_start_up(rig):
         s.confirm_camera()
     s.start_calibration()
     assert "calibrated" in s.reasons()["jog"] and s.camera.state == "off"
-    wait_until(lambda: not s.calibration.running, 60)
+    seen = []
+    wait_until(lambda: seen.append(s.snapshot()["calibration"]) or not s.calibration.running, 60)
+    left = [v["left_s"] for v in seen if v["state"] == "running"]
+    assert left[0] > 50 and left[-1] < 10 and all(b <= a for a, b in zip(left, left[1:]))      # only ever less
+    assert {v["n"] for v in seen if v["n"]} == set(range(1, 9)) and seen[-1]["left_s"] is None
     c = s.snapshot()["calibration"]
     assert c["state"] == "done", c
     assert len(c["checks"]) == 8 and all(k["ok"] and k["error_deg"] <= k["limit_deg"] for k in c["checks"])

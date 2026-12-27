@@ -12,3 +12,5 @@ Phases (see docs/DETAILS.md for the workflow):
 - Phase 3: sequence + live stack, viewable from a phone.
 - Phase 4: object picker: Stellarium telescope-protocol stopgap, then a browser picker (Aladin Lite or Stellarium Web Engine) with the mask overlaid.
 - Phase 5: generic adapters (ASCOM Alpaca, INDI, gphoto2) tested against simulators.
+- [ ] Queue: change the minutes and exposure of a waiting target in its row; say whether it will still be high enough at its turn.
+- [ ] Night mode: stronger lines, larger targets for cold fingers on a laptop. Camera: fold white balance, focus, quality and image size away.
