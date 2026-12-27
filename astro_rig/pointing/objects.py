@@ -243,6 +243,9 @@ PLANET_OBJECTS: tuple[SkyObject, ...] = tuple(
     SkyObject(p.capitalize(), "", "moon" if p == "moon" else "planet", None, None, None, None)
     for p in PLANETS)
 
+# Their brightness changes; about what they usually have. Only to show and to sort out, never to decide.
+USUAL_MAGNITUDE = {"Moon": -11.0, "Mercury": 0.0, "Venus": -4.0, "Mars": 0.5, "Jupiter": -2.3, "Saturn": 0.7, "Uranus": 5.7, "Neptune": 7.8}
+
 
 def _norm(text: str) -> str:
     return "".join(c for c in text.lower() if c.isalnum())

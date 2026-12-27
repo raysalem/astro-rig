@@ -21,7 +21,7 @@ HEIGHTS = (0.2, 0.8, 0.35, 0.95, 0.55)
 MIN_BAND_DEG = 10.0
 COUNTS = (3, 4, 5, 7, 9)          # up_and_around: one up, the others 90 (two sides only), 120, 90, 60 or 45 degrees apart
 ONE_SIDE_DEG = 120.0             # up_and_around towards open sky: from the first side photo to the last (90 for two)
-THREE_LOW_DEG = 58.0              # higher than this, three photos are too close together for the fit
+THREE_LOW_DEG = 50.0              # higher than this, three photos are too close together for the fit
 AROUND = (0.0, 10.0, 3.0, 14.0)    # up_and_around: degrees above the lowest photo
 
 

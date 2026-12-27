@@ -93,3 +93,14 @@ def test_the_default_camera_setup_is_applied_when_the_camera_is_connected(tmp_pa
         assert camera.now["iso"] == "3200" and s.snapshot()["camera"]["settings"]["iso"] == "3200"
     finally:
         s.close()
+
+
+def test_five_photos_of_the_old_factory_become_four_once(tmp_path):
+    file = tmp_path / "defaults.json"
+    file.write_text(json.dumps({"last": "a + b", "hardware": {"a + b": {"photos": 5}, "c + d": {"photos": 7}}}), encoding="utf-8")
+    d = Defaults(file)
+    d.found("a", "b")
+    assert d.photos == 4
+    d.save({"photos": 5})
+    again = Defaults(file)
+    assert again.photos == 5 and again._all["c + d"]["photos"] == 7

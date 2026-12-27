@@ -22,6 +22,7 @@ let pinned = null;                 // photo the user chose to look at, or STACK
 let awaiting = null;               // the last photo of a sequence, shown until its stack is ready
 const STACK = "stack";             // its picture changes, so it goes by this name
 let defaultError = "";
+let guideError = "";               // why the last button of the guide was refused
 let refusal = "";                  // why the last arrow press did nothing
 
 // False until the first status: before it nothing is known, so nothing may be done except STOP.
@@ -332,6 +333,7 @@ function renderStatus(s, up) {
 // It says nothing the panels do not know, and its buttons press theirs: one place decides what may be done.
 
 const STEPS = 6;
+let errorAt = 0;                   // the step guideError belongs to
 let guided = null;                 // what the guide shows
 let changedAt = 0;                 // when its button got another meaning
 let endedLast = "queue";           // which of the two ended last
@@ -386,7 +388,8 @@ function guide(s) {
   if (mount.state !== "ready") return say(1, `${wedge ? "Set the tube at a right angle to the fork arm" : "Level the tube"}, switch the mount on, and put the camera on. Then connect.`, { go: connectMount });
   if (mount.calibrate && c.state === "running") return say(4, `Measuring the mount: ${c.step}. It moves by itself. Stay near its switch.`,
     { time: [c.n ? `Check ${c.n} of ${c.of}` : "", about(c.left_s)].filter(Boolean).join(", "), bar: Math.max(0, c.n - 1) / c.of });
-  if (!mount.calibrate && !mount.level_ok) return say(3, "Was the tube level when you switched the mount on? If not: level it, switch it off and on, and connect again.",
+  if (!mount.calibrate && !mount.level_ok) return say(3, wedge ? "Was the tube at a right angle to the fork arm when you switched the mount on? If not: set it, switch it off and on, and connect again."
+    : "Was the tube level when you switched the mount on? If not: level it, switch it off and on, and connect again.",
     { go: button("Yes, it was level", "level-ok") });
 
   // Work that runs comes before everything that could still be asked.
@@ -398,7 +401,7 @@ function guide(s) {
   if (a.state === "running") {
     const done = a.points.filter(x => ["solved", "skipped", "failed"].includes(x.state)).length;
     const at = pointNow(a), n = a.points.length;
-    return say(5, !at ? "Aligning. The mount moves by itself." : at.state === "solving" ? `All ${n} photos are taken. Finding the stars in photo ${at.n} of ${n}. The mount stands still.`
+    return say(5, !at ? (n ? "Working out the alignment. The mount stands still." : "Aligning. The mount moves by itself.") : at.state === "solving" ? `All ${n} photos are taken. Finding the stars in photo ${at.n} of ${n}. The mount stands still.`
       : `Aligning, photo ${at.n} of ${n}: ${STATES[at.state]}. The mount moves by itself.`,
       { time: about(a.left_s), bar: a.points.length ? done / a.points.length : 0 });
   }
@@ -415,21 +418,24 @@ function guide(s) {
   if (camera.state !== "ready") return say(1, (follows ? `The mount still follows ${f.name || "the sky"}. ` : "") + (camera.state === "lost" ? "The camera does not answer. " : "")
     + (mount.calibrate && c.state === "done" && !mount.camera_on ? "Put the camera on without turning the mount, and plug in its cable. " : "") + CHECK.camera,
     { go: button("Connect camera", "camera-connect"), other: follows ? button("Stop following", "follow") : null });
-  const now = `${new Date(place.now).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} (${zone(new Date(place.now))})`;
+  const only = wedge && (!mount.level_ok || s.defaults.south == null);                // the alignment does not follow by itself
+  const now = `${new Date(place.now).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })} (${zone(new Date(place.now))})`;
   if (mount.calibrate && (!mount.level_ok || c.state !== "done")) {
     if (!place.site) return say(2, "Where are you? The sky depends on it.", { go: button("Enter site", "site-change", "align") });
     const was = c.state === "failed" ? `The mount did not pass. ${c.message} Check that nothing blocks or pulls on it. ` : c.message && c.message !== "Stopped." ? `${c.message} ` : "";
     return say(3, `${was}Is all of this so? ${wedge ? "The tube was at a right angle to the fork arm" : "The tube was level"} when the mount was switched on. `
       + `The camera sits tight and points ${s.defaults?.camera_points === "up" ? "straight up" : "forward, like the tube"}. Cables are loose and nothing is in the way. It is ${now}. `
-      + `If not, correct it first. The mount then moves by itself${wedge ? " to measure its errors" : ", measures its errors and aligns to the stars"}. Stay near its switch.`,
-      { time: wedge ? "takes about 1 min" : "takes about 3 min", go: button(c.state === "failed" ? "Yes, try again" : "Yes, set it up", "setup-start") });
+      + `If not, correct it first. The mount then moves by itself${only ? " to measure its errors" : ", measures its errors and aligns to the stars"}. Stay near its switch.`,
+      { time: only ? "takes about 1 min" : "takes about 3 min", go: button(c.state === "failed" ? "Yes, try again" : "Yes, set it up", "setup-start") });
   }
   if (mount.calibrate && !mount.camera_on) return say(4, "Is the camera on the mount, tight, with its cables free to turn?", { go: button("The camera is attached", "camera-on") });
 
   if (a.state !== "done") {
     if (!place.site) return say(5, "Where are you? The sky depends on it.", { go: button("Enter site", "site-change", "align") });
     if (!place.time_ok) return say(5, `It is ${new Date(place.now).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })} (${zone(new Date(place.now))}). Is that right? If not, correct the computer's clock first.`, { go: button("The time is right", "time-ok", "align") });
-    if (s.defaults?.stands === "wedge" && s.defaults.south == null && s.defaults.camera_points !== "up")
+    if (wedge && s.defaults.camera_points === "up")
+      return say(5, "On the wedge the camera has to point forward, like the tube. Turn it, then open Setup and change where the camera points.");
+    if (wedge && s.defaults.south == null)
       return say(5, `On the wedge: turn the mount with the arrows until the camera faces due ${equator(place)}, the tube still at a right angle to the fork arm. A few degrees off is fine.`,
         { go: button(`It faces due ${equator(place)}`, "south-set") });
     return say(5, (a.state === "failed" ? `Not aligned. ${a.message} ` : a.state !== "cancelled" && a.message ? `${a.message} ` : "")
@@ -488,7 +494,8 @@ function renderGuide(up) {
     if (i + 1 === g.step) li.setAttribute("aria-current", "step"); else li.removeAttribute("aria-current");
   });
   const no = g.go && PRESS[g.go.id]();
-  show("guide-text", [`Step ${g.step} of ${STEPS}.`, g.text, no].filter(Boolean).join(" "));
+  if (g.step !== errorAt) { errorAt = g.step; guideError = ""; }
+  show("guide-text", [`Step ${g.step} of ${STEPS}.`, g.text, no || guideError].filter(Boolean).join(" "));
   show("guide-time", g.time);
   for (const id of ONCE) $(id).classList.toggle("twin", id === g.go?.id);
   for (const [id, b] of [["guide-go", g.go], ["guide-other", g.other]]) {
@@ -511,7 +518,7 @@ const ONCE = ["mount-connect", "connect-both", "setup-start", "level-ok", "calib
 // Why each button of the guide cannot be pressed now, or "".
 const can = action => () => status.reasons[action];
 const PRESS = {
-  "mount-connect": () => "", "connect-both": () => "", "setup-start": can("setup"), "south-set": () => "", "level-ok": () => "", "calibrate": can("calibrate"), "camera-connect": () => "", "camera-on": () => "",
+  "mount-connect": () => "", "connect-both": () => "", "setup-start": can("setup"), "south-set": () => status.stop.unconfirmed ? "The last stop was not confirmed. Press STOP again." : status.mount.held || status.mount.moving ? "The mount is moving." : "", "level-ok": () => "", "calibrate": can("calibrate"), "camera-connect": () => "", "camera-on": () => "",
   "align-start": can("align"), "align-retry": () => "", "align-skip": () => "", "site-change": () => "", "time-ok": () => "",
   "object-photos": can("shoot"), "follow": () => "", "photo-stop": () => "", "queue-start": can("queue"), "queue-skip": () => "",
   "queue-find": () => "", "list-open": () => "",
@@ -682,9 +689,10 @@ function renderAlign(a, why, up) {
       : a.state === "cancelled" ? `Not aligned: ${a.message === "Stopped." ? "alignment was stopped." : a.message}`
       : a.message || "Not aligned.",
     a.settings_error].filter(Boolean).join(" "));
-  show("align-notes", a.notes.join(" "));
-  toggle("align-start", !active);
-  toggle("align-pattern", !active);
+  show("align-notes", a.notes.filter(n => !/squareness|^only 4 points/i.test(n)).join(" "));       // nothing a person can do about it tonight
+  const measuring = status.calibration.state === "running";       // the alignment follows by itself: nothing to press
+  toggle("align-start", !active && !measuring);
+  toggle("align-pattern", !active && !measuring);
   const kept = status.defaults;
   for (const [id, value] of [["default-photos", kept.photos], ["default-stands", kept.stands], ["default-points", kept.camera_points], ["align-low", kept.lowest_deg ?? ""]]) {
     $(id).disabled = !up || !kept.ready;
@@ -700,7 +708,7 @@ function renderAlign(a, why, up) {
   show("align-low-why", `Leave the lowest photo empty for automatic${kept.lowest_deg == null ? `, now ${a.lowest_deg}°${lens}` : ""}. In a city, or with trees and houses around, use a higher value. Minimum 30°, maximum 65°.`);
   enable("align-start", why);
   show("align-start", a.state === "done" ? "Align again" : "Start alignment");
-  show("align-why", active ? alignError : why || alignError);
+  show("align-why", active || measuring ? alignError : why || alignError);
   toggle("align-retry", !!failed);
   toggle("align-skip", !!failed);
   toggle("align-stop", active);
@@ -735,30 +743,53 @@ let chosen = "";                   // name of the object
 let objectError = "";
 let listed = "";                   // the search text the list belongs to
 
+// "cluster" shows open and globular ones, "nebula" every sort.
+const FILTERS = { kind: (o, v) => (o.kind ?? "").includes(v), bright: (o, v) => o.magnitude != null && o.magnitude <= Number(v),
+  high: (o, v) => o.alt_deg >= Number(v), way: (o, v) => (o.rising ? "rising" : "sinking") === v };
+const passes = o => Object.entries(FILTERS).every(([k, fits]) => !$(`only-${k}`).value || fits(o, $(`only-${k}`).value));
+for (const k in FILTERS) $(`only-${k}`).onchange = () => render();
+
+function renderKinds() {
+  const pick = $("only-kind"), kinds = [...new Set(objects.map(o => o.kind).filter(Boolean))].sort();
+  const all = ["", ...["cluster", "nebula"].filter(g => kinds.filter(k => k.includes(g)).length > 1), ...kinds.filter(k => k !== "nebula" || kinds.filter(x => x.includes(k)).length === 1)];
+  if (pick.value && !all.includes(pick.value)) all.push(pick.value);              // stays chosen while the list changes
+  if (pick.dataset.shown === all.join()) return;
+  pick.dataset.shown = all.join();
+  const was = pick.value;
+  pick.replaceChildren(...all.map(k => new Option(k === "" ? "all" : ["cluster", "nebula"].includes(k) ? `any ${k}` : k, k)));
+  pick.value = was;
+}
+
 function renderObject(c, why, up) {
   const active = c.state === "running";
   const list = $("objects");
-  const key = JSON.stringify(objects);
+  renderKinds();
+  const seen = objects.filter(passes);
+  if (!active && chosen && !seen.some(o => o.name === chosen)) chosen = "";        // never go to what is not on the screen
+  const key = JSON.stringify(seen);
   if (list.dataset.shown !== key) {
     list.dataset.shown = key;
-    list.replaceChildren(...objects.map(o => {
+    list.replaceChildren(...seen.map(o => {
       const row = document.createElement("li"), label = document.createElement("label"), radio = document.createElement("input");
-      const name = document.createElement("span"), where = document.createElement("span");
+      const cell = (text, title) => { const s = document.createElement("span"); s.textContent = text; if (title) s.title = title; return s; };
       radio.type = "radio";
       radio.name = "object";
       radio.value = o.name;
       radio.onchange = () => { chosen = o.name; objectError = ""; render(); };
-      name.textContent = [[o.name, o.common].filter(Boolean).join(", "), o.kind].join(" · ");
-      where.textContent = o.why || `${o.alt_deg.toFixed(0)}° up, ${o.rising ? "rising" : "sinking"}`;
-      label.append(radio, name, where);
+      const no = cell(o.why ?? "");
+      no.className = "no";
+      no.hidden = !o.why;
+      label.append(radio, cell([o.name, o.common].filter(Boolean).join(", ")), cell(o.kind ?? ""),
+        cell(o.magnitude == null ? "not known" : `${o.about ? "about " : ""}${o.magnitude.toFixed(1)}`, "Magnitude: smaller is brighter"),
+        cell(o.alt_deg == null ? "" : `${o.alt_deg.toFixed(0)}°`, "Degrees above the horizon"), cell(o.alt_deg == null ? "" : o.rising ? "rising" : "sinking"), no);
       row.append(label);
       return row;
     }));
   }
   for (const radio of list.querySelectorAll("input")) { radio.checked = radio.value === chosen; radio.disabled = active; }
   const row = objects.find(o => o.name === chosen);
-  show("object-title", listed ? (objects.length ? "Found" : "Nothing found. Try a number like M42 or a name like Vega.")
-    : objects.length ? "Well placed now" : "");
+  show("object-title", listed ? (objects.length ? "Found" : "Nothing found. Try a number like M42, a name like Vega or a type like galaxy.")
+    : !objects.length ? "" : seen.length === objects.length ? `Well placed now: ${seen.length}` : `Well placed now: ${seen.length} of ${objects.length}`);
   const no = why || (!row ? "Choose an object from the list." : row.why);
   toggle("object-go", !active);
   enable("object-go", no);
@@ -1144,10 +1175,10 @@ let photoError = "";
 
 const connectDevice = device => post("/api/connect", { device }).catch(e => { localError = e.message; render(); });
 $("mount-connect").onclick = () => connectDevice("mount");
-$("level-ok").onclick = () => post("/api/mount/confirm-level").catch(e => { refusal = e.message; render(); });
+$("level-ok").onclick = () => tell("/api/mount/confirm-level");
 $("camera-connect").onclick = () => connectDevice("camera");
 $("connect-both").onclick = () => { connectDevice("mount"); connectDevice("camera"); };
-const tell = path => post(path).catch(e => { refusal = e.message; render(); });
+const tell = path => { guideError = ""; return post(path).catch(e => { guideError = e.message; render(); }); };
 $("setup-start").onclick = () => tell("/api/setup/start");
 $("calibrate").onclick = () => tell("/api/mount/calibrate");
 $("calibrate-stop").onclick = stop;

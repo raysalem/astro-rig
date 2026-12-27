@@ -43,6 +43,8 @@ def around(model: AlignmentModel, south_az_deg: float, low_deg: float, floor_deg
     if count == 3:
         low_deg = min(low_deg, THREE_LOW_DEG)
     south = current_travel_deg + wrap180(south_az_deg - current_az_deg)   # the cable turn there
+    if abs(south) > TRAVEL_LIMIT_DEG:
+        south -= math.copysign(360.0, south)
     sides = count - 1
 
     def reach(sky_az: float, sky_alt: float) -> PlanPoint | None:
@@ -61,7 +63,9 @@ def around(model: AlignmentModel, south_az_deg: float, low_deg: float, floor_deg
         starts = range(0, 360 if sides <= 2 else apart, 5)
     else:
         apart = ONE_SIDE_DEG / (sides - 1) if sides > 2 else 90.0
-        starts = [model.mount_to_sky(toward_deg, 0.0)[0] - apart * (sides - 1) / 2]
+        there = min((model.mount_to_sky(toward_deg, alt) for alt in np.arange(floor_deg, ceiling_deg, 2.0)),
+                    key=lambda seen: abs(seen[1] - low_deg - 10.0))              # that way, about as high as the photos
+        starts = [there[0] - apart * (sides - 1) / 2]
     best = None
     for start in starts if top else ():
         found = [reach(wrap360(start + apart * k), low_deg + AROUND[k % len(AROUND)]) for k in range(sides)]
@@ -71,7 +75,8 @@ def around(model: AlignmentModel, south_az_deg: float, low_deg: float, floor_deg
             here, cost, route = current_travel_deg, 0.0, [top, *order]
             for p in route:
                 step = p.travel_deg - here
-                if abs(step) >= 179.0:           # the mount goes the short way: that would be the other one
+                other = here + step - math.copysign(360.0, step)
+                if abs(step) >= 179.0 and abs(other) <= TRAVEL_LIMIT_DEG + 1:      # the mount goes the short way: that would be the other one
                     break
                 cost, here = cost + abs(step), p.travel_deg
             else:

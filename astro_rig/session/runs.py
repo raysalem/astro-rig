@@ -368,6 +368,7 @@ class Alignment(_SkyRun):
         self._choice: str | None = None
         self._times: list[float] = []            # seconds of each finished try
         self._solve_times: list[float] = []
+        self._solve_since = 0.0                  # 0: no photo is being solved
         self._since = 0.0                        # start of the current one
         self._cond = threading.Condition()
         self.model: Fitted | None = None
@@ -457,9 +458,12 @@ class Alignment(_SkyRun):
         each = sum(times) / len(times) if times else POINT_S
         left = sum(p.state in ("waiting", "moving", "settling", "photo") for p in points)     # solving goes on beside
         moves = max(0, left - 1) * each + (max(0.0, each - (time.monotonic() - self._since)) if left else 0)
-        took = list(self._solve_times)
-        solves = sum(p.state in ("waiting", "moving", "settling", "photo", "solving") for p in points) * (sum(took) / len(took) if took else SOLVE_S)
-        return round(max(moves, solves))
+        took, since = list(self._solve_times), self._solve_since
+        one = sum(took) / len(took) if took else SOLVE_S
+        solves = sum(p.state in ("waiting", "moving", "settling", "photo", "solving") for p in points) * one
+        if since:
+            solves -= min(one, time.monotonic() - since)
+        return round(max(moves + (one if left else 0.0), solves))       # the last photo is solved after the last move
 
     def view(self) -> dict:
         dust = self._dust
@@ -544,10 +548,11 @@ class Alignment(_SkyRun):
             with self._one_solve:
                 if cancel.is_set():
                     raise Cancelled("Stopped.")
-                began = time.monotonic()
+                began = self._solve_since = time.monotonic()
                 try:
                     return solve(jpeg, shot, cancel)
                 finally:
+                    self._solve_since = 0.0
                     self._solve_times = [*self._solve_times, time.monotonic() - began]
         return super()._solve_aside(shot, cancel, in_turn)
 

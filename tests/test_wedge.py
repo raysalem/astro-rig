@@ -163,3 +163,25 @@ def test_the_short_way_under_the_horizon_is_refused():
     west, east = Position(100.0, 20.0, 100.0), (260.0, 20.0)                # both in the sky; the short way leads past due north, below
     assert "under the horizon" in sky.sun_check(west, *east, None)
     assert sky.sun_check(west, 0.0, 20.0, None) == "" and sky.sun_check(Position(0.0, 20.0, 0.0), *east, None) == ""
+
+
+def test_a_target_that_sets_is_not_followed_under_the_horizon():
+    sky = Sky(Place(site=compose.SIM_SITE, clock=lambda: compose.SIM_START), wedge=lambda: True, south=lambda: 0.0)
+    model = pointing.nominal(LAT, 0.0)
+    west = next(az for az in range(60, 180) if model.mount_to_sky(az, 10.0)[1] < -0.5)
+    here = Position(float(west), 10.0, float(west))
+    assert "below the horizon" in sky.sun_check(here, west, 10.0, None)
+    assert sky.sun_check(here, west - 10.0, 10.0, None) == ""                    # back up is allowed
+
+
+@pytest.mark.parametrize("az, travel", [(200.0, 200.0), (160.0, -200.0)])
+def test_photos_are_found_after_more_than_half_a_turn(az, travel):
+    points = pointing.around(pointing.nominal(LAT, 0.0), 0.0, 50.0, MOUNT_LOW, MOUNT_HIGH, current_az_deg=az, current_travel_deg=travel, count=4)
+    assert len(points) == 4 and all(abs(p.travel_deg) <= 270 for p in points)
+
+
+def test_photos_this_way_from_high_in_the_north():
+    model = pointing.nominal(50, 0.0)
+    points = pointing.around(model, 0.0, 45.0, MOUNT_LOW, MOUNT_HIGH, current_az_deg=135.0, current_travel_deg=135.0, count=4, toward_deg=135.0)
+    wanted = min((model.mount_to_sky(135.0, a) for a in range(-5, 80, 2)), key=lambda x: abs(x[1] - 55))[0]
+    assert min(abs(pointing.wrap180(model.mount_to_sky(p.mount_az, p.mount_alt)[0] - wanted)) for p in points[1:]) < 5

@@ -28,7 +28,7 @@ header { position: sticky; top: 0; z-index: 1; background: var(--surface-1); bor
 .badge { padding: var(--space-1) var(--space-2); color: var(--warn); border: 1px solid var(--warn); border-radius: var(--radius); }
 #stop { margin-left: auto; }
 #stop { background: var(--danger); color: #000; border-color: var(--danger); font-weight: var(--weight-strong); font-size: var(--text-md); padding: 0 var(--space-6); }
-.bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); padding: var(--space-2) var(--space-4); border-top: var(--border); }
+.bar { background: var(--surface-1); display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); padding: var(--space-2) var(--space-4); border-top: var(--border); }
 .bar.danger { background: var(--danger); color: #000; font-size: var(--text-md); }
 
 .guide { display: grid; gap: var(--space-2); padding: var(--space-3) var(--space-4); max-width: 1800px; margin: 0 auto; border-top: var(--border); }
@@ -109,11 +109,16 @@ figcaption > span { flex: 1 1 240px; overflow-wrap: anywhere; }
 textarea { width: 100%; max-width: 72ch; padding: var(--space-2) var(--space-3); font: inherit; color: var(--text); background: var(--surface-1); border: var(--border); border-radius: var(--radius); resize: vertical; }
 .search { display: flex; align-items: center; gap: var(--space-2); width: 100%; }
 .search input { flex: 1; max-width: 320px; }
-.objects { list-style: none; width: 100%; max-height: 264px; overflow-y: auto; border: var(--border); border-radius: var(--radius); }
+.table { width: 100%; border: var(--border); border-radius: var(--radius); }
+.objects { list-style: none; width: 100%; max-height: 328px; overflow-y: scroll; scrollbar-gutter: stable; }
+.columns, .objects label { display: grid; grid-template-columns: 20px minmax(0, 2fr) minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, .8fr) minmax(0, .8fr); gap: var(--space-2) var(--space-3); align-items: center; padding: var(--space-1) var(--space-3); }
+.columns { align-items: end; padding: var(--space-2) calc(var(--space-3) + 16px) var(--space-2) var(--space-3); border-bottom: var(--border); color: var(--text-muted); font-size: var(--text-sm); }
+.columns label { display: grid; gap: var(--space-1); }
+.columns select { width: 100%; min-width: 0; }
+.objects .no { grid-column: 2 / -1; color: var(--text-muted); }
 .objects:empty { display: none; }
-.objects label { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); min-height: 32px; padding: var(--space-1) var(--space-3); }
+.objects label { min-height: 32px; }
 .objects label:has(:checked) { background: var(--surface-2); }
-.objects span:last-child { color: var(--text-muted); text-align: right; }
 .queue { list-style: none; width: 100%; border: var(--border); border-radius: var(--radius); }
 .queue:empty { display: none; }
 .queue li { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; align-items: center; gap: var(--space-1) var(--space-3); padding: var(--space-2) var(--space-3); }
@@ -175,7 +180,14 @@ textarea { width: 100%; max-width: 72ch; padding: var(--space-2) var(--space-3);
   .guide .now:not(li) { flex-wrap: wrap; }
   .guide p { flex: 1 1 100%; }
   #guide-time { flex: 1 1 100%; }
-  #stop-bar, #link-bar { position: fixed; z-index: 3; left: 0; right: 0; bottom: 0; }      /* neither do these */
+  .columns { grid-template-columns: 1fr 1fr; }
+  .columns > span { display: none; }
+  .objects label { grid-template-columns: 20px repeat(3, minmax(0, 1fr)); }
+  .objects label > span:nth-of-type(1), .objects label > span:nth-of-type(2) { grid-column: 2 / -1; }
+  .objects label > span:nth-of-type(2) { color: var(--text-muted); }
+  .objects label > span:nth-of-type(3) { grid-column: 2; }
+  main { padding-bottom: 72px; }
+  .bars { position: fixed; z-index: 3; left: 0; right: 0; bottom: 0; }      /* neither do these */
   #stop { position: fixed; z-index: 2; right: var(--space-4); top: var(--space-2); }      /* never scrolls away */
   .pad { grid-template: "a up b" 64px "left c right" 64px "d down e" 64px / 80px 80px 80px; }
   .pad button { height: 64px; }

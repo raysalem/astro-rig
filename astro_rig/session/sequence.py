@@ -13,10 +13,10 @@ from .worker import Cancelled, PartOfShot, SessionError
 IN_STATUS = 50            # photos in every status; the page asks for the whole list when it changed
 
 
-def doubled(exposure_s: float | None, took_s: float) -> bool:
-    """The camera took a dark photo as long as the photo itself (its long exposure noise reduction). Fetching both files
-    takes some seconds too, so short exposures cannot tell."""
-    return bool(exposure_s and exposure_s >= 6 and took_s - exposure_s > 0.9 * exposure_s + 5)
+def doubled(exposure_s: float | None, took_s: float, raw: bool) -> bool:
+    """The camera took a dark photo as long as the photo itself (its long exposure noise reduction). Fetching the files
+    takes some seconds too, a JPEG about 3 and a RAW more, so short exposures cannot tell."""
+    return bool(exposure_s and exposure_s >= 6 and took_s - exposure_s > 0.5 * exposure_s + (6.5 if raw else 2.5))
 
 
 class PhotoSequence(_Run):
@@ -40,7 +40,7 @@ class PhotoSequence(_Run):
         """`into`: a folder inside the day's folder. With count 0 no photo begins after `seconds`."""
         self._seconds, self._into = seconds, into
         self.shutter, self.count, self.taken, self.items = shutter, count, 0, []
-        self._saved_in = None
+        self._saved_in, self.noise_photo = None, False
         self._stack = self._stacking.begin(count or MIN_USED)
         self._launch()
 
@@ -80,7 +80,7 @@ class PhotoSequence(_Run):
             # Not cut short by cancel: a photo already being taken is still saved.
             began = time.monotonic()
             shot = self.rig.shoot().result()
-            self.noise_photo = doubled(shot.exposure_s, time.monotonic() - began)
+            self.noise_photo = doubled(shot.exposure_s, time.monotonic() - began, shot.raw is not None)
             path, raw, problem = save_photo(self.folder, shot.name, shot.jpeg, shot.raw, shot.raw_name, self._into)
         except PartOfShot as exc:
             raise SessionError(f"{which} failed: {exc} {save_parts(self.folder, exc.files, self._into)}") from None

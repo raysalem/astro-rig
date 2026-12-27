@@ -51,7 +51,7 @@ def _real_parts(data_dir: Path) -> Parts:
     place, defaults = Place(data_dir / "site.json"), Defaults(data_dir / "defaults.json")
     sky = _SkyLater(place, data_dir / OWN_OBJECTS, lambda: defaults.camera_up, lambda: defaults.photos,
                     lambda: defaults.toward, lambda: defaults.wedge, lambda: defaults.south)
-    return Parts(open_mount, open_camera, solve=sky.solve, label=sky.label, plan=sky.plan, sun_check=sky.sun_check,
+    return Parts(open_mount, open_camera, solve=sky.solve, solve_target=sky.solve_target, label=sky.label, plan=sky.plan, sun_check=sky.sun_check,
                  fit_model=sky.fit_model, objects=sky, follow=sky.follow, new_stack=_new_stack, place=place, defaults=defaults,
                  check_dust=_check_dust, mark_dust=_mark_dust, setups=_setups(data_dir), sun_alt=_sun_alt, calibrate=True)
 
@@ -77,7 +77,7 @@ def _pass_on(name: str):
     return lambda self, *args, **kw: getattr(self._loaded(), name)(*args, **kw)
 
 
-for _name in ("solve", "label", "plan", "sun_check", "fit_model", "follow", "listing", "aim", "off_centre", "named", "own", "set_own"):
+for _name in ("solve", "solve_target", "label", "plan", "sun_check", "fit_model", "follow", "listing", "aim", "off_centre", "named", "own", "set_own"):
     setattr(_SkyLater, _name, _pass_on(_name))
 
 

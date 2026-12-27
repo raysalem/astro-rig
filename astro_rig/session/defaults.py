@@ -55,7 +55,8 @@ class Defaults:
         if file is not None and file.exists():
             try:
                 saved = json.loads(file.read_text(encoding="utf-8"))
-                self._all = {str(k): _checked(v) for k, v in saved["hardware"].items()}
+                old = saved.get("version", 1) < 2          # there 5 photos were the factory value, saved with everything else
+                self._all = {str(k): _checked({**v, "photos": 4} if old and v.get("photos") == 5 else v) for k, v in saved["hardware"].items()}
                 self._last = str(saved["last"])
             except (OSError, ValueError, KeyError, TypeError, AttributeError, SessionError):
                 self._all, self._last = {}, ""
@@ -117,7 +118,7 @@ class Defaults:
             try:
                 self._file.parent.mkdir(parents=True, exist_ok=True)
                 fresh = self._file.with_suffix(".new")
-                fresh.write_text(json.dumps({"last": key, "hardware": everything}, indent=1), encoding="utf-8")
+                fresh.write_text(json.dumps({"version": 2, "last": key, "hardware": everything}, indent=1), encoding="utf-8")
                 os.replace(fresh, self._file)
             except OSError as exc:
                 raise SessionError(f"The defaults could not be saved: {exc.strerror}.") from None

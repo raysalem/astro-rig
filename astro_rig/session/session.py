@@ -70,6 +70,7 @@ class Parts:
     sun_check: Callable[[Position, float, float, Fitted | None], str] | None = None
     objects: Objects | None = None
     follow: StartFollow | None = None
+    solve_target: Solve | None = None              # the same for the photo after "Go there", when it knows better
     sun_alt: Callable[[Site, datetime], float] | None = None     # the Sun's true altitude
     place: Place | None = None     # None: the site saved in the data folder and the PC clock
     defaults: Defaults | None = None                             # None: kept in the data folder
@@ -144,7 +145,7 @@ class Session:
                                    self.place.clock, parts.align_blocked, parts.settle_s,
                                    parts.check_dust, parts.mark_dust,
                                    aligned=lambda m: self.defaults.remember_stood(getattr(m, "stood", None)))
-        self.centring = Centring(self, self.photos, parts.solve, parts.label, self.place.clock, parts.objects,
+        self.centring = Centring(self, self.photos, parts.solve_target or parts.solve, parts.label, self.place.clock, parts.objects,
                                  parts.settle_s)
         self.calibration = Calibration(self, self.photos)
         self.following = Following(self, self.photos, parts.follow)
@@ -152,6 +153,7 @@ class Session:
                                  lambda: self.alignment.running or self.centring.running)
         self.sequence = PhotoSequence(self, self.photos, data_dir / "photos", self.place.clock, self.stacking)
         self._page_stops = 0
+        self._setup_used = True                  # False: the default camera setup is still to be applied
         self._page_open = threading.Event()
         self._page_open.set()                    # cleared when the page closes
         self.queue = TargetQueue(self.centring, self.following, self.sequence, self._begin_for_queue, self._room_for,
@@ -159,6 +161,7 @@ class Session:
         self._watchdog = threading.Thread(target=self._watch_hold, name="hold-watchdog", daemon=True)
         self._watchdog.start()
         self.sun = "unknown"        # "up", "down"
+        self._sun_by_clock = "unknown"           # the same, also before the user confirmed the time
         self._look_at_sun = threading.Event()
         if parts.sun_alt:
             threading.Thread(target=self._watch_sun, name="sun", daemon=True).start()
@@ -415,12 +418,14 @@ class Session:
         """On its own thread: the first look loads a lot, and nothing may delay the hold watchdog."""
         while not self._closed:
             self._look_at_sun.clear()
-            self.sun = self._sun_now()
+            self._sun_by_clock = self._sun_now()
+            self.sun = "unknown" if self.place.missing() else self._sun_by_clock
             self._look_at_sun.wait(30)
 
     def _sun_now(self) -> str:
+        """By the computer's clock, also before the user confirmed the time."""
         place = self.place
-        if self.parts.sun_alt and not place.missing():
+        if self.parts.sun_alt and place.site:
             try:
                 return "up" if self.parts.sun_alt(place.site, place.clock()) > SUN_DOWN_ALT_DEG else "down"
             except Exception:
@@ -430,6 +435,7 @@ class Session:
     def goto(self, az_deg: float, alt_deg: float, cancel: threading.Event, bare: bool = False) -> Future:
         def check(port: MountPort) -> None:
             if bare:
+                self._still_bare()
                 return
             if self.parts.sun_check is None:
                 raise SessionError("The site is not known, so the way cannot be checked against the Sun.")
@@ -462,6 +468,11 @@ class Session:
         fut.add_done_callback(done)
         return fut
 
+    def _still_bare(self) -> None:
+        """The user said the camera is off. One that answers again by day may be on the mount after all."""
+        if self.camera.state == "ready" and not self._sun_is_down():
+            raise SessionError(CAMERA_THERE)
+
     def off_path(self) -> float | None:
         view = self._mount_view
         return view.get("off_deg") if self._going and view.get("off_kind") == "track" else None
@@ -469,6 +480,7 @@ class Session:
     def track(self, path: MountPath, cancel: threading.Event, bare: bool = False) -> Future:
         def check(port: MountPort) -> None:
             if bare:
+                self._still_bare()
                 return
             if self.parts.sun_check is None:
                 raise SessionError("The site is not known, so the Sun cannot be avoided.")
@@ -555,7 +567,6 @@ class Session:
             if not self._level_ok:
                 self.confirm_level()
             self.confirm_time()
-            self.sun = self._sun_now()
             stops = self._epoch
             self.start_calibration(then=lambda: self._go_on_to_align(stops))
 
@@ -629,14 +640,22 @@ class Session:
         self._live_error = ""
         self._read_camera(port)
         self.defaults.found(camera=str(self._camera_view.get("model") or "Camera"))
+        self._setup_used = False
+        self._use_default_setup(port)
+        self._read_choices(port)
+
+    def _use_default_setup(self, port: CameraPort) -> None:
+        """Once after the camera was connected, as soon as both devices are known: the defaults belong to the two."""
+        if self._setup_used or not self.defaults.mount:
+            return
+        self._setup_used = True
         setup = self.setups.known.get(self.defaults.values["setup"])
-        if setup and self.defaults.mount:
+        if setup:
             try:
                 port.apply(dict(setup))
                 self._read_camera(port)
             except Exception as exc:             # the camera works without it
                 self.defaults.problem = f"The default camera setup could not be used: {exc or type(exc).__name__}"
-        self._read_choices(port)
 
     def _read_camera(self, port: CameraPort) -> None:
         self._camera_view = dict(port.status())
@@ -647,6 +666,7 @@ class Session:
         self._choices = {k: list(v) for k, v in port.choices().items()}
 
     def _poll_camera(self, port: CameraPort) -> float:
+        self._use_default_setup(port)
         if time.monotonic() >= self._next_camera_read:
             mode = self._camera_view.get("mode")
             self._read_camera(port)
@@ -700,6 +720,7 @@ class Session:
 
     def apply_settings(self, changes: Mapping[str, str]) -> Future:
         """Used by the runs too, so it does not look at reasons(); change_settings() does."""
+        self._setup_used = True                  # what somebody chose since then counts
         def job(port: CameraPort) -> dict[str, str]:
             try:
                 self._settings = dict(port.apply(dict(changes)))
@@ -739,11 +760,12 @@ class Session:
         if changed:
             for run in (self.following, self.centring, self.alignment):
                 run.forget("The site was changed, so the mount needs a new alignment.")
-            self.sun = "unknown"
+            self.sun = self._sun_by_clock = "unknown"
             self._look_at_sun.set()
 
     def confirm_time(self) -> None:
         self.place.time_ok = True
+        self.sun = self._sun_by_clock
         self._look_at_sun.set()
 
     def list_objects(self, text: str) -> list[dict]:
@@ -976,10 +998,9 @@ class Session:
         steps = self._setup_steps()
         never = self.alignment.missing() or self.place.missing()
         aligned = "" if self.alignment.state == "done" else "Align first."
-        link = "" if self.mount.state == "ready" else "Connect the mount first."
-        if not link and self._level_ok:
-            link = mount                         # what else keeps it from moving
-        night = "The Sun is up. With the camera on, the mount moves by itself only after sunset." if self._sun_now() == "up" else ""
+        link = "" if mount == NOT_LEVEL else mount             # the answer says that it was level
+        night = {"up": "The Sun is up. With the camera on, the mount moves by itself only after sunset.",
+                 "unknown": "The Sun's height is not known, so the mount does not move by itself."}.get(self._sun_by_clock, "")        # worked out on its own thread: STOP waits for this lock
         no_objects = "" if self.parts.objects else "Choosing an object is not in this build yet."
         target = never or mount or steps or no_objects or aligned or moving
         return {"jog": mount or (QUEUE_RUNS if self.queue.running else following or steering or busy),

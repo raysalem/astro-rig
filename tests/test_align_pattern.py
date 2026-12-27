@@ -75,7 +75,7 @@ def _true(az, alt):
 
 def test_three_photos_are_the_top_and_two_sides_that_make_a_corner():
     up, a, b = p.up_and_around(*NIGHT, 52.0, 78.0, current_az_deg=10.0, current_alt_deg=0.0, count=3)
-    assert up.mount_alt == 78 and min(a.mount_alt, b.mount_alt) >= 52
+    assert up.mount_alt == 78 and min(a.mount_alt, b.mount_alt) >= 50
     assert abs(abs(p.sky.wrap180(a.mount_az - b.mount_az)) - 90) < 1e-6
 
 

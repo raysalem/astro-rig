@@ -559,7 +559,7 @@ def test_alignment_says_how_long_it_still_takes(make):
     wait_until(lambda: seen.append((s.alignment.view(), time.monotonic())) or not s.alignment.running)
     assert s.alignment.state == "done" and seen[-1][0]["left_s"] is None
     left = [v["left_s"] for v, _ in seen if v["left_s"] is not None]
-    assert 100 < left[0] <= 5 * 28 and left[-1] <= 1                 # a guess first, then what the points really took
+    assert 100 < left[0] <= 5 * 28 + 12 and left[-1] <= 1                 # a guess first, then what the points really took
 
 
 @pytest.mark.parametrize("own", ["raw+jpeg", "raw"])

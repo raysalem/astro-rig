@@ -44,6 +44,7 @@
     </form>
     <p class="problem" id="site-error" hidden></p>
   </div>
+  <div class="bars">
   <div id="stop-bar" class="bar danger" role="alert" hidden>
     <span><strong>Switch the mount off now.</strong> The stop was not confirmed.</span>
     <button id="stop-again">Stop again</button>
@@ -51,6 +52,7 @@
   <div id="link-bar" class="bar" role="alert" hidden>
     <span id="link-text"></span>
     <button id="take-over" hidden>Use here</button>
+  </div>
   </div>
   <section id="guide" class="guide" aria-label="What to do now" hidden>
     <ol id="guide-steps"><li>Connect</li><li>Site</li><li>Check</li><li>Measure</li><li>Align</li><li>Observe</li></ol>
@@ -208,9 +210,19 @@
     </figure>
 
     <div class="pane" role="tabpanel" id="panel-object" aria-labelledby="tab-object" hidden>
-      <label class="search">Search <input id="object-search" type="search" maxlength="100" autocomplete="off" placeholder="M42, Orion, Jupiter"></label>
+      <label class="search">Search <input id="object-search" type="search" maxlength="100" autocomplete="off" placeholder="M42, Jupiter, open cluster"></label>
       <p class="why" id="object-title"></p>
-      <ol id="objects" class="objects"></ol>
+      <div class="table">
+        <div class="columns" role="group" aria-label="Show only">
+          <span></span><span>Name</span>
+          <label>Type <select id="only-kind"><option value="">all</option></select></label>
+          <label>Brightness <select id="only-bright"><option value="">all</option><option value="2">very bright (up to 2)</option><option value="4">bright (up to 4)</option><option value="6">medium (up to 6)</option><option value="8">faint (up to 8)</option></select></label>
+          <label>Height <select id="only-high"><option value="">all</option><option value="30">over 30°</option><option value="45">over 45°</option><option value="60">over 60°</option></select></label>
+          <label>Moving <select id="only-way"><option value="">all</option><option value="rising">rising</option><option value="sinking">sinking</option></select></label>
+        </div>
+        <ol id="objects" class="objects"></ol>
+      </div>
+      <p class="why" id="bright-why">Brightness is the magnitude: the smaller the number, the brighter. A large, faint object looks weaker than its number.</p>
       <div class="actions">
         <button id="object-go" disabled>Go there</button>
         <button id="object-stop" hidden>Stop</button>

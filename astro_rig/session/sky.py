@@ -24,13 +24,13 @@ SUN_MARGIN_DEG = 1.0                   # on top of the 20 degrees, once aligned
 SKY_DEG_S = 15.041 / 3600
 CORNER_PX, SMEAR_PX = 5711, 3.0        # half the diagonal of 61 million pixels; 7 were plain to see in the first night's corners
 LONGEST_S = 30.0
-HINT_S = 90.0                          # after that the arrows may have turned the mount away
 LABEL_WIDTH = 640                      # about as wide as the page shows it: the names keep their size, so they can be read
 UP_TEXT = "With the camera pointing up the mount moves only while the Sun is down."
 WEDGE_TEXT = "On the wedge the mount moves by itself only while the Sun is down."
 NIGHT_TEXT = "Before it is aligned the mount moves by itself only while the Sun is down: nobody knows yet where the camera looks."
 UNDER_TEXT = ("Not moved: on the wedge the short way there would turn the camera under the horizon. "
               "Turn it back to the meridian with the arrows first.")
+SET_TEXT = "It is below the horizon."
 WEDGE_TILT_DEG = 15.0                  # an axis leaning more than this stands on a wedge
 UP_HIGH = 88.0                         # straight up, for a camera that looks up when the mount says 0
 SUN_TEXT = "Not moved: the way there may come too close to the Sun."
@@ -70,7 +70,7 @@ class Sky:
         self._place, self._pointing, self._annotate, self._solver = place, pointing, annotate, Solver()
         self._own, self._camera_up, self._photos = own or OwnObjects(), camera_up, photos
         self._toward, self._wedge, self._south = toward, wedge, south
-        self._target = ("", 0.0)         # what "Go there" goes to, and when it aimed there
+        self._target = ""                # what "Go there" goes to
 
     def parts(self) -> dict:
         """As keyword arguments for session.Parts."""
@@ -86,22 +86,19 @@ class Sky:
     # -- alignment --------------------------------------------------------------------------------
 
     def solve(self, jpeg: bytes, shot: Shot, cancel: threading.Event, limit_s: float | None = None):
-        return self._solver.solve(jpeg, shot, hint=self._expected(), cancel=cancel, limit_s=limit_s)
+        return self._solver.solve(jpeg, shot, cancel=cancel, limit_s=limit_s)
 
-    def _expected(self) -> tuple[float, float] | None:
-        """Where "Go there" should have led: the search starts there, which saves some seconds of about 20. None while
-        aligning: a guess that is 30 degrees off made solving slower, not faster (measured on real photos)."""
-        name, aimed = self._target
-        if not name or time.monotonic() - aimed > HINT_S:
-            return None
+    def solve_target(self, jpeg: bytes, shot: Shot, cancel: threading.Event, limit_s: float | None = None):
+        """The photo right after "Go there": the search starts at the target, which saves some seconds of about 20. For no
+        other photo: a guess that is 30 degrees off made solving slower, not faster (measured on real photos)."""
         try:
-            return tuple(self._find(name).position(self._site(), self._place.clock()))
+            hint = tuple(self._find(self._target).position(self._site(), self._place.clock()))
         except SessionError:
-            return None
+            hint = None
+        return self._solver.solve(jpeg, shot, hint=hint, cancel=cancel, limit_s=limit_s)
 
     def plan(self, now: Position, low_deg: float) -> list[tuple[float, float]]:
         sun, toward = self._pointing.sun_position(self._site(), self._place.clock()), self._toward()
-        self._target = ("", 0.0)
         if sun.alt_deg >= SUN_DOWN_ALT_DEG and not self._camera_up() and not self._wedge():
             raise SessionError(NIGHT_TEXT)
         if self._wedge():
@@ -165,6 +162,9 @@ class Sky:
         if self._wedge() or fitted is not None and fitted.model.tilt_deg > WEDGE_TILT_DEG:
             if sun.alt_deg >= SUN_DOWN_ALT_DEG:
                 return WEDGE_TEXT
+            high = self._height(fitted)
+            if high and high(to_az, to_alt) < 0.0 and high(to_az, to_alt) <= high(now.az_deg, now.alt_deg):
+                return SET_TEXT
             return UNDER_TEXT if self._goes_under(now, to_az, to_alt, fitted) else ""
         if self._camera_up() or fitted is not None and fitted.model.looks_up:
             return "" if sun.alt_deg < SUN_DOWN_ALT_DEG else UP_TEXT
@@ -185,14 +185,19 @@ class Sky:
 
     def _goes_under(self, now: Position, to_az: float, to_alt: float, fitted: FittedModel | None) -> bool:
         """On a wedge the short way between two places in the sky can lead under the horizon, into the tripod."""
-        south = self._south()
-        if fitted is None and south is None:
+        high = self._height(fitted)
+        if high is None:
             return False
-        model = fitted.model if fitted else self._pointing.nominal(self._site().lat_deg, south)
-        high = lambda az, alt: model.mount_to_sky(az, alt)[1]
         lowest = min(high(now.az_deg, now.alt_deg), high(to_az, to_alt), 0.0) - 1.0        # not lower than the ends are anyway
         return any(high(now.az_deg + way * k / 24, alt) < lowest
                    for way in self._ways(now, to_az) for k in range(25) for alt in (now.alt_deg, to_alt))
+
+    def _height(self, fitted: FittedModel | None):
+        """On a wedge: how high in the sky the camera looks at mount angles. None while nobody knows."""
+        if fitted is None and self._south() is None:
+            return None
+        model = fitted.model if fitted else self._pointing.nominal(self._site().lat_deg, self._south())
+        return lambda az, alt: model.mount_to_sky(az, alt)[1]
 
     def _ways(self, now: Position, to_az: float) -> list[float]:
         """The azimuth moves the mount may choose: the short way, or the other at the cable limit; both when close."""
@@ -237,10 +242,12 @@ class Sky:
             for o in pointing.search(text, extra=self._extra()):
                 here, later = (pointing.radec_to_altaz(*o.position(site, t), site, t) for t in (now, soon))
                 placed.append(pointing.Placed(o, *here, later.alt_deg > here.alt_deg))
+            if not placed:                       # "open cluster", "galaxy"
+                placed = [p for p in pointing.well_placed(site, now, limit=len(pointing.CATALOGUE)) if text.strip().lower() in p.obj.kind]
         else:
-            placed = pointing.well_placed(site, now)
+            placed = pointing.well_placed(site, now, limit=len(pointing.CATALOGUE))
         sun = pointing.sun_position(site, now)
-        return [{"name": p.obj.name, "common": p.obj.common, "kind": p.obj.kind, "magnitude": p.obj.magnitude,
+        return [{"name": p.obj.name, "common": p.obj.common, "kind": p.obj.kind, "magnitude": pointing.USUAL_MAGNITUDE.get(p.obj.name, p.obj.magnitude), "about": p.obj.name in pointing.USUAL_MAGNITUDE,
                  "alt_deg": p.alt_deg, "rising": p.rising,
                  "why": self._out_of_reach(p.az_deg, p.alt_deg, sun, fitted)} for p in placed]
 
@@ -283,7 +290,7 @@ class Sky:
     def aim(self, name: str, fitted: FittedModel, now: Position, seen: SolvedPoint | None) -> tuple[float, float]:
         """Mount angles that centre the object now. `seen`, the last photo, corrects the model near there."""
         site, when, model = self._site(), self._place.clock(), fitted.model
-        self._target = (name, time.monotonic())
+        self._target = name
         az, alt = self._pointing.radec_to_altaz(*self._find(name).position(site, when), site, when)
         why = self._out_of_reach(az, alt, self._pointing.sun_position(site, when), fitted)
         if why:

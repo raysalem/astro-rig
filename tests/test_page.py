@@ -298,6 +298,43 @@ def test_stop_stays_on_the_screen_of_a_phone(page):
         page.js("scrollTo(0, 0)")
 
 
+def test_the_object_list_has_a_filter_for_each_column(page):
+    page.js("""window.keepList = listObjects; objects = [
+      { name: "M45", common: "Pleiades", kind: "open cluster", magnitude: 1.2, alt_deg: 62, rising: true, why: "" },
+      { name: "M13", common: "", kind: "globular cluster", magnitude: 5.8, alt_deg: 33, rising: false, why: "" },
+      { name: "M42", common: "Orion Nebula", kind: "nebula", magnitude: 4.0, alt_deg: 50, rising: false, why: "" },
+      { name: "M57", common: "", kind: "planetary nebula", magnitude: null, alt_deg: 41, rising: true, why: "Too near the Sun." }];
+      asked++; openTab("object"); asked++; render()""")
+    seen = lambda: page.js("[...document.querySelectorAll('#objects label')].map(l => l.querySelector('span').textContent)")
+    only = lambda which, v: page.js(f"(() => {{ const s = document.querySelector('#only-{which}'); s.value = {v!r}; s.onchange(); }})()")
+    try:
+        cells = page.js("[...document.querySelectorAll('#objects label')][0].innerText.split('\\n').map(x => x.trim()).filter(Boolean)")
+        assert cells == ["M45, Pleiades", "open cluster", "1.2", "62°", "rising"], cells
+        for which, value, names in (("kind", "cluster", ["M45, Pleiades", "M13"]), ("kind", "open cluster", ["M45, Pleiades"]), ("kind", "nebula", ["M42, Orion Nebula", "M57"]),
+                                    ("bright", "4", ["M45, Pleiades", "M42, Orion Nebula"]), ("high", "45", ["M45, Pleiades", "M42, Orion Nebula"]), ("way", "sinking", ["M13", "M42, Orion Nebula"])):
+            only(which, value)
+            assert seen() == names, (which, value, seen())
+            only(which, "")
+        page.js("chosen = 'M42'; render()")
+        only("way", "rising")
+        assert page.js("chosen") == "" and "2 of 4" in page.js("document.querySelector('#object-title').textContent")
+    finally:
+        for which in ("kind", "bright", "high", "way"):
+            only(which, "")
+        page.js("objects = []; render()")
+
+
+def test_on_a_phone_both_warnings_are_seen(page):
+    page.command("Emulation.setDeviceMetricsOverride", width=390, height=800, deviceScaleFactor=1, mobile=False)
+    try:
+        top, a_low, b_high, low, clear = page.js("""(() => { const a = document.getElementById("stop-bar"), b = document.getElementById("link-bar"), was = [a.hidden, b.hidden];
+          a.hidden = b.hidden = false; scrollTo(0, 600); const x = a.getBoundingClientRect(), y = b.getBoundingClientRect(), c = getComputedStyle(b).backgroundColor;
+          [a.hidden, b.hidden] = was; scrollTo(0, 0); return [x.top, x.bottom, y.top, y.bottom, c]; })()""")
+        assert top > 400 and a_low <= b_high + 1 and low <= 801 and clear not in ("transparent", "rgba(0, 0, 0, 0)")
+    finally:
+        page.command("Emulation.clearDeviceMetricsOverride")
+
+
 def test_everything_to_set_up_is_in_one_area_and_the_side_can_be_chosen(page):
     s = page.session
     inside = page.js("[...document.querySelector('#setup-area').querySelectorAll('button')].map(b => b.id)")
@@ -602,6 +639,9 @@ def targets(*rows):
      "at a right angle to the fork arm when", "takes about 1 min", "setup-start", ""),
     ({"mount": {"level_ok": False}, "calibration": {"state": "idle"}, "place": {"site": None}}, 2, "ready, standing still", "Where are you?", "", "site-change", ""),
     ({"alignment": {"state": "idle"}, "defaults": {"stands": "wedge", "south": None}}, 5, "ready, standing still", "faces due south", "", "south-set", ""),
+    ({"alignment": {"state": "idle"}, "defaults": {"stands": "wedge", "south": None, "camera_points": "up"}}, 5, "ready, standing still", "has to point forward", "", "", ""),
+    ({"alignment": {"state": "running", "left_s": 3, "points": [{"n": 1, "state": "solved"}]}}, 5, "aligning", "Working out the alignment. The mount stands still.",
+     "nearly done", "", ""),
     ({"alignment": {"state": "idle"}, "defaults": {"stands": "wedge", "south": 12.0}}, 5, "ready, standing still", "stands on the wedge", "takes about 2 min", "align-start", ""),
     ({"calibration": {"state": "idle"}}, 3, "ready, standing still", "then moves by itself", "takes about 3 min", "setup-start", ""),
     ({"calibration": {"state": "running", "step": "Following, up", "n": 3, "left_s": 41}}, 4, "calibrating", "Measuring the mount: Following, up.",
@@ -825,7 +865,7 @@ def test_nothing_can_be_done_or_breaks_before_the_first_status(page):
                                " && socket?.readyState === 1"), 10)
     free = page.js("""[...document.querySelectorAll('button, select, input')].filter(e => !e.disabled && e.offsetParent)
         .map(e => e.id)""")
-    assert set(free) == {"object-search", "queue-minutes", "queue-shutter",      # to type in; nothing is sent
+    assert set(free) == {"object-search", "only-kind", "only-bright", "only-high", "only-way", "queue-minutes", "queue-shutter",      # to type in; nothing is sent
                          "night", "stop", "fold-devices", "tab-object", "tab-queue", "tab-photos"}
     page.js("document.querySelector('#pad').focus()")
     page.key("ArrowUp", 38)
