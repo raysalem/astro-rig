@@ -20,6 +20,7 @@ log = logging.getLogger("astro_rig.session")
 
 MIN_SOLVED = 3
 CENTRED_DEG, CENTRE_TRIES = 0.1, 3
+NEAR_DEG = 0.5            # seen this close before the last correction: a check photo that cannot be solved ends the run well
 ALIGN_LIMIT_DEG = 0.3     # rms of the alignment photos; 0.1 on the first real night
 SHARP_EVERY_S = 60.0      # the longest sharp exposure changes while the sky turns
 LOST_DEG = 5.0            # farther off than this is no pointing error: the mount was turned
@@ -583,13 +584,23 @@ class Centring(_SkyRun):
 
     def _centre(self, original):
         self._small_jpeg(original)
-        seen = None
+        seen, off = None, None
         for n in range(1, CENTRE_TRIES + 1):
             now = wait_for(self.rig.position(), self.cancel_event)
             p = _Point(n, *self._aim(now, seen))
             self.points = [*self.points, p]
-            seen = self._observe(p)
-            p.off_deg = self._objects.off_centre(self.name, seen)
+            taken = self._take(p)
+            try:
+                seen = self._solved(p, taken)
+            except Cancelled:
+                raise
+            except SessionError as exc:
+                if off is None or off > NEAR_DEG:
+                    raise
+                log.info("the last check photo was not solved (%s); the one before was near", exc)
+                return "done", (f"{self.name} was {off:.2f}\u00b0 off and was corrected. "
+                                "The photo to check that could not be solved.")
+            p.off_deg = off = self._objects.off_centre(self.name, seen)
             if p.off_deg > LOST_DEG:
                 raise SessionError(f"The mount looks {p.off_deg:.0f}\u00b0 away from {self.name}. "
                                    "Was it turned by hand? Align again.")

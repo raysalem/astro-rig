@@ -10,19 +10,22 @@ from .runs import LOW_MAX, LOW_MIN
 from .worker import SessionError
 
 FORWARD, UP = "forward", "up"      # where the camera looks while the tube is level
-PHOTOS = (4, 5, 7, 9)              # pointing.plan.COUNTS
-FACTORY = {"camera_points": FORWARD, "lowest_deg": None, "photos": 5, "setup": "", "focal_mm": None}
+PHOTOS = (3, 4, 5, 7, 9)              # pointing.plan.COUNTS
+FACTORY = {"camera_points": FORWARD, "lowest_deg": None, "photos": 5, "setup": "", "focal_mm": None,
+           "lowest_by_lens": {}}                  # focal length -> lowest_deg, for the lenses not in use now
 
 
 def _checked(values: dict) -> dict:
     """Only what this program knows, each value of the right kind. Raises SessionError."""
     v = {**FACTORY, **{k: x for k, x in values.items() if k in FACTORY}}
-    low, focal = v["lowest_deg"], v["focal_mm"]
+    low, focal, lenses = v["lowest_deg"], v["focal_mm"], v["lowest_by_lens"]
     if v["camera_points"] not in (FORWARD, UP):
         raise SessionError("The camera points forward or up while the tube is level.")
     if type(v["photos"]) is not int or v["photos"] not in PHOTOS:
-        raise SessionError("Alignment takes 4, 5, 7 or 9 photos.")
-    if low is not None and not (_number(low) and LOW_MIN <= low <= LOW_MAX):
+        raise SessionError("Alignment takes 3, 4, 5, 7 or 9 photos.")
+    if not isinstance(lenses, dict):
+        raise SessionError("The saved defaults are not readable.")
+    if any(x is not None and not (_number(x) and LOW_MIN <= x <= LOW_MAX) for x in (low, *lenses.values())):
         raise SessionError(f"The lowest photo can be {LOW_MIN:g} to {LOW_MAX:g} degrees up.")
     if focal is not None and not (_number(focal) and focal > 0) or not isinstance(v["setup"], str):
         raise SessionError("The saved defaults are not readable.")
@@ -73,10 +76,15 @@ class Defaults:
         self._write(_checked({**self.values, **changes}))
 
     def remember_focal(self, focal_mm: float | None) -> None:
-        """So that the next start knows the lens before the first photo. Never worth an error."""
+        """So that the next start knows the lens before the first photo. Each lens keeps its own lowest photo. Never worth
+        an error."""
         if self.mount and self.camera and focal_mm and focal_mm != self.values["focal_mm"]:
             try:
-                self._write(_checked({**self.values, "focal_mm": focal_mm}))
+                v = self.values
+                if v["focal_mm"]:
+                    lenses = {**v["lowest_by_lens"], f"{v['focal_mm']:g}": v["lowest_deg"]}
+                    v = {**v, "lowest_deg": lenses.pop(f"{focal_mm:g}", None), "lowest_by_lens": lenses}
+                self._write(_checked({**v, "focal_mm": focal_mm}))
             except SessionError as exc:
                 self.problem = str(exc)
 

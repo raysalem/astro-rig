@@ -17,3 +17,9 @@ astro-rig's own code is MIT-licensed (see [LICENSE](LICENSE)). It builds on the 
 - Celestron's NexStar communication protocol document: hand control commands.
 
 Celestron, NexStar and Sony are trademarks of their owners; astro-rig is not affiliated with them.
+
+## GeoNames
+
+`astro_rig/session/towns.tsv.gz` is made from the `cities5000` list of [GeoNames](https://www.geonames.org/), licensed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changed: parts of towns left out, only the name, the state or
+country and rounded coordinates kept.

@@ -654,7 +654,7 @@ def test_stop_while_waiting_for_the_user_and_while_solving(make):
     told = []                                     # the solver's own cancel event, so its program ends too
     s.alignment._solve = lambda jpeg, shot, cancel: told.append(cancel) or never.wait(3)
     s.start_alignment()
-    wait_until(lambda: "solving" in points(s))
+    wait_until(lambda: told)
     s.stop()
     wait_until(lambda: s.alignment.state == "cancelled", timeout=1)
     assert told[0].is_set()
@@ -770,6 +770,16 @@ def test_centring_corrects_until_it_is_close_enough(make):
     assert view["state"] == "done" and view["centred"] and [p["off_deg"] for p in view["points"]] == [0.4, 0.05]
     assert s.parts.objects.aims[-2] is None and s.parts.objects.aims[-1] is s.centring.points[0].result
     assert s.fc.now["size"] == "L"
+
+
+@pytest.mark.parametrize("off, state", [(0.3, "done"), (2.0, "failed")])
+def test_a_check_photo_that_fails_when_it_was_near_does_not_spoil_the_way_there(make, off, state):
+    s = pointed(make, off, answers=[solved(), solved(False, "cloud")])
+    s.start_centring("M1")
+    wait_until(lambda: not s.centring.running)
+    view = s.snapshot()["centring"]
+    assert view["state"] == state and not view["centred"]
+    assert ("could not be solved" if state == "done" else "cloud") in view["message"]
 
 
 def test_centring_takes_jpeg_only_and_puts_the_file_type_back(make):

@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
+from .towns import near
 from .worker import SessionError
 
 Clock = Callable[[], datetime]
@@ -66,5 +67,6 @@ class Place:
 
     def view(self) -> dict:
         return {"site": asdict(self.site) if self.site else None, "fixed": self._file is None,
+                "near": near(self.site.lat_deg, self.site.lon_deg) if self.site else "",
                 "problem": self.problem, "time_ok": self.time_ok,
                 "now": self.clock().astimezone(timezone.utc).isoformat(timespec="seconds")}

@@ -32,7 +32,7 @@ def test_four_photos_when_there_is_little_time():
     model = p.fit(seen)
     assert max(p.separation_deg(*model.mount_to_sky(az, alt), *_true(az, alt)) for az in range(0, 360, 45) for alt in (30, 60)) < 0.05
     with pytest.raises(p.PlanError):
-        p.up_and_around(*NIGHT, 52.0, 78.0, current_az_deg=10.0, current_alt_deg=0.0, count=3)
+        p.up_and_around(*NIGHT, 52.0, 78.0, current_az_deg=10.0, current_alt_deg=0.0, count=6)
 
 
 @pytest.mark.parametrize("count, apart", [(4, 120), (5, 90), (7, 60), (9, 45)])
@@ -71,3 +71,9 @@ def _true(az, alt):
     n, e, u = math.cos(h) * math.cos(a), math.cos(h) * math.sin(a), math.sin(h)
     n, u = n * math.cos(t) - u * math.sin(t), n * math.sin(t) + u * math.cos(t)
     return (math.degrees(math.atan2(e, n)) + 40) % 360, math.degrees(math.asin(u))
+
+
+def test_three_photos_are_the_top_and_two_sides_that_make_a_corner():
+    up, a, b = p.up_and_around(*NIGHT, 52.0, 78.0, current_az_deg=10.0, current_alt_deg=0.0, count=3)
+    assert up.mount_alt == 78 and min(a.mount_alt, b.mount_alt) >= 52
+    assert abs(abs(p.sky.wrap180(a.mount_az - b.mount_az)) - 90) < 1e-6

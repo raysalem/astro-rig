@@ -21,6 +21,21 @@
     <button id="night">Night mode</button>
     <button id="stop" title="Stops the mount, alignment and photos (Esc)">STOP</button>
   </div>
+  <div class="place">
+    <span id="site-text"></span>
+    <button id="site-change" disabled>Change site</button>
+    <span id="time-text"></span>
+    <button id="time-ok" disabled>The time is right</button>
+    <form id="site-form" class="actions" hidden>
+      <button type="button" id="site-here" title="Your browser asks first. It may look the place up on the internet.">Use this computer's location</button>
+      <label>Latitude (north +) <input id="site-lat" type="number" min="-90" max="90" step="any" required></label>
+      <label>Longitude (east +, west -) <input id="site-lon" type="number" min="-180" max="180" step="any" required></label>
+      <label>Height in m <input id="site-height" type="number" min="-500" max="9000" step="any" value="0" required></label>
+      <button type="submit">Save site</button>
+      <button type="button" id="site-cancel">Cancel</button>
+    </form>
+    <p class="problem" id="site-error" hidden></p>
+  </div>
   <div id="stop-bar" class="bar danger" role="alert" hidden>
     <span><strong>Switch the mount off now.</strong> The stop was not confirmed.</span>
     <button id="stop-again">Stop again</button>
@@ -46,6 +61,59 @@
 </header>
 
 <main>
+  <aside id="side-mount" class="pane side" aria-labelledby="mount-title">
+    <div class="side-head">
+      <h2 id="mount-title">Mount</h2>
+      <button id="fold-mount" class="fold" aria-controls="body-mount"></button>
+    </div>
+    <div id="body-mount" class="side-body">
+      <div id="mount-off" class="off" hidden>
+        <p id="mount-check"></p>
+        <button id="mount-connect" disabled>Connect mount</button>
+      </div>
+      <p class="problem" id="mount-error" hidden></p>
+      <div id="mount-level" class="off" hidden>
+        <p><strong>Tube level when the mount was switched on?</strong> The mount counts from there and cannot feel being turned by hand. If not: level it, switch it off and on, reconnect.</p>
+        <button id="level-ok" disabled>Yes, it was level</button>
+      </div>
+      <div id="calibration" class="off" hidden>
+        <p id="calibration-text" role="status"></p>
+        <details id="calibration-more" hidden>
+          <summary id="calibration-sum"></summary>
+          <ul id="calibration-checks"></ul>
+        </details>
+        <button id="calibrate" disabled>The camera is off: calibrate</button>
+        <button id="calibrate-stop" hidden>Stop</button>
+        <button id="camera-on" hidden disabled>The camera is attached</button>
+      </div>
+      <p class="small" id="mount-error-now"></p>
+      <dl class="angles">
+        <div><dt>Az</dt><dd id="az">-</dd></div>
+        <div><dt>Alt</dt><dd id="alt">-</dd></div>
+      </dl>
+      <div id="pad" class="pad" tabindex="0" role="group" aria-label="Move the mount: hold one arrow key, or two for a diagonal">
+        <button tabindex="-1" data-arrow="UpLeft" class="up-left" aria-label="Up and left" title="Up and left" disabled><svg viewBox="0 0 16 16"><path d="M4 10V4h6M4 4l8 8"/></svg></button>
+        <button tabindex="-1" data-arrow="ArrowUp" class="up" aria-label="Up" title="Up" disabled><svg viewBox="0 0 16 16"><path d="M3 10l5-5 5 5"/></svg></button>
+        <button tabindex="-1" data-arrow="UpRight" class="up-right" aria-label="Up and right" title="Up and right" disabled><svg viewBox="0 0 16 16"><path d="M6 4h6v6M12 4l-8 8"/></svg></button>
+        <button tabindex="-1" data-arrow="ArrowLeft" class="left" aria-label="Left" title="Left" disabled><svg viewBox="0 0 16 16"><path d="M10 3L5 8l5 5"/></svg></button>
+        <button tabindex="-1" data-arrow="ArrowRight" class="right" aria-label="Right" title="Right" disabled><svg viewBox="0 0 16 16"><path d="M6 3l5 5-5 5"/></svg></button>
+        <button tabindex="-1" data-arrow="DownLeft" class="down-left" aria-label="Down and left" title="Down and left" disabled><svg viewBox="0 0 16 16"><path d="M4 6v6h6M4 12l8-8"/></svg></button>
+        <button tabindex="-1" data-arrow="ArrowDown" class="down" aria-label="Down" title="Down" disabled><svg viewBox="0 0 16 16"><path d="M3 6l5 5 5-5"/></svg></button>
+        <button tabindex="-1" data-arrow="DownRight" class="down-right" aria-label="Down and right" title="Down and right" disabled><svg viewBox="0 0 16 16"><path d="M6 12h6V6M12 12L4 4"/></svg></button>
+      </div>
+      <p class="small" id="keys-now"></p>
+      <p class="why" id="jog-why"></p>
+      <p id="sun"></p>
+      <p>If it keeps moving after you let go, switch the mount off.</p>
+      <fieldset class="speed">
+        <legend>Speed</legend>
+        <label><input type="radio" name="speed" value="slow" checked disabled> Slow</label>
+        <label><input type="radio" name="speed" value="medium" disabled> Medium</label>
+        <label><input type="radio" name="speed" value="fast" disabled> Fast</label>
+      </fieldset>
+    </div>
+  </aside>
+
   <section class="work">
     <div class="tabs" role="tablist" aria-label="Task">
       <button role="tab" id="tab-align" aria-controls="panel-align">Align</button>
@@ -54,7 +122,7 @@
       <button role="tab" id="tab-photos" aria-controls="panel-photos">Photos</button>
     </div>
 
-    <figure class="viewer">
+    <figure id="viewer" class="viewer" tabindex="-1">
       <div class="screen">
         <img id="view" alt="" title="Click to enlarge" hidden>
         <div id="view-empty" class="empty">
@@ -63,8 +131,8 @@
       </div>
       <figcaption>
         <span><span id="view-caption"></span> <span id="view-why" class="problem"></span></span>
-        <button id="view-previous" title="Previous picture (P)" hidden disabled>Previous</button>
-        <button id="view-next" title="Next picture (N)" hidden disabled>Next</button>
+        <button id="view-previous" title="Previous picture (left arrow or P)" hidden disabled>Previous</button>
+        <button id="view-next" title="Next picture (right arrow or N)" hidden disabled>Next</button>
         <button id="view-use" hidden disabled>Leave out</button>
         <button id="names" hidden disabled>Hide names</button>
         <button id="back-live" hidden>Show live</button>
@@ -76,14 +144,16 @@
       <ol id="points" class="shots"></ol>
       <p class="why" id="align-notes"></p>
       <p class="why" id="align-dust"></p>
-      <div id="align-pattern">
-        <p class="why">First straight up, then evenly around. A photo that cannot be solved is left out; 3 are enough.</p>
-        <label>Lowest photo, degrees up <input id="align-low" type="number" min="30" max="65" step="1" disabled></label>
-        <span class="why" id="align-low-why"></span>
-        <label>Photos <select id="default-photos" disabled><option value="4">4, 120° apart</option><option value="5">5, 90° apart</option><option value="7">7, 60° apart</option><option value="9">9, 45° apart</option></select></label>
-        <label>With the tube level, the camera points <select id="default-points" disabled><option value="forward">forward</option><option value="up">straight up</option></select></label>
-        <span class="why" id="default-why"></span>
-      </div>
+      <details id="align-pattern">
+        <summary id="align-settings"></summary>
+        <div class="settings">
+          <label>With the tube level, the camera points <select id="default-points" disabled><option value="forward">forward</option><option value="up">straight up</option></select></label>
+          <label>Photos <select id="default-photos" disabled><option value="3">3: quick, all 3 must succeed</option><option value="4">4, 120° apart</option><option value="5">5, 90° apart</option><option value="7">7, 60° apart</option><option value="9">9, 45° apart</option></select></label>
+          <label>Lowest photo, degrees up <input id="align-low" type="number" min="30" max="65" step="1" disabled></label>
+        </div>
+        <p class="why" id="align-low-why"></p>
+        <p class="why" id="default-why"></p>
+      </details>
       <div class="actions">
         <button id="align-start" disabled>Start alignment</button>
         <button id="align-retry" hidden disabled>Retry point</button>
@@ -92,22 +162,6 @@
         <span class="why" id="align-why"></span>
       </div>
       <p class="why">If you turn the mount by hand, align again: it cannot feel that.</p>
-      <div class="actions">
-        <span id="site-text"></span>
-        <button id="site-change" disabled>Change site</button>
-      </div>
-      <form id="site-form" class="actions" hidden>
-        <label>Latitude (north +) <input id="site-lat" type="number" min="-90" max="90" step="any" required></label>
-        <label>Longitude (east +, west -) <input id="site-lon" type="number" min="-180" max="180" step="any" required></label>
-        <label>Height in m <input id="site-height" type="number" min="-500" max="9000" step="any" value="0" required></label>
-        <button type="submit">Save site</button>
-        <button type="button" id="site-cancel">Cancel</button>
-      </form>
-      <div class="actions">
-        <span id="time-text"></span>
-        <button id="time-ok" disabled>The time is right</button>
-      </div>
-      <p class="problem" id="site-error" hidden></p>
     </div>
 
     <div class="pane" role="tabpanel" id="panel-object" aria-labelledby="tab-object" hidden>
@@ -185,56 +239,12 @@
     </div>
   </section>
 
-  <aside>
-    <section class="pane" aria-labelledby="mount-title">
-      <h2 id="mount-title">Mount</h2>
-      <div id="mount-off" class="off" hidden>
-        <p id="mount-check"></p>
-        <button id="mount-connect" disabled>Connect mount</button>
-      </div>
-      <p class="problem" id="mount-error" hidden></p>
-      <div id="mount-level" class="off" hidden>
-        <p><strong>Tube level when the mount was switched on?</strong> The mount counts from there and cannot feel being turned by hand. If not: level it, switch it off and on, reconnect.</p>
-        <button id="level-ok" disabled>Yes, it was level</button>
-      </div>
-      <div id="calibration" class="off" hidden>
-        <p id="calibration-text" role="status"></p>
-        <details id="calibration-more" hidden>
-          <summary id="calibration-sum"></summary>
-          <ul id="calibration-checks"></ul>
-        </details>
-        <button id="calibrate" disabled>The camera is off: calibrate</button>
-        <button id="calibrate-stop" hidden>Stop</button>
-        <button id="camera-on" hidden disabled>The camera is attached</button>
-      </div>
-      <p class="small" id="mount-error-now"></p>
-      <dl class="angles">
-        <div><dt>Az</dt><dd id="az">-</dd></div>
-        <div><dt>Alt</dt><dd id="alt">-</dd></div>
-      </dl>
-      <div id="pad" class="pad" tabindex="0" role="group" aria-label="Move the mount: hold one arrow key, or two for a diagonal">
-        <button tabindex="-1" data-arrow="UpLeft" class="up-left" aria-label="Up and left" title="Up and left" disabled><svg viewBox="0 0 16 16"><path d="M4 10V4h6M4 4l8 8"/></svg></button>
-        <button tabindex="-1" data-arrow="ArrowUp" class="up" aria-label="Up" title="Up" disabled><svg viewBox="0 0 16 16"><path d="M3 10l5-5 5 5"/></svg></button>
-        <button tabindex="-1" data-arrow="UpRight" class="up-right" aria-label="Up and right" title="Up and right" disabled><svg viewBox="0 0 16 16"><path d="M6 4h6v6M12 4l-8 8"/></svg></button>
-        <button tabindex="-1" data-arrow="ArrowLeft" class="left" aria-label="Left" title="Left" disabled><svg viewBox="0 0 16 16"><path d="M10 3L5 8l5 5"/></svg></button>
-        <button tabindex="-1" data-arrow="ArrowRight" class="right" aria-label="Right" title="Right" disabled><svg viewBox="0 0 16 16"><path d="M6 3l5 5-5 5"/></svg></button>
-        <button tabindex="-1" data-arrow="DownLeft" class="down-left" aria-label="Down and left" title="Down and left" disabled><svg viewBox="0 0 16 16"><path d="M4 6v6h6M4 12l8-8"/></svg></button>
-        <button tabindex="-1" data-arrow="ArrowDown" class="down" aria-label="Down" title="Down" disabled><svg viewBox="0 0 16 16"><path d="M3 6l5 5 5-5"/></svg></button>
-        <button tabindex="-1" data-arrow="DownRight" class="down-right" aria-label="Down and right" title="Down and right" disabled><svg viewBox="0 0 16 16"><path d="M6 12h6V6M12 12L4 4"/></svg></button>
-      </div>
-      <p class="why" id="jog-why"></p>
-      <p id="sun"></p>
-      <p>If it keeps moving after you let go, switch the mount off.</p>
-      <fieldset class="speed">
-        <legend>Speed</legend>
-        <label><input type="radio" name="speed" value="slow" checked disabled> Slow</label>
-        <label><input type="radio" name="speed" value="medium" disabled> Medium</label>
-        <label><input type="radio" name="speed" value="fast" disabled> Fast</label>
-      </fieldset>
-    </section>
-
-    <section class="pane" aria-labelledby="camera-title">
+  <aside id="side-camera" class="pane side" aria-labelledby="camera-title">
+    <div class="side-head">
       <h2 id="camera-title">Camera</h2>
+      <button id="fold-camera" class="fold" aria-controls="body-camera"></button>
+    </div>
+    <div id="body-camera" class="side-body">
       <div id="camera-off" class="off" hidden>
         <p id="camera-check"></p>
         <button id="camera-connect" disabled>Connect camera</button>
@@ -259,7 +269,7 @@
         <button type="submit" id="setup-ok">Save</button>
         <button type="button" id="setup-cancel">Cancel</button>
       </form>
-    </section>
+    </div>
   </aside>
 </main>
 </body>

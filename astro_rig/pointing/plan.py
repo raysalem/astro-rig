@@ -19,7 +19,7 @@ MAX_STEP_DEG = 170.0
 # heights as fractions of the allowed band, varied so the fit can tell its terms apart
 HEIGHTS = (0.2, 0.8, 0.35, 0.95, 0.55)
 MIN_BAND_DEG = 10.0
-COUNTS = (4, 5, 7, 9)             # up_and_around: one up, the others 120, 90, 60 or 45 degrees apart
+COUNTS = (3, 4, 5, 7, 9)          # up_and_around: one up, the others 90 (two sides only), 120, 90, 60 or 45 degrees apart
 AROUND = (0.0, 10.0, 3.0, 14.0)    # up_and_around: degrees above the lowest photo
 
 
@@ -131,8 +131,9 @@ def up_and_around(sun_az_deg: float, sun_alt_deg: float, low_deg: float, up_deg:
     up = (wrap360(current_az_deg), up_deg)
     best = None
     sides = count - 1
-    for turn in range(0, 360 // sides, 5):
-        around = [(wrap360(current_az_deg + turn + 360 // sides * k), min(low_deg + more, max(low_deg, up_deg - 5.0)))
+    apart = 360 // sides if sides > 2 else 90          # two opposite sides and the top would lie on one line
+    for turn in range(0, apart if sides > 2 else 360, 5):
+        around = [(wrap360(current_az_deg + turn + apart * k), min(low_deg + more, max(low_deg, up_deg - 5.0)))
                   for k, more in enumerate(AROUND[i % len(AROUND)] for i in range(sides))]
         for first in range(sides):
             for direction in (1, -1):

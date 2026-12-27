@@ -30,13 +30,16 @@ Phases (see docs/DETAILS.md for the workflow):
 
 After the first night with following (2026-12-26):
 
-- [ ] Use astro-id 1.1.4 (branch `stack-foreground`): 14 of 16 RAW photos were refused because of a lit tree.
+- [x] astro-id 1.1.4 (branch `stack-foreground`): 14 of 16 RAW photos were refused because of a lit tree.
+- [x] Mount and camera in side bars that can be hidden; time and nearest town at the top; "Go there" says each step; a
+      failed second check does not keep the mount from following; "Stop following" away from "Take photos".
+- [x] Alignment settings kept per mount, camera and lens; a quick alignment with 3 photos.
+- [x] The arrow keys work on the part that was clicked last (bright frame): pictures, or the mount.
+- [ ] "Start over": stops everything, turns the mount back to its start, camera straight up.
+- [ ] Turn the mount back before the program ends, or keep the cable turn over a restart.
 - [ ] The stack: a photo after a gap of several minutes (cloud) is not lined up, because the search starts at the last
       one that fitted. A sparse field that turns about a still middle is taken for lamps.
-- [ ] Mount controls in a side bar that can be hidden and shown.
-- [ ] "Start over": stops everything, turns the mount back to its start, camera straight up.
-- [ ] One line that says what happens now and what to press next, also during each step of "Go there".
-- [ ] "Go there": when the first check was already close, a failed second check must not keep the mount from following.
-- [ ] "Stop following" away from "Take photos"; say what stopped the following.
-- [ ] Ask where the camera points before the first alignment; show the alignment settings beside its button.
-- [ ] Time and place at the top, the place as city and state from a list on this computer (sent nowhere).
+- [ ] The RAW stack has blue and red edges on bright stars that the camera's JPEG has not: look at how the colours are
+      halved and at the lens's colour error.
+- [ ] Say before the photos how long an exposure keeps the corners sharp too (the picture turns), not only the middle.
+- [ ] Look at polar alignment on a wedge: then the picture does not turn, and exposures can be long.

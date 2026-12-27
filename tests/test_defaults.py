@@ -26,7 +26,7 @@ def test_they_are_kept_per_mount_and_camera(tmp_path):
 
 
 @pytest.mark.parametrize("wrong", [{"camera_points": "down"}, {"lowest_deg": 10}, {"lowest_deg": float("nan")},
-                                   {"lowest_deg": True}, {"focal_mm": -1}, {"photos": 3}, {"photos": 5.0}, {"setup": 3}])
+                                   {"lowest_deg": True}, {"focal_mm": -1}, {"photos": 6}, {"photos": 5.0}, {"lowest_by_lens": {"20": 5}}, {"lowest_by_lens": 3}, {"setup": 3}])
 def test_wrong_values_are_refused_and_change_nothing(tmp_path, wrong):
     d = Defaults(tmp_path / "d.json")
     d.found("M", "A")
@@ -40,6 +40,20 @@ def test_a_broken_file_is_reported_and_does_not_stop_the_program(tmp_path, text)
     (tmp_path / "d.json").write_text(text)
     d = Defaults(tmp_path / "d.json")
     assert "could not be read" in d.problem and not d.camera_up
+
+
+def test_every_lens_keeps_its_own_lowest_photo(tmp_path):
+    d = Defaults(tmp_path / "d.json")
+    d.found("M", "A")
+    d.remember_focal(20.0)
+    d.save({"lowest_deg": 60})
+    d.remember_focal(85.0)
+    assert d.values["lowest_deg"] is None            # automatic for a lens that is new here
+    d.save({"lowest_deg": 35})
+    d.remember_focal(20.0)
+    assert Defaults(tmp_path / "d.json").values["lowest_deg"] == 60
+    d.remember_focal(85.0)
+    assert d.values["lowest_deg"] == 35
 
 
 def test_the_session_uses_them(tmp_path):

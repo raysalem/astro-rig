@@ -47,6 +47,23 @@ async function post(path, body, signal) {
 
 // ---- socket -------------------------------------------------------------------------------------
 
+// A run ended since the last status. It may have started since then too, or while there was no connection: new photos
+// tell that as well.
+const newest = run => (run.photos ?? run.points).findLast(p => (run.photos ? p.id : p.photo) != null);
+const photoOf = run => { const p = newest(run); return p ? p.id ?? p.photo : null; };
+const active = run => ["running", "waiting"].includes(run.state);
+const hasEnded = (was, now) => !!was && !active(now) && (active(was) || (photoOf(now) != null && photoOf(now) !== photoOf(was)));
+// Which run ended last; several may have. Ids of photos only rise. None while another one goes on: that one is shown.
+function lastEnded(was, now) {
+  if (!was || [now.queue, now.sequence, now.alignment, now.centring].some(active)) return null;
+  const age = key => photoOf(now[key]) ?? -1;
+  return ["sequence", "alignment", "centring"].filter(key => hasEnded(was[key], now[key]))
+    .reduce((a, b) => a === null || age(b) > age(a) ? b : a, null);
+}
+// Also a queue that ran and ended unseen; not one that was only edited.
+const queueRan = (was, now) => was.state !== now.state || was.message !== now.message
+  || now.targets.some(t => { const old = was.targets.find(o => o.id === t.id); return !!old && (t.spent_s > old.spent_s || (old.state === "waiting" && t.state !== "waiting")); });
+
 function connect() {
   takenOver = false;
   socket = new WebSocket(`ws://${location.host}/ws`, ["astro-rig", `token.${TOKEN}`]);
@@ -55,15 +72,12 @@ function connect() {
     lastMessage = performance.now();
     const message = JSON.parse(event.data);
     if (message.type === "status") {
-      const queued = message.queue.state === "running";      // the view follows the queue by itself
-      if (!queued && status?.sequence.state === "running" && message.sequence.state !== "running")
-        pinned = awaiting = message.sequence.photos.at(-1)?.id ?? null;       // stays until "Show live"
+      const ended = lastEnded(status, message);              // the view follows a running queue by itself
+      if (ended === "sequence") pinned = awaiting = photoOf(message.sequence);       // stays until "Show live"
       if (message.stack.state === "done" && message.stack.photo != null && awaiting != null && pinned === awaiting) pinned = STACK;
       if (message.stack.state === "done" || pinned !== awaiting) awaiting = null;
-      if (["running", "waiting"].includes(status?.alignment.state) && message.alignment.state === "done")
-        pinned = message.alignment.points.findLast(p => p.photo != null)?.photo ?? null;
-      if (!queued && status?.centring.state === "running" && message.centring.state !== "running")
-        pinned = message.centring.points.findLast(p => p.photo != null)?.photo ?? null;
+      if (ended === "alignment" && message.alignment.state === "done") pinned = photoOf(message.alignment);
+      if (ended === "centring") pinned = photoOf(message.centring);
       if (status?.alignment.state !== message.alignment.state) setTimeout(listObjects);   // what is in reach may change
       if (!status) setTimeout(listObjects);
       noteChanges(status, message);
@@ -271,6 +285,7 @@ function render() {
 
   renderDevice("mount", mount, up);
   renderDevice("camera", camera, up);
+  for (const [name, device] of Object.entries({ mount, camera })) $(`side-${name}`).classList.toggle("bad", device.state === "lost");
   toggle("mount-level", mount.state === "ready" && !mount.level_ok);
   $("level-ok").disabled = !up;
   renderCalibration(status.calibration, mount, why("calibrate"), up);
@@ -309,8 +324,8 @@ const isActive = s => s.calibration.state === "running" || ["running", "waiting"
 
 function noteChanges(was, now) {
   if (!was) return;
-  if (was.queue.state === "running" && now.queue.state !== "running") endedLast = "queue";
-  else if (now.queue.state !== "running" && was.centring.state === "running" && now.centring.state !== "running") endedLast = "centring";
+  if (now.queue.state !== "running" && queueRan(was.queue, now.queue)) endedLast = "queue";
+  else if (now.queue.state !== "running" && hasEnded(was.centring, now.centring)) endedLast = "centring";
   if (isActive(now) && !isActive(was)) stopped = false;
 }
 
@@ -333,12 +348,17 @@ function doing(s) {
 const about = left => left == null ? "" : left <= 5 ? "nearly done" : left >= 90 ? `about ${Math.round(left / 60)} min left`
   : `about ${Math.ceil(left / 10) * 10} s left`;
 
+// What "Go there" does at this moment, for somebody who sees a mount that stands still.
+const GOING = { moving: "The mount is moving there.", settling: "It has arrived and waits until it is still.",
+  photo: "It takes a photo to check the aim.", solving: "It looks for known stars in that photo; this can take 30 s. The mount stands still meanwhile.",
+  solved: "It works out how far off it is.", failed: "That photo did not help." };
+
 function guide(s) {
   const { mount, camera, calibration: c, alignment: a, centring: o, following: f, sequence: p, queue: q, place } = s;
-  const still = stopped && standsStill(s) ? "Stopped. The mount stands still. " : "";
+  const still = stopped && mount.state === "ready" && standsStill(s) ? "Stopped. The mount stands still. " : "";
   const follows = f.state === "running";
   const button = (text, id, tab) => ({ text, id, tab });
-  const say = (step, text, more = {}) => ({ step, text, time: "", bar: null, go: null, other: null, ...more });
+  const say = (step, text, more = {}) => ({ step, text: still + text, time: "", bar: null, go: null, other: null, ...more });
 
   if (mount.state === "connecting") return say(1, "Connecting the mount.");
   if (mount.state === "lost") return say(1, `The mount does not answer. If it still moves, switch it off. ${CHECK.mount}`, { go: button("Connect mount", "mount-connect") });
@@ -348,7 +368,7 @@ function guide(s) {
 
   if (mount.calibrate && c.state === "running") return say(3, `Calibrating: ${c.step}. The mount moves by itself. Stay near its switch.`,
     { time: [c.n ? `Check ${c.n} of ${c.of}` : "", about(c.left_s)].filter(Boolean).join(", "), bar: Math.max(0, c.n - 1) / c.of });
-  if (mount.calibrate && c.state !== "done") return say(3, still + (c.state === "failed" ? `Not calibrated. ${c.message} Check that nothing blocks or pulls on the mount, then try again. ` : c.message && c.message !== "Stopped." ? `${c.message} ` : "")
+  if (mount.calibrate && c.state !== "done") return say(3, (c.state === "failed" ? `Not calibrated. ${c.message} Check that nothing blocks or pulls on the mount, then try again. ` : c.message && c.message !== "Stopped." ? `${c.message} ` : "")
     + (camera.state === "ready" ? "Space around the mount and the camera free, cables loose?" : "Camera off the mount, space around it free?") + " It will move by itself, at most 5° each way.",
     { time: "takes about 1 min", go: button((camera.state === "ready" ? "Calibrate" : "Camera is off: calibrate") + (c.state === "failed" ? " again" : ""), "calibrate") });
 
@@ -365,13 +385,16 @@ function guide(s) {
       { time: about(a.left_s), bar: a.points.length ? done / a.points.length : 0 });
   }
   if (q.state === "running") return guideQueue(s, say, button);
-  if (o.state === "running") return say(6, `Going to ${o.name}. The mount moves by itself.`,
-    { time: o.points.length ? `Photo ${o.points.at(-1).n} of at most 3: ${STATES[o.points.at(-1).state]}` : "" });
+  if (o.state === "running") {
+    const at = o.points.at(-1);
+    return say(6, `Going to ${o.name}. ${GOING[at?.state] ?? "Starting."} Then it follows ${o.name} by itself. Nothing to press now.`,
+      { time: at ? `Try ${at.n} of at most 3` : "" });
+  }
   if (p.state === "running") return say(6, `Taking photos${f.state === "running" ? ` of ${f.name || "the sky"} while the mount follows` : ""}.`,
     { time: `${p.taken} of ${p.count} taken`, bar: p.count ? p.taken / p.count : null, other: button("Stop photos", "photo-stop") });
 
   if (camera.state === "connecting") return say(4, "Connecting the camera.");
-  if (camera.state !== "ready") return say(4, still + (follows ? `The mount still follows ${f.name || "the sky"}. ` : "") + (camera.state === "lost" ? `The camera does not answer. ${CHECK.camera}`
+  if (camera.state !== "ready") return say(4, (follows ? `The mount still follows ${f.name || "the sky"}. ` : "") + (camera.state === "lost" ? `The camera does not answer. ${CHECK.camera}`
     : `${mount.calibrate && !mount.camera_on ? "Calibrated. Put the camera on without turning the mount, and plug in its cable. " : ""}${CHECK.camera}`),
     { go: button("Connect camera", "camera-connect"), other: follows ? button("Stop following", "follow") : null });
   if (mount.calibrate && !mount.camera_on) return say(4, "Is the camera on the mount, tight, with its cables free to turn?", { go: button("The camera is attached", "camera-on") });
@@ -379,8 +402,10 @@ function guide(s) {
   if (a.state !== "done") {
     if (!place.site) return say(5, "Where are you? The sky depends on it.", { go: button("Enter site", "site-change", "align") });
     if (!place.time_ok) return say(5, `It is ${new Date(place.now).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })} (${zone(new Date(place.now))}). Is that right? If not, correct the computer's clock first.`, { go: button("The time is right", "time-ok", "align") });
-    return say(5, still + (a.state === "failed" ? `Not aligned. ${a.message} ` : a.state !== "cancelled" && a.message ? `${a.message} ` : "")
-      + "Align to the stars. The mount moves by itself and takes photos in several directions.",
+    return say(5, (a.state === "failed" ? `Not aligned. ${a.message} ` : a.state !== "cancelled" && a.message ? `${a.message} ` : "")
+      + "Align to the stars. The mount moves by itself and takes photos in several directions. "
+      + (s.defaults?.camera_points === "up" ? "Your setting: the camera points straight up when the tube is level. Is that so?"
+        : "Your setting: the camera points forward like the tube. If it points straight up, change that first."),
       { time: "takes about 2 to 3 min", go: button("Start alignment", "align-start", "align") });
   }
 
@@ -389,13 +414,14 @@ function guide(s) {
   const waiting = q.targets.filter(t => t.state === "waiting"), left = waiting.reduce((sum, t) => sum + t.minutes * 60 - t.spent_s, 0);
   const news = endedLast === "centring" ? (o.state === "failed" ? `Did not reach ${o.name}: ${o.message} ` : "")
     : q.state === "failed" ? `The queue stopped: ${q.message} ` : q.state === "done" ? `The queue has ended: ${q.message}. ${standsStill(s) && !still ? "The mount stands still. " : ""}` : "";
-  const trouble = f.state === "failed" && !news ? `Following stopped: ${f.message} ` : "";
+  const trouble = news ? "" : f.state === "failed" ? `Following stopped: ${f.message} `
+    : f.state === "cancelled" ? `${f.name || "The sky"} is no longer followed: STOP, Esc or Stop following was pressed. ` : "";
   if (waiting.length) {
     const on = waiting[0].spent_s > 0;
-    return say(6, still + news + trouble + `${on ? "Go on with" : "Ready:"} ${waiting.length} ${waiting.length === 1 ? "target" : "targets"}, first ${waiting[0].name}.`,
+    return say(6, news + trouble + `${on ? "Go on with" : "Ready:"} ${waiting.length} ${waiting.length === 1 ? "target" : "targets"}, first ${waiting[0].name}.`,
       { time: `${minutes(Math.max(left / 60, 0.1))} of photos`, go: button(on ? "Continue queue" : "Start queue", "queue-start", "queue"), other: button("Add targets", "queue-find") });
   }
-  return say(6, still + news + trouble + (q.state === "done" ? "Add more targets, or switch the mount off." : "Aligned. Choose what to photograph, and for how many minutes."),
+  return say(6, news + trouble + (q.state === "done" ? "Add more targets, or switch the mount off." : "Aligned. Choose what to photograph, and for how many minutes."),
     { go: button("Choose targets", "queue-find"), other: button("Paste a list", "list-open", "queue") });
 }
 
@@ -569,15 +595,17 @@ function renderAlign(a, why, up) {
   show("align-notes", a.notes.join(" "));
   toggle("align-start", !active);
   toggle("align-pattern", !active);
-  $("align-low").disabled = !up;
   const kept = status.defaults;
-  for (const [id, value] of [["default-photos", kept.photos], ["default-points", kept.camera_points]]) {
+  for (const [id, value] of [["default-photos", kept.photos], ["default-points", kept.camera_points], ["align-low", kept.lowest_deg ?? ""]]) {
     $(id).disabled = !up || !kept.ready;
     if (document.activeElement !== $(id)) $(id).value = value;
   }
-  show("default-why", defaultError || kept.problem || (kept.ready ? "Kept for this mount and camera." : "Connect the mount and the camera to change these."));
+  show("default-why", defaultError || kept.problem || (kept.ready ? "Kept for this mount, camera and lens, and used every time." : "Used last time. Connect the mount and the camera to change them."));
+  const lens = kept.focal_mm ? ` for ${kept.focal_mm} mm` : "";
+  show("align-settings", `${kept.saved ? "Your settings" : "Check once"}: camera ${kept.camera_points === "up" ? "straight up" : "forward"} when level, `
+    + `${kept.photos} photos, lowest at ${a.lowest_deg}°${kept.lowest_deg == null ? ` (automatic${lens})` : lens}`);
   $("align-low").placeholder = a.lowest_deg;
-  show("align-low-why", `Empty: ${a.lowest_deg}°, for this lens. Higher leaves out more house and trees.`);
+  show("align-low-why", `Leave the lowest photo empty for automatic${kept.lowest_deg == null ? `, now ${a.lowest_deg}°${lens}` : ""}. In a city, or with trees and houses around, use a higher value. Minimum 30°, maximum 65°.`);
   enable("align-start", why);
   show("align-start", a.state === "done" ? "Align again" : "Start alignment");
   show("align-why", active ? alignError : why || alignError);
@@ -594,9 +622,10 @@ const degrees = (v, plus, minus) => `${Math.abs(v).toFixed(2)}° ${v < 0 ? minus
 
 function renderPlace(place, up) {
   const { site } = place;
-  show("site-text", site
-    ? `${place.fixed ? "Simulated site" : "Site"}: ${degrees(site.lat_deg, "N", "S")}, ${degrees(site.lon_deg, "E", "W")}, ${site.height_m} m.`
+  const exact = site ? `${degrees(site.lat_deg, "N", "S")}, ${degrees(site.lon_deg, "E", "W")}, ${site.height_m} m` : "";
+  show("site-text", site ? `${place.fixed ? "Simulated site" : "Site"}: ${place.near ? `near ${place.near}` : exact}`
     : place.problem || "Site: not entered yet.");
+  $("site-text").title = exact;
   toggle("site-change", !place.fixed && $("site-form").hidden);
   show("site-change", site ? "Change site" : "Enter site");
   const now = new Date(place.now);
@@ -654,6 +683,7 @@ function renderObject(c, why, up) {
   const off = c.off_deg == null ? "" : `${c.off_deg < 0.01 ? "less than 0.01" : c.off_deg.toFixed(2)}°`;
   show("object-text", [
     active ? `Going to ${c.name}. ${now ? `Photo ${now.n} of at most 3: ${STATES[now.state]}.` : "Starting."}`
+      : c.state === "done" && c.off_deg == null ? c.message
       : c.state === "done" ? `${c.name} is ${off} from the middle of the photo (the full Moon is 0.5° wide). `
         + (c.centred ? "" : "That is as close as three tries came. Press Go there to try again.")
       : c.state === "failed" ? `Did not reach ${c.name}: ${c.message}`
@@ -664,6 +694,7 @@ function renderObject(c, why, up) {
   const lens = status.camera.lens;
   const f = status.following, follows = f.state === "running";
   $("follow").textContent = follows ? (status.queue.state === "running" ? "Stop following and the queue" : "Stop following") : "Follow the sky";
+  $("follow").classList.toggle("apart", follows);     // not beside "Take photos", where it was pressed by mistake
   enable("follow", !up ? NO_LINK : follows ? "" : status.reasons.follow);
   show("follow-text", follows ? `Following ${f.name || "the sky"}. Arrows are off until you stop it. If the computer dies, switch the mount off.`
     : f.state === "failed" ? `Following stopped: ${f.message}` : "");
@@ -956,6 +987,7 @@ function step(by) {
   if (!online()) return;
   const ids = neighbours(shownPhoto()), at = ids.indexOf(shownPhoto());
   if (at >= 0 && ids[at + by] != null) look(ids[at + by]);
+  else if (at < 0 && by < 0 && ids.length) look(ids.at(-1));       // from live view back to the newest
 }
 
 // Names are worked out when a photo is first looked at, which can take half a minute. Until then the plain photo is
@@ -1050,10 +1082,26 @@ $("view-use").onclick = async () => {
   try { await post("/api/stack/choose", { n: one.n, use: one.state === "left_out" }); } catch (e) { viewError = e.message; }
   render();
 };
-// Letters, because the arrow keys move the mount and the tabs.
+// The arrow keys belong to one part of the page, the one with the bright frame: the mount only after its arrows were
+// clicked, the tabs and fields while they have the focus, and otherwise the pictures.
+const FIELDS = "input, select, textarea, summary, [role=tab]";
+const padHasKeys = () => pad.contains(document.activeElement);
+function markKeys() {
+  const field = document.activeElement?.closest?.(FIELDS);
+  pad.classList.toggle("keys", padHasKeys());
+  $("viewer").classList.toggle("keys", !padHasKeys() && !field);
+  show("keys-now", padHasKeys() ? "The arrow keys move the mount now. Click the picture to end that."
+    : "The arrow keys switch pictures. Click an arrow here, and they move the mount.");
+}
+document.addEventListener("focusin", markKeys);
+document.addEventListener("focusout", () => setTimeout(markKeys));
+$("viewer").addEventListener("pointerdown", event => { if (!event.target.closest("button")) $("viewer").focus({ preventScroll: true }); });
+markKeys();
 addEventListener("keydown", event => {
-  const by = { p: -1, n: 1 }[event.key.toLowerCase()];
-  if (!by || event.ctrlKey || event.altKey || event.metaKey || event.target.closest?.("input, select")) return;
+  const letter = { p: -1, n: 1 }[event.key.toLowerCase()], by = letter ?? { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+  if (!by || event.ctrlKey || event.altKey || event.metaKey || event.defaultPrevented || event.target.closest?.(FIELDS)) return;
+  if (!letter && (padHasKeys() || hold || event.repeat)) return;     // a key still held for the mount does not turn pages
+  event.preventDefault();
   step(by);
 });
 $("take-over").onclick = connect;
@@ -1061,8 +1109,7 @@ $("take-over").onclick = connect;
 async function align(action) {
   pinned = null;
   alignError = "";
-  const low = $("align-low").value;
-  try { await post(`/api/align/${action}`, action === "start" && low ? { low_deg: Number(low) } : undefined); } catch (e) { alignError = e.message; }
+  try { await post(`/api/align/${action}`); } catch (e) { alignError = e.message; }
   render();
 }
 const keep = async (name, value) => {
@@ -1072,6 +1119,7 @@ const keep = async (name, value) => {
   render();
 };
 $("default-photos").onchange = e => keep("photos", Number(e.target.value));
+$("align-low").onchange = e => keep("lowest_deg", e.target.value === "" ? null : Number(e.target.value));
 $("default-points").onchange = e => keep("camera_points", e.target.value);
 $("align-start").onclick = () => align("start");
 $("align-retry").onclick = () => align("retry");
@@ -1087,6 +1135,19 @@ $("site-change").onclick = () => {
   $("site-lat").focus();
 };
 function siteError(text) { show("site-error", text); toggle("site-error", !!text); }
+$("site-here").onclick = () => {
+  if (!navigator.geolocation) return siteError("This browser cannot tell the location. Type it in.");
+  siteError("");
+  show("site-here", "Looking");
+  $("site-here").disabled = true;
+  const done = text => { show("site-here", "Use this computer's location"); $("site-here").disabled = false; siteError(text); };
+  navigator.geolocation.getCurrentPosition(({ coords }) => {
+    $("site-lat").value = coords.latitude.toFixed(4);
+    $("site-lon").value = coords.longitude.toFixed(4);
+    if (coords.altitude != null) $("site-height").value = Math.round(coords.altitude);
+    done("");
+  }, () => done("The location was not given. Allow it in the browser, or type it in."), { timeout: 20000, maximumAge: 600000 });
+};
 $("site-cancel").onclick = () => { toggle("site-form", false); siteError(""); render(); };
 $("site-form").onsubmit = async event => {
   event.preventDefault();
@@ -1256,6 +1317,32 @@ TABS.forEach((t, i) => {
   };
 });
 openTab(TABS.includes(localStorage.getItem("tab")) ? localStorage.getItem("tab") : "align");
+
+// ---- the side bars: hidden they are a thin strip, and stay as they were left ----------------------
+
+const SIDES = { mount: "M", camera: "C" };
+const sideOn = name => !$(`side-${name}`).classList.contains("folded");
+function setSide(name, on) {
+  if (name === "mount" && !on) release();          // an arrow that goes out of sight is let go
+  $(`side-${name}`).classList.toggle("folded", !on);
+  document.querySelector("main").classList.toggle(`no-${name}`, !on);
+  toggle(`body-${name}`, on);
+  const b = $(`fold-${name}`);
+  b.textContent = (name === "mount") === on ? "\u00ab" : "\u00bb";
+  b.title = `${on ? "Hide" : "Show"} the ${name} controls (${SIDES[name]})`;
+  b.setAttribute("aria-label", b.title);
+  b.setAttribute("aria-expanded", on);
+  localStorage.setItem(`side-${name}`, on ? "1" : "0");
+}
+for (const name in SIDES) {
+  $(`fold-${name}`).onclick = () => setSide(name, !sideOn(name));
+  setSide(name, localStorage.getItem(`side-${name}`) !== "0");
+}
+addEventListener("keydown", event => {
+  if (event.ctrlKey || event.altKey || event.metaKey || event.repeat || event.target.closest?.("input, select, textarea")) return;
+  const name = Object.keys(SIDES).find(n => SIDES[n] === event.key.toUpperCase());
+  if (name) setSide(name, !sideOn(name));
+});
 
 // Some browsers put a form back as it was; the speed must be slow after every load.
 addEventListener("pageshow", () => { document.querySelector("[name=speed][value=slow]").checked = true; });

@@ -257,11 +257,67 @@ def test_site_form_and_time_lead_to_the_sun_warning(page):
     page.js("""document.querySelector('#site-change').click();
         document.querySelector('#site-lat').value = '-12.5'; document.querySelector('#site-lon').value = '30.25';
         document.querySelector('#site-form').requestSubmit()""")
-    wait_until(lambda: "12.50\u00b0 S, 30.25\u00b0 E" in text("site-text"))
+    wait_until(lambda: "12.50\u00b0 S, 30.25\u00b0 E" in page.js("document.querySelector('#site-text').title"))
     assert page.session.place.site == Site(-12.5, 30.25, 0)
     page.js("document.querySelector('#time-ok').click()")
     wait_until(lambda: text("sun").startswith("The Sun is up"))
     assert page.js("document.querySelector('#sun').className") == "warning"
+
+
+def test_the_side_bars_fold_and_stay_as_they_were_left(page):
+    def width(name):
+        return page.js(f"document.querySelector('#side-{name}').getBoundingClientRect().width")
+
+    def shown(name):
+        return page.js(f"!document.querySelector('#body-{name}').hidden")
+    assert shown("mount") and shown("camera") and page.js("innerWidth") > 860
+    wide = page.js("document.querySelector('.work').getBoundingClientRect().width")
+    for name, key in (("mount", "m"), ("camera", "c")):
+        page.js(f"document.querySelector('#fold-{name}').click()")
+        assert not shown(name) and width(name) < 60
+        assert page.js(f"localStorage.getItem('side-{name}')") == "0"
+        page.js(f"document.body.dispatchEvent(new KeyboardEvent('keydown', {{ key: '{key}', bubbles: true }}))")
+        assert shown(name) and width(name) > 200
+    page.js("document.querySelector('#fold-mount').click(); document.querySelector('#fold-camera').click()")
+    assert page.js("document.querySelector('.work').getBoundingClientRect().width") > wide + 400
+    page.js("document.querySelector('#object-search').dispatchEvent(new KeyboardEvent('keydown', { key: 'm', bubbles: true }))")
+    assert not shown("mount")                        # typing a name folds nothing
+    page.js("document.querySelector('#fold-mount').click(); document.querySelector('#fold-camera').click()")
+
+
+def test_the_alignment_settings_are_kept_and_shown_on_one_line(page):
+    s = page.session
+
+    def line():
+        return page.js("document.querySelector('#align-settings').textContent")
+
+    def choose(name, value):
+        page.js(f"(() => {{ const e = document.querySelector('#{name}'); e.value = '{value}'; e.dispatchEvent(new Event('change')); }})()")
+    try:
+        wait_until(lambda: "automatic" in line())
+        choose("align-low", 60)
+        wait_until(lambda: "lowest at 60\u00b0" in line() and "automatic" not in line())
+        choose("default-photos", 3)
+        wait_until(lambda: line().startswith("Your settings: camera forward when level, 3 photos"))
+        assert s.defaults.values["lowest_deg"] == 60 and s.defaults.photos == 3
+        choose("align-low", 10)
+        wait_until(lambda: "30 to 65" in page.js("document.querySelector('#default-why').textContent"))
+        choose("align-low", "")
+        wait_until(lambda: "automatic" in line())
+    finally:
+        s.save_defaults({"photos": 5, "lowest_deg": None})
+
+
+def test_hiding_the_mount_lets_go_of_the_arrow(page):
+    m = page.session.fm
+    press_arrow(page)
+    try:
+        wait_until(lambda: m.moving)
+        page.js("document.querySelector('#fold-mount').click()")
+        wait_until(lambda: not m.moving, timeout=0.5)
+    finally:
+        page.mouse("mouseReleased", UP) if page.js("!document.querySelector('#body-mount').hidden") else None
+        page.js("if (document.querySelector('#body-mount').hidden) document.querySelector('#fold-mount').click()")
 
 
 def test_stack_and_single_photos(page):
@@ -276,6 +332,7 @@ def test_stack_and_single_photos(page):
     def click(name):
         page.js(f"document.querySelector('#{name}').click()")
     click("tab-photos")
+    wait_until(lambda: not page.js("document.querySelector('#photo-start').disabled"), 10)     # the page may be new
     page.js("document.querySelector('#photo-count').value = 60")
     click("photo-start")
     wait_until(lambda: s.stacking.view()["state"] == "done", 20)
@@ -338,6 +395,46 @@ def test_the_page_says_what_is_raw(page):
     assert page.js("document.documentElement.scrollWidth <= innerWidth")
     page.js("document.querySelector('#back-live').click()")
     s.change_settings({"format": "jpeg"}).result(2)
+
+
+def test_the_arrow_keys_belong_to_the_part_that_was_clicked_last(page):
+    s, m = page.session, page.session.fm
+    s.start_photos(None, 3)
+    wait_until(lambda: s.sequence.state == "done", 15)
+    ids = [p["id"] for p in s.snapshot()["sequence"]["photos"]]
+    wait_until(lambda: json.loads(page.js("JSON.stringify(taken().map(p => p.id))")) == ids)
+
+    def press(key, code):
+        page.js("(e => e.blur())(document.activeElement)") if key == "blur" else page.key(key, code)
+
+    def shown():
+        return page.js("shownPhoto()")
+
+    def framed(name):
+        return page.js(f"document.querySelector('#{name}').classList.contains('keys')")
+    try:
+        press("blur", 0)
+        page.js(f"look({ids[1]})")
+        wait_until(lambda: framed("viewer") and not framed("pad"))
+        moves = m.count("jog") if hasattr(m, "count") else 0
+        page.key("ArrowRight", 39)
+        assert shown() == ids[2]
+        page.key("ArrowLeft", 37)
+        page.key("ArrowLeft", 37)
+        assert shown() == ids[0] and not m.moving and (not moves or m.count("jog") == moves)
+        page.js("document.querySelector('#pad').focus()")
+        wait_until(lambda: framed("pad") and not framed("viewer"))
+        page.js("document.querySelector('#pad').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', bubbles: true, cancelable: true }))")
+        wait_until(lambda: m.moving)
+        assert shown() == ids[0]                         # the mount moved, the picture did not
+        page.js("document.querySelector('#viewer').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))")
+        wait_until(lambda: not m.moving, timeout=0.5)
+        page.js("document.querySelector('#viewer').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', repeat: true, bubbles: true }))")
+        assert shown() == ids[0] and framed("viewer")    # the key that is still down does nothing here
+        page.js("document.querySelector('#object-search').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))")
+        assert shown() == ids[0]
+    finally:
+        page.js("(release(), look(null))")
 
 
 def test_a_picture_that_no_longer_exists_makes_way_for_live_view(page):
@@ -460,7 +557,7 @@ def targets(*rows):
 
 
 @pytest.mark.parametrize("changes, step, mount, said, time_, go, other", [
-    ({"mount": {"state": "off"}}, 1, "not connected", "Take the camera off, level the tube", "", "mount-connect", ""),
+    ({"mount": {"state": "off"}}, 1, "not connected", "Level the tube and switch the mount on", "", "mount-connect", ""),
     ({"mount": {"state": "lost"}, "queue": {"state": "running"}}, 1, "not answering", "If it still moves, switch it off", "", "mount-connect", ""),
     ({"mount": {"level_ok": False}}, 2, "ready, standing still", "Was the tube level", "", "level-ok", ""),
     ({"calibration": {"state": "idle"}}, 3, "ready, standing still", "It will move by itself", "takes about 1 min", "calibrate", ""),
@@ -494,6 +591,12 @@ def targets(*rows):
      "The queue stopped: The disk is full. Ready: 1 target", "5 min of photos", "queue-start", "queue-find"),
     ({"following": {"state": "running", "name": "M1"}, "mount": {"moving": True}}, 6, "following M1", "The mount follows M1.", "", "object-photos", "follow"),
     ({"centring": {"state": "running", "name": "M1"}}, 6, "going to M1", "Going to M1.", "", "", ""),
+    ({"centring": {"state": "running", "name": "M1", "points": [{"n": 1, "state": "solving"}]}}, 6, "going to M1",
+     "looks for known stars", "Try 1 of at most 3", "", ""),
+    ({"following": {"state": "cancelled", "name": "M1", "message": "Stopped."}}, 6, "ready, standing still",
+     "M1 is no longer followed: STOP", "", "queue-find", "list-open"),
+    ({"alignment": {"state": "idle"}, "defaults": {"camera_points": "up"}}, 5, "ready, standing still",
+     "points straight up when the tube is level. Is that so?", "takes about 2 to 3 min", "align-start", ""),
     ({"sequence": {"state": "running", "taken": 2, "count": 5}}, 6, "ready, standing still", "Taking photos.", "2 of 5 taken", "", "photo-stop"),
     ({"queue": {"state": "done", "message": "1 done"}, "mount": {"held": {"az": 1, "alt": 0}}}, 6, "moving by arrow",
      "The queue has ended: 1 done. Add more", "", "queue-find", "list-open"),
@@ -503,7 +606,7 @@ def targets(*rows):
     ({"camera": {"state": "lost"}, "following": {"state": "running", "name": "M1"}, "mount": {"moving": True}}, 4, "following M1",
      "The mount still follows M1. The camera does not answer", "", "camera-connect", "follow"),
     ({"calibration": {"state": "idle", "message": "The mount was not where it should be."}}, 3, "ready, standing still",
-     "The mount was not where it should be. Camera off", "takes about 1 min", "calibrate", ""),
+     "The mount was not where it should be. Space around the mount", "takes about 1 min", "calibrate", ""),
     ({"mount": {"moving": True}}, 6, "moving", "Aligned.", "", "queue-find", "list-open"),
 ])
 def test_the_guide_says_what_happens_and_the_one_next_step(page, changes, step, mount, said, time_, go, other):
@@ -531,7 +634,7 @@ def test_a_double_click_on_the_guide_does_not_press_the_next_step(page):
                        reasons: { ...status.reasons, calibrate: '' } };
             render(); const second = [go.textContent, go.disabled]; go.disabled = false; go.click(); return [asked, ...second];
           } finally { window.fetch = fetch0; } })()""")
-        assert got == [["/api/mount/confirm-level"], "Camera is off: calibrate", True]
+        assert got == [["/api/mount/confirm-level"], "Calibrate", True]
     finally:
         s.confirm_level()
 
@@ -557,7 +660,8 @@ def test_a_target_that_was_not_done_stays_on_top_until_it_was_seen(page):
 def test_what_the_guide_remembers(page):
     got = page.js("""(() => { const was = [stopped, endedLast, stopFailed], idle = status;
       const run = (key, state) => ({ ...idle, [key]: { ...idle[key], state, message: "why", name: "M1" } });
-      const base = { ...idle, mount: { ...idle.mount, moving: false, held: null }, stop: { unconfirmed: false, running: false } }, seen = [];
+      const base = { ...idle, mount: { ...idle.mount, moving: false, held: null }, stop: { unconfirmed: false, running: false },
+                     place: { ...idle.place, site: { lat_deg: 1, lon_deg: 1, height_m: 0 }, time_ok: true } }, seen = [];
       try {
         stopFailed = null; stopped = true;
         noteChanges(run("queue", "running"), run("queue", "running")); seen.push(stopped);       // still winding down after STOP
@@ -571,7 +675,49 @@ def test_what_the_guide_remembers(page):
     assert got == [True, True, False, False, False, "centring", "queue"]
 
 
+def test_the_result_is_shown_also_when_the_page_missed_the_run(page):
+    """A short run, or one that ended while there was no connection: the next status says done, with new photos."""
+    got = page.js("""(() => { const was = [status, pinned, awaiting, endedLast], receive = socket.onmessage, idle = structuredClone(status), seen = [];
+      const run = (state, photo) => ({ ...idle.sequence, state, taken: photo ? 1 : 0, photos: photo ? [{ ...idle.sequence.photos[0], id: photo, n: 1, name: "x" }] : [] });
+      const point = photo => ({ n: 1, state: "solved", photo });
+      const tell = changes => { receive({ data: JSON.stringify({ ...idle, ...changes }) }); return pinned; };
+      try {
+        const none = { sequence: run("idle"), stack: { ...idle.stack, state: "idle", photo: null },
+                       centring: { ...idle.centring, state: "idle", points: [] }, alignment: { ...idle.alignment, state: "idle", points: [] } };
+        tell(none); pinned = null;
+        const done = { ...none, sequence: run("done", 9001) }, stack = { ...idle.stack, state: "done", photo: 9002 };
+        seen.push(tell({ ...done, stack }));                               // both at once
+        pinned = null; seen.push(tell({ ...done, stack }));                // the same again: the person looks at live view
+        tell(none); pinned = null;
+        seen.push(tell({ ...done, stack: { ...stack, state: "finishing" } }), tell({ ...done, stack }));
+        tell(none); pinned = null;
+        seen.push(tell({ ...none, centring: { ...none.centring, state: "done", points: [point(9003)] } }));
+        tell(none); pinned = null;
+        seen.push(tell({ ...none, alignment: { ...none.alignment, state: "done", points: [point(9004)] } }));
+        const aimed = { ...none.centring, state: "failed", name: "M1", message: "why", points: [point(9005)] };
+        const target = { id: 1, name: "M1", minutes: 1, shutter: null, state: "waiting", reason: "", spent_s: 0, taken: 0 };
+        const queue = (state, message, target) => ({ ...idle.queue, state, message, targets: [target] });
+        const waits = queue("idle", "", target), over = queue("done", "1 done", { ...target, state: "done", spent_s: 60, taken: 2 });
+        tell({ ...none, queue: waits }); pinned = null; endedLast = "centring";
+        seen.push(tell({ ...none, queue: over, centring: aimed, sequence: run("done", 9006) }), endedLast);     // slept through a queue
+        tell({ ...none, queue: over }); endedLast = "centring";
+        tell({ ...none, queue: { ...over, targets: [...over.targets, { ...target, id: 2 }] } }); seen.push(endedLast);         // only edited
+        tell(none); pinned = null;
+        seen.push(tell({ ...none, centring: aimed, sequence: run("running", 9006) }));                          // another one goes on
+        return seen;
+      } finally { [status, pinned, awaiting, endedLast] = was; render(); } })()""")
+    assert got == ["stack", None, 9001, "stack", 9003, 9004, 9006, "queue", "centring", None]
+
+
+def test_without_a_connection_the_page_does_not_say_what_the_mount_does(page):
+    line = page.js("""(() => { const was = lastMessage; lastMessage = -1e9; render();
+      try { return [document.querySelector('#mount-line').textContent, document.querySelector('#guide').hidden]; }
+      finally { lastMessage = was; render(); } })()""")
+    assert line == ["Mount: unknown, no connection", True]
+
+
 def test_stop_is_answered_in_the_guide(page):
+    wait_until(lambda: not page.js("document.querySelector('#guide').hidden"), 10)
     page.js("document.querySelector('#stop').click()")
     wait_until(lambda: "Stopped. The mount stands still." in page.js("document.querySelector('#guide-text').textContent"))
 
@@ -619,7 +765,7 @@ def test_nothing_can_be_done_or_breaks_before_the_first_status(page):
                                " && socket?.readyState === 1"), 10)
     free = page.js("""[...document.querySelectorAll('button, select, input')].filter(e => !e.disabled && e.offsetParent)
         .map(e => e.id)""")
-    assert set(free) == {"night", "stop", "tab-align", "tab-object", "tab-queue", "tab-photos"}
+    assert set(free) == {"night", "stop", "fold-mount", "fold-camera", "tab-align", "tab-object", "tab-queue", "tab-photos"}
     page.js("document.querySelector('#pad').focus()")
     page.key("ArrowUp", 38)
     page.key("ArrowUp", 38, "keyUp")

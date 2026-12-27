@@ -79,7 +79,7 @@ class DefaultValues(BaseModel):
     """What is left out stays as it is."""
     camera_points: Literal["forward", "up"] | None = None
     lowest_deg: float | None = None              # null: what suits the lens
-    photos: Literal[4, 5, 7, 9] | None = None
+    photos: Literal[3, 4, 5, 7, 9] | None = None
     setup: str | None = Field(None, max_length=100)
 
 

@@ -35,7 +35,7 @@ def rig(tmp_path_factory):
     def solve(_jpeg, _shot, _cancel):
         c = pointing.altaz_to_radec(*TRUTH.mount_to_sky(*opened[0].port.angles()), SITE, place.clock())
         return Solved(True, ra_deg=c.ra_deg, dec_deg=c.dec_deg)
-    sky = Sky(place, camera_up=lambda: defaults.camera_up)
+    sky = Sky(place, camera_up=lambda: defaults.camera_up, photos=lambda: defaults.photos)
     s = build_session(dataclasses.replace(base, **{**sky.parts(), "solve": solve, "label": None}, open_mount=open_mount,
                                           open_camera=lambda: SimCamera(sleep=lambda _s: None, scale=8), place=place,
                                           defaults=defaults, align_blocked="", settle_s=0.0, calibrate=False), tmp)
@@ -102,3 +102,20 @@ def test_the_fit_finds_any_direction_of_the_camera(offset):
     seen = [Point(az, alt, *truth.mount_to_sky(az, alt)) for az, alt in ((0, 2), (20, 38), (110, 28), (200, 35), (290, 24))]
     model = pointing.fit(seen)
     assert model.rms_deg < 0.01 and model.alt_offset_deg == pytest.approx(offset, abs=0.1)
+
+
+def test_three_photos_are_enough(rig):
+    s = rig
+    wait_until(lambda: not s.reasons()["align"], 5)
+    s.save_defaults({"photos": 3})
+    try:
+        s.start_alignment(52)
+        wait_until(lambda: not s.alignment.running, 60)
+        assert s.alignment.state == "done" and len(s.alignment.points) == 3, s.snapshot()["alignment"]
+        model = s.alignment.model.model
+        assert model.alt_offset_deg == pytest.approx(88, abs=0.5)
+        for az in range(0, 360, 45):
+            to = model.sky_to_mount(az, 45)
+            assert pointing.separation_deg(*TRUTH.mount_to_sky(to.az_deg, to.alt_deg), az, 45) < 0.2
+    finally:
+        s.save_defaults({"photos": 5})
