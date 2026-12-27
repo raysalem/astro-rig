@@ -42,8 +42,7 @@ After the first night with following (2026-12-26):
 - [ ] Turn the mount back before the program ends, or keep the cable turn over a restart.
 - [ ] The stack: a photo after a gap of several minutes (cloud) is not lined up, because the search starts at the last
       one that fitted. A sparse field that turns about a still middle is taken for lamps.
-- [ ] The RAW stack has blue and red edges on bright stars that the camera's JPEG has not: look at how the colours are
-      halved and at the lens's colour error.
+- [x] The RAW stack has no blue and red star edges any more and an even sky (astro-id 1.2.0).
 - [ ] Say before the photos how long an exposure keeps the corners sharp too (the picture turns), not only the middle.
 - [ ] On the wedge the mount cannot reach the sky south of about 5 degrees declination south (its lower limit).
 
