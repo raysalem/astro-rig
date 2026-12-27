@@ -680,8 +680,8 @@ function renderAlign(a, why, up) {
 
 function renderPlace(place, up) {
   const { site } = place;
-  const exact = site ? `${site.lat_deg.toFixed(5)}, ${site.lon_deg.toFixed(5)}` : "";
-  show("site-text", site ? `${place.fixed ? "Simulated site" : "Site"}: ${place.near ? `near ${place.near} (${exact})` : exact}`
+  const exact = site ? `[${site.lat_deg.toFixed(2)}, ${site.lon_deg.toFixed(2)}]` : "";
+  show("site-text", site ? `${place.fixed ? "Simulated site" : "Site"}: ${place.near ? `${place.near} ${exact}` : exact}`
     : place.problem || "Site: not entered yet.");
   $("site-text").title = site ? `${site.height_m} m high` : "";
   toggle("site-change", !place.fixed && $("site-form").hidden);

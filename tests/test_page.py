@@ -257,7 +257,7 @@ def test_site_form_and_time_lead_to_the_sun_warning(page):
     page.js("""document.querySelector('#site-change').click();
         document.querySelector('#site-lat').value = '-12.5'; document.querySelector('#site-lon').value = '30.25';
         document.querySelector('#site-form').requestSubmit()""")
-    wait_until(lambda: "-12.50000, 30.25000" in text("site-text"))
+    wait_until(lambda: "[-12.50, 30.25]" in text("site-text"))
     assert page.session.place.site == Site(-12.5, 30.25, 0)
     page.js("document.querySelector('#time-ok').click()")
     wait_until(lambda: text("sun").startswith("The Sun is up"))
