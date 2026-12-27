@@ -77,9 +77,12 @@
       <p class="why" id="align-notes"></p>
       <p class="why" id="align-dust"></p>
       <div id="align-pattern">
-        <p class="why">5 photos: first straight up (78°), then four directions 90° apart. A photo that cannot be solved is left out; 3 are enough.</p>
+        <p class="why">First straight up, then evenly around. A photo that cannot be solved is left out; 3 are enough.</p>
         <label>Lowest photo, degrees up <input id="align-low" type="number" min="30" max="65" step="1" disabled></label>
         <span class="why" id="align-low-why"></span>
+        <label>Photos <select id="default-photos" disabled><option value="4">4, 120° apart</option><option value="5">5, 90° apart</option><option value="7">7, 60° apart</option><option value="9">9, 45° apart</option></select></label>
+        <label>With the tube level, the camera points <select id="default-points" disabled><option value="forward">forward</option><option value="up">straight up</option></select></label>
+        <span class="why" id="default-why"></span>
       </div>
       <div class="actions">
         <button id="align-start" disabled>Start alignment</button>

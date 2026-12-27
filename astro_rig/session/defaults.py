@@ -10,7 +10,8 @@ from .runs import LOW_MAX, LOW_MIN
 from .worker import SessionError
 
 FORWARD, UP = "forward", "up"      # where the camera looks while the tube is level
-FACTORY = {"camera_points": FORWARD, "lowest_deg": None, "setup": "", "focal_mm": None}
+PHOTOS = (4, 5, 7, 9)              # pointing.plan.COUNTS
+FACTORY = {"camera_points": FORWARD, "lowest_deg": None, "photos": 5, "setup": "", "focal_mm": None}
 
 
 def _checked(values: dict) -> dict:
@@ -19,6 +20,8 @@ def _checked(values: dict) -> dict:
     low, focal = v["lowest_deg"], v["focal_mm"]
     if v["camera_points"] not in (FORWARD, UP):
         raise SessionError("The camera points forward or up while the tube is level.")
+    if type(v["photos"]) is not int or v["photos"] not in PHOTOS:
+        raise SessionError("Alignment takes 4, 5, 7 or 9 photos.")
     if low is not None and not (_number(low) and LOW_MIN <= low <= LOW_MAX):
         raise SessionError(f"The lowest photo can be {LOW_MIN:g} to {LOW_MAX:g} degrees up.")
     if focal is not None and not (_number(focal) and focal > 0) or not isinstance(v["setup"], str):
@@ -56,6 +59,10 @@ class Defaults:
     @property
     def camera_up(self) -> bool:
         return self.values["camera_points"] == UP
+
+    @property
+    def photos(self) -> int:
+        return self.values["photos"]
 
     def found(self, mount: str = "", camera: str = "") -> None:
         self.mount, self.camera = mount or self.mount, camera or self.camera

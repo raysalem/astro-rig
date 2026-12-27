@@ -21,6 +21,7 @@ let stopFailed = null;             // a STOP request nobody confirmed: the count
 let pinned = null;                 // photo the user chose to look at, or STACK
 let awaiting = null;               // the last photo of a sequence, shown until its stack is ready
 const STACK = "stack";             // its picture changes, so it goes by this name
+let defaultError = "";
 let refusal = "";                  // why the last arrow press did nothing
 
 // False until the first status: before it nothing is known, so nothing may be done except STOP.
@@ -341,15 +342,15 @@ function guide(s) {
 
   if (mount.state === "connecting") return say(1, "Connecting the mount.");
   if (mount.state === "lost") return say(1, `The mount does not answer. If it still moves, switch it off. ${CHECK.mount}`, { go: button("Connect mount", "mount-connect") });
-  if (mount.state !== "ready") return say(1, "Take the camera off, level the tube and switch the mount on. Then connect it.", { go: button("Connect mount", "mount-connect") });
+  if (mount.state !== "ready") return say(1, "Level the tube and switch the mount on. Then connect it.", { go: button("Connect mount", "mount-connect") });
   if (!mount.level_ok) return say(2, "Was the tube level when you switched the mount on? If not: level it, switch it off and on, and connect again.",
     { go: button("Yes, it was level", "level-ok") });
 
   if (mount.calibrate && c.state === "running") return say(3, `Calibrating: ${c.step}. The mount moves by itself. Stay near its switch.`,
     { time: [c.n ? `Check ${c.n} of ${c.of}` : "", about(c.left_s)].filter(Boolean).join(", "), bar: Math.max(0, c.n - 1) / c.of });
   if (mount.calibrate && c.state !== "done") return say(3, still + (c.state === "failed" ? `Not calibrated. ${c.message} Check that nothing blocks or pulls on the mount, then try again. ` : c.message && c.message !== "Stopped." ? `${c.message} ` : "")
-    + "Camera off the mount, space around it free? It will move by itself, at most 5° each way.",
-    { time: "takes about 1 min", go: button(c.state === "failed" ? "Camera is off: calibrate again" : "Camera is off: calibrate", "calibrate") });
+    + (camera.state === "ready" ? "Space around the mount and the camera free, cables loose?" : "Camera off the mount, space around it free?") + " It will move by itself, at most 5° each way.",
+    { time: "takes about 1 min", go: button((camera.state === "ready" ? "Calibrate" : "Camera is off: calibrate") + (c.state === "failed" ? " again" : ""), "calibrate") });
 
   // Work that runs comes before everything that could still be asked.
   if (a.state === "waiting") {
@@ -569,6 +570,12 @@ function renderAlign(a, why, up) {
   toggle("align-start", !active);
   toggle("align-pattern", !active);
   $("align-low").disabled = !up;
+  const kept = status.defaults;
+  for (const [id, value] of [["default-photos", kept.photos], ["default-points", kept.camera_points]]) {
+    $(id).disabled = !up || !kept.ready;
+    if (document.activeElement !== $(id)) $(id).value = value;
+  }
+  show("default-why", defaultError || kept.problem || (kept.ready ? "Kept for this mount and camera." : "Connect the mount and the camera to change these."));
   $("align-low").placeholder = a.lowest_deg;
   show("align-low-why", `Empty: ${a.lowest_deg}°, for this lens. Higher leaves out more house and trees.`);
   enable("align-start", why);
@@ -1058,6 +1065,14 @@ async function align(action) {
   try { await post(`/api/align/${action}`, action === "start" && low ? { low_deg: Number(low) } : undefined); } catch (e) { alignError = e.message; }
   render();
 }
+const keep = async (name, value) => {
+  defaultError = "";
+  try { await post("/api/defaults", { [name]: value }); } catch (e) { defaultError = e.message; }
+  document.activeElement?.blur();
+  render();
+};
+$("default-photos").onchange = e => keep("photos", Number(e.target.value));
+$("default-points").onchange = e => keep("camera_points", e.target.value);
 $("align-start").onclick = () => align("start");
 $("align-retry").onclick = () => align("retry");
 $("align-skip").onclick = () => align("skip");

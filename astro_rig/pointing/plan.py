@@ -19,6 +19,7 @@ MAX_STEP_DEG = 170.0
 # heights as fractions of the allowed band, varied so the fit can tell its terms apart
 HEIGHTS = (0.2, 0.8, 0.35, 0.95, 0.55)
 MIN_BAND_DEG = 10.0
+COUNTS = (4, 5, 7, 9)             # up_and_around: one up, the others 120, 90, 60 or 45 degrees apart
 AROUND = (0.0, 10.0, 3.0, 14.0)    # up_and_around: degrees above the lowest photo
 
 
@@ -115,23 +116,27 @@ def choose_points(sun_az_deg: float, sun_alt_deg: float, alt_floor_deg: float,
 
 
 def up_and_around(sun_az_deg: float, sun_alt_deg: float, low_deg: float, up_deg: float, *,
-                  current_az_deg: float, current_alt_deg: float, current_travel_deg: float = 0.0) -> list[PlanPoint]:
-    """First as far up as allowed, where there is the most sky, then four directions 90 degrees apart, at least
+                  current_az_deg: float, current_alt_deg: float, current_travel_deg: float = 0.0,
+                  count: int = 5) -> list[PlanPoint]:
+    """First as far up as allowed, where there is the most sky, then count - 1 directions evenly around, at least
     low_deg up. Their heights differ, so the fit can tell its terms apart. The same Sun and cable rules as
     choose_points, for a mount that does not know where north is. Raises PlanError."""
     angles = (sun_az_deg, sun_alt_deg, low_deg, up_deg, current_az_deg, current_alt_deg, current_travel_deg)
+    if count not in COUNTS:
+        raise PlanError(f"the number of photos can be {COUNTS}")
     if not all(map(math.isfinite, angles)) or not low_deg < up_deg <= 90:
         raise PlanError("an angle is missing or the lowest photo is not below the highest")
     sun = (sun_az_deg, sun_alt_deg)
     rule = dict(exclusion_deg=SUN_EXCLUSION_DEG, az_uncertainty_deg=180.0, alt_uncertainty_deg=ALT_UNCERTAINTY_DEG)
     up = (wrap360(current_az_deg), up_deg)
     best = None
-    for turn in range(0, 90, 5):
-        around = [(wrap360(current_az_deg + turn + 90 * k), min(low_deg + more, max(low_deg, up_deg - 5.0)))
-                  for k, more in enumerate(AROUND)]
-        for first in range(4):
+    sides = count - 1
+    for turn in range(0, 360 // sides, 5):
+        around = [(wrap360(current_az_deg + turn + 360 // sides * k), min(low_deg + more, max(low_deg, up_deg - 5.0)))
+                  for k, more in enumerate(AROUND[i % len(AROUND)] for i in range(sides))]
+        for first in range(sides):
             for direction in (1, -1):
-                order = [up] + [around[(first + direction * i) % 4] for i in range(4)]
+                order = [up] + [around[(first + direction * i) % sides] for i in range(sides)]
                 if not all(sun_safe(az, alt, *sun, **rule) for az, alt in order):
                     continue
                 route = _walk(order, direction, current_az_deg, current_travel_deg, wrap180(current_alt_deg),

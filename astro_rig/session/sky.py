@@ -48,11 +48,12 @@ class Follow:
 class Sky:
     """Everything the session asks about the sky. Raises ImportError if a package is missing."""
 
-    def __init__(self, place: Place, own: OwnObjects | None = None, camera_up: Callable[[], bool] = lambda: False):
+    def __init__(self, place: Place, own: OwnObjects | None = None, camera_up: Callable[[], bool] = lambda: False,
+                 photos: Callable[[], int] = lambda: 5):
         from astro_rig import annotate, pointing
         from astro_rig.solving import Solver
         self._place, self._pointing, self._annotate, self._solver = place, pointing, annotate, Solver()
-        self._own, self._camera_up = own or OwnObjects(), camera_up
+        self._own, self._camera_up, self._photos = own or OwnObjects(), camera_up, photos
 
     def parts(self) -> dict:
         """As keyword arguments for session.Parts."""
@@ -78,14 +79,14 @@ class Sky:
             try:
                 found = self._pointing.up_and_around(*sun, low_deg, UP_HIGH, current_az_deg=now.az_deg,
                                                      current_alt_deg=90.0 - self._pointing.wrap180(now.alt_deg),
-                                                     current_travel_deg=now.travel_deg)
+                                                     current_travel_deg=now.travel_deg, count=self._photos())
             except self._pointing.PlanError as exc:
                 raise SessionError(plain(exc, "alignment")) from exc
             return [(p.mount_az, 90.0 - p.mount_alt) for p in found]
         here = dict(current_az_deg=now.az_deg, current_alt_deg=now.alt_deg, current_travel_deg=now.travel_deg)
         try:
             try:
-                found = self._pointing.up_and_around(*sun, low_deg, ALIGN_UP, **here)
+                found = self._pointing.up_and_around(*sun, low_deg, ALIGN_UP, **here, count=self._photos())
             except self._pointing.PlanError:
                 found = self._pointing.choose_points(*sun, ALIGN_LOW, ALIGN_HIGH, **here)
         except self._pointing.PlanError as exc:

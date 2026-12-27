@@ -4,6 +4,7 @@ import random
 import pytest
 
 from astro_rig import pointing as p
+from astro_rig.session.defaults import PHOTOS
 from astro_rig.pointing.model import Point
 
 NIGHT = (250.0, -40.0)
@@ -22,6 +23,24 @@ def test_up_then_four_directions_within_the_cable_limit(az, travel, low):
         assert abs(q.travel_deg) <= 270 and abs(q.travel_deg - was) < 180
         assert p.wrap180(q.mount_az - was_az) == pytest.approx(q.travel_deg - was, abs=1e-9)
         was_az, was = q.mount_az, q.travel_deg
+
+
+def test_four_photos_when_there_is_little_time():
+    plan = p.up_and_around(*NIGHT, 52.0, 78.0, current_az_deg=10.0, current_alt_deg=0.0, count=4)
+    assert len(plan) == 4 and sorted(round((q.mount_az - plan[1].mount_az) % 360) for q in plan[1:]) == [0, 120, 240]
+    seen = [Point(q.mount_az, q.mount_alt, *_true(q.mount_az, q.mount_alt)) for q in plan]
+    model = p.fit(seen)
+    assert max(p.separation_deg(*model.mount_to_sky(az, alt), *_true(az, alt)) for az in range(0, 360, 45) for alt in (30, 60)) < 0.05
+    with pytest.raises(p.PlanError):
+        p.up_and_around(*NIGHT, 52.0, 78.0, current_az_deg=10.0, current_alt_deg=0.0, count=3)
+
+
+@pytest.mark.parametrize("count, apart", [(4, 120), (5, 90), (7, 60), (9, 45)])
+def test_the_number_of_photos_sets_the_angle_between_them(count, apart):
+    plan = p.up_and_around(*NIGHT, 52.0, 78.0, current_az_deg=96.0, current_alt_deg=0.0, current_travel_deg=-267.7, count=count)
+    turns = [round(b.travel_deg - a.travel_deg) for a, b in zip(plan[1:], plan[2:])]
+    assert len(plan) == count and {abs(t) for t in turns} == {apart} and len(set(turns)) == 1
+    assert all(abs(q.travel_deg) <= 270 for q in plan) and p.plan.COUNTS == PHOTOS
 
 
 def test_with_the_sun_in_the_way_it_says_so():
