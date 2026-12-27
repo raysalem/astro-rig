@@ -49,7 +49,8 @@ def _real_parts(data_dir: Path) -> Parts:
             raise SessionError(f"The camera part cannot be loaded: {exc}") from exc
         return SonyCamera()
     place, defaults = Place(data_dir / "site.json"), Defaults(data_dir / "defaults.json")
-    sky = _SkyLater(place, data_dir / OWN_OBJECTS, lambda: defaults.camera_up, lambda: defaults.photos)
+    sky = _SkyLater(place, data_dir / OWN_OBJECTS, lambda: defaults.camera_up, lambda: defaults.photos,
+                    lambda: defaults.toward)
     return Parts(open_mount, open_camera, solve=sky.solve, label=sky.label, plan=sky.plan, sun_check=sky.sun_check,
                  fit_model=sky.fit_model, objects=sky, follow=sky.follow, new_stack=_new_stack, place=place, defaults=defaults,
                  check_dust=_check_dust, mark_dust=_mark_dust, setups=_setups(data_dir), sun_alt=_sun_alt, calibrate=True)
@@ -143,7 +144,8 @@ def simulated_parts(data_dir: Path, **mount_options) -> Parts:
         if missing([HIPPARCOS]):
             blocked = NO_CATALOGUE
         else:
-            solving = {**Sky(place, OwnObjects(data_dir / OWN_OBJECTS), lambda: defaults.camera_up, lambda: defaults.photos).parts(), "new_stack": _new_stack}
+            solving = {**Sky(place, OwnObjects(data_dir / OWN_OBJECTS), lambda: defaults.camera_up, lambda: defaults.photos,
+                    lambda: defaults.toward).parts(), "new_stack": _new_stack}
     except ImportError as exc:
         blocked = f"Star solving cannot be loaded: {exc}"
     return Parts(open_mount, open_camera, **solving, sun_alt=_sun_alt, place=place, defaults=defaults, align_blocked=blocked, calibrate=True,

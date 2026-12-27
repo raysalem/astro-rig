@@ -38,7 +38,7 @@ QUEUE_RUNS = "The queue is running: press STOP to take over."
 GOTO_RUNS = "GoTo running: press STOP to take over."
 FOLLOWS = "The mount is following the sky. Press STOP first."
 NO_WATCHDOG = "The safety watch of this program has ended. Restart the program."
-NOT_CALIBRATED = "Calibrate the mount first, with the camera off."
+NOT_CALIBRATED = "Calibrate the mount first."
 CAMERA_THERE = ("With the camera on, the mount is calibrated only while the Sun is down: enter the site and confirm the time. "
                 "Or unplug the camera's USB cable and take it off the mount.")
 SUN_AGAIN_S = 60.0          # following looks at the Sun this often
@@ -140,7 +140,8 @@ class Session:
         self.defaults = parts.defaults or Defaults(data_dir / "defaults.json")
         self.alignment = Alignment(self, self.photos, parts.solve, parts.fit_model, parts.label, parts.plan,
                                    self.place.clock, parts.align_blocked, parts.settle_s,
-                                   parts.check_dust, parts.mark_dust)
+                                   parts.check_dust, parts.mark_dust,
+                                   aligned=lambda m: self.defaults.remember_stood(getattr(m, "stood", None)))
         self.centring = Centring(self, self.photos, parts.solve, parts.label, self.place.clock, parts.objects,
                                  parts.settle_s)
         self.calibration = Calibration(self, self.photos)
@@ -537,6 +538,7 @@ class Session:
         """The user says the tube was level when the mount was switched on; motion is allowed from here."""
         if self.mount.state != "ready":
             raise SessionError("Connect the mount first.")
+        self.defaults.toward = None              # the mount counts from here now
         self._level_ok = True
 
     def start_calibration(self) -> None:
@@ -779,6 +781,18 @@ class Session:
         self.defaults.save(changes)              # writes a file, so not under the lock that STOP needs
         if self.defaults.camera_up != was:
             self.alignment.forget("The camera points another way now, so the mount needs a new alignment.")
+
+    def set_toward(self, az_deg: float | None) -> None:
+        """The mount azimuth where the sky is open; the side photos of the next alignment stay there. None = all around."""
+        if az_deg is not None:
+            if not math.isfinite(az_deg):
+                raise SessionError("The direction is 0 to 360 degrees.")
+            if not self._level_ok:
+                raise SessionError(NOT_LEVEL)
+            az_deg %= 360.0
+        if self.alignment.running:
+            raise SessionError("Alignment is running.")
+        self.defaults.toward = az_deg
 
     def start_alignment(self, low_deg: float | None = None) -> None:
         """low_deg: how high the lowest photo is; None = what suits the lens."""

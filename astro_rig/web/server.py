@@ -75,6 +75,10 @@ class Align(BaseModel):
     low_deg: float | None = None
 
 
+class Toward(BaseModel):
+    az_deg: float | None                         # as the mount shows it; null: all around
+
+
 class DefaultValues(BaseModel):
     """What is left out stays as it is."""
     camera_points: Literal["forward", "up"] | None = None
@@ -194,6 +198,11 @@ def create_app(session: Session, version: str, port: int = PORT) -> FastAPI:
     @app.post("/api/setups/apply")
     async def apply_setup(body: SetupName):
         return {"settings": await asyncio.wrap_future(session.apply_setup(body.name))}
+
+    @app.post("/api/align/toward")
+    async def toward(body: Toward):
+        session.set_toward(body.az_deg)
+        return {}
 
     @app.post("/api/align/{action}", status_code=202)
     async def align(action: Literal["start", "retry", "skip", "cancel"], body: Align | None = None):

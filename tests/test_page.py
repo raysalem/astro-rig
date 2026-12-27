@@ -257,32 +257,66 @@ def test_site_form_and_time_lead_to_the_sun_warning(page):
     page.js("""document.querySelector('#site-change').click();
         document.querySelector('#site-lat').value = '-12.5'; document.querySelector('#site-lon').value = '30.25';
         document.querySelector('#site-form').requestSubmit()""")
-    wait_until(lambda: "12.50\u00b0 S, 30.25\u00b0 E" in page.js("document.querySelector('#site-text').title"))
+    wait_until(lambda: "-12.50000, 30.25000" in text("site-text"))
     assert page.session.place.site == Site(-12.5, 30.25, 0)
     page.js("document.querySelector('#time-ok').click()")
     wait_until(lambda: text("sun").startswith("The Sun is up"))
     assert page.js("document.querySelector('#sun').className") == "warning"
 
 
-def test_the_side_bars_fold_and_stay_as_they_were_left(page):
-    def width(name):
-        return page.js(f"document.querySelector('#side-{name}').getBoundingClientRect().width")
+def test_the_side_bar_folds_and_the_status_stays(page):
+    def shown():
+        return page.js("!document.querySelector('#body-devices').hidden")
 
-    def shown(name):
-        return page.js(f"!document.querySelector('#body-{name}').hidden")
-    assert shown("mount") and shown("camera") and page.js("innerWidth") > 860
-    wide = page.js("document.querySelector('.work').getBoundingClientRect().width")
-    for name, key in (("mount", "m"), ("camera", "c")):
-        page.js(f"document.querySelector('#fold-{name}').click()")
-        assert not shown(name) and width(name) < 60
-        assert page.js(f"localStorage.getItem('side-{name}')") == "0"
-        page.js(f"document.body.dispatchEvent(new KeyboardEvent('keydown', {{ key: '{key}', bubbles: true }}))")
-        assert shown(name) and width(name) > 200
-    page.js("document.querySelector('#fold-mount').click(); document.querySelector('#fold-camera').click()")
-    assert page.js("document.querySelector('.work').getBoundingClientRect().width") > wide + 400
+    def width(name):
+        return page.js(f"document.querySelector('{name}').getBoundingClientRect().width")
+    assert shown() and page.js("innerWidth") > 860
+    wide = width(".work")
+    page.js("document.querySelector('#fold-devices').click()")
+    assert not shown() and width("#side-devices") < 60 and width(".work") > wide + 200
+    assert page.js("localStorage.getItem('side-devices')") == "0"
+    page.js("document.querySelector('#setup-area').open = false")
+    for name in ("mount-line", "camera-line", "align-line", "follow-line", "photo-line", "az", "alt", "site-text", "time-text"):
+        assert page.js(f"document.querySelector('#{name}').checkVisibility() && document.querySelector('#{name}').textContent.length > 0"), name
     page.js("document.querySelector('#object-search').dispatchEvent(new KeyboardEvent('keydown', { key: 'm', bubbles: true }))")
-    assert not shown("mount")                        # typing a name folds nothing
-    page.js("document.querySelector('#fold-mount').click(); document.querySelector('#fold-camera').click()")
+    assert not shown()                               # typing a name folds nothing
+    page.js("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', bubbles: true }))")
+    assert shown() and width("#side-devices") > 200
+    page.js("document.querySelector('#setup-area').open = true")
+
+
+def test_stop_stays_on_the_screen_of_a_phone(page):
+    page.command("Emulation.setDeviceMetricsOverride", width=420, height=800, deviceScaleFactor=1, mobile=False)
+    try:
+        page.js("scrollTo(0, document.documentElement.scrollHeight)")
+        top, bottom = page.js("(r => [r.top, r.bottom])(document.querySelector('#stop').getBoundingClientRect())")
+        assert page.js("scrollY") > 500 and top >= 0 and bottom <= 800
+        assert page.js("document.documentElement.scrollWidth <= innerWidth")
+    finally:
+        page.command("Emulation.clearDeviceMetricsOverride")
+        page.js("scrollTo(0, 0)")
+
+
+def test_everything_to_set_up_is_in_one_area_and_the_side_can_be_chosen(page):
+    s = page.session
+    inside = page.js("[...document.querySelector('#setup-area').querySelectorAll('button')].map(b => b.id)")
+    assert {"mount-connect", "level-ok", "calibrate", "camera-connect", "camera-on", "align-start", "toward-set"} <= set(inside)
+
+    def text(name):
+        return page.js(f"document.querySelector('#{name}').textContent")
+    try:
+        assert "all around" in text("toward-text") and "Expected error with 5 photos: about 0.08" in text("align-advice")
+        page.js("document.querySelector('#toward-set').click()")
+        wait_until(lambda: s.defaults.toward is not None and "at most 60" in text("toward-text"))
+        assert "Recommended for one open side: 4" in text("align-advice")
+        page.js("(e => { e.value = 200; e.dispatchEvent(new Event('change')); })(document.querySelector('#toward-az'))")
+        wait_until(lambda: s.defaults.toward == 200 and "Az 200" in text("toward-text"))
+        page.js("document.querySelector('#toward-clear').click()")
+        wait_until(lambda: s.defaults.toward is None and "all around" in text("toward-text"))
+        s.defaults.remember_stood({"lean_deg": 2.4, "lean_az": 243.0, "camera_deg": -8.0})
+        wait_until(lambda: "raise the tripod a little on its south-west side" in text("stood-text") and "tilt the camera 8\u00b0 up" in text("stood-text"))
+    finally:
+        s.defaults.toward = None
 
 
 def test_the_alignment_settings_are_kept_and_shown_on_one_line(page):
@@ -313,11 +347,11 @@ def test_hiding_the_mount_lets_go_of_the_arrow(page):
     press_arrow(page)
     try:
         wait_until(lambda: m.moving)
-        page.js("document.querySelector('#fold-mount').click()")
+        page.js("document.querySelector('#fold-devices').click()")
         wait_until(lambda: not m.moving, timeout=0.5)
     finally:
-        page.mouse("mouseReleased", UP) if page.js("!document.querySelector('#body-mount').hidden") else None
-        page.js("if (document.querySelector('#body-mount').hidden) document.querySelector('#fold-mount').click()")
+        page.mouse("mouseReleased", UP) if page.js("!document.querySelector('#body-devices').hidden") else None
+        page.js("if (document.querySelector('#body-devices').hidden) document.querySelector('#fold-devices').click()")
 
 
 def test_stack_and_single_photos(page):
@@ -453,7 +487,7 @@ def test_the_dust_line_and_its_picture(page):
 
     def text():
         return page.js("document.querySelector('#align-dust').textContent")
-    page.js("document.querySelector('#tab-align').click()")
+    page.js("document.querySelector('#tab-object').click()")
     align.points = [_Point(1, 0.0, 40.0, state="solved", photo=page.session.photos.add(jpeg()))]
     align._dust = _Dust()
     wait_until(lambda: text() == "Checking for dust\u2026")
@@ -491,7 +525,7 @@ def test_the_queue_is_listed_reordered_and_shortened_on_the_page(page):
     wait_until(lambda: [w.split()[0] for w in what()] == ["Deneb"])
     press(0, "remove")
     wait_until(lambda: not what() and page.js("document.querySelector('#tab-queue').textContent") == "Queue")
-    page.js("document.querySelector('#tab-align').click()")
+    page.js("document.querySelector('#tab-object').click()")
 
 
 def test_a_list_and_own_objects_are_pasted_on_the_page(page):
@@ -536,7 +570,7 @@ def test_a_list_and_own_objects_are_pasted_on_the_page(page):
         s.parts = parts
         for t in list(s.queue.targets):
             s.queue.remove(t.id)
-        click("tab-align")
+        click("tab-object")
 
 
 GUIDE = """(changes => { const was = status, merge = (a, b) => { const out = { ...a };
@@ -778,7 +812,8 @@ def test_nothing_can_be_done_or_breaks_before_the_first_status(page):
                                " && socket?.readyState === 1"), 10)
     free = page.js("""[...document.querySelectorAll('button, select, input')].filter(e => !e.disabled && e.offsetParent)
         .map(e => e.id)""")
-    assert set(free) == {"night", "stop", "fold-mount", "fold-camera", "tab-align", "tab-object", "tab-queue", "tab-photos"}
+    assert set(free) == {"object-search", "queue-minutes", "queue-shutter",      # to type in; nothing is sent
+                         "night", "stop", "fold-devices", "tab-object", "tab-queue", "tab-photos"}
     page.js("document.querySelector('#pad').focus()")
     page.key("ArrowUp", 38)
     page.key("ArrowUp", 38, "keyUp")

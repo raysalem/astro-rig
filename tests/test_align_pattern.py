@@ -77,3 +77,24 @@ def test_three_photos_are_the_top_and_two_sides_that_make_a_corner():
     up, a, b = p.up_and_around(*NIGHT, 52.0, 78.0, current_az_deg=10.0, current_alt_deg=0.0, count=3)
     assert up.mount_alt == 78 and min(a.mount_alt, b.mount_alt) >= 52
     assert abs(abs(p.sky.wrap180(a.mount_az - b.mount_az)) - 90) < 1e-6
+
+
+@pytest.mark.parametrize("count", PHOTOS)
+@pytest.mark.parametrize("toward", [0.0, 100.0, 180.0, 265.0])
+def test_towards_open_sky_the_side_photos_stay_on_that_side(count, toward):
+    plan = p.up_and_around(*NIGHT, 52.0, 78.0, current_az_deg=10.0, current_alt_deg=0.0, count=count, toward_deg=toward)
+    assert len(plan) == count and plan[0].mount_alt == 78
+    offs = [p.sky.wrap180(q.mount_az - toward) for q in plan[1:]]
+    assert max(map(abs, offs)) <= 60.001 and max(offs) - min(offs) >= 89.9
+    p.fit([Point(q.mount_az, q.mount_alt, *_true(q.mount_az, q.mount_alt)) for q in plan])
+
+
+@pytest.mark.parametrize("count", PHOTOS)
+def test_every_number_of_photos_works_with_an_untwisted_cable(count):
+    plan = p.up_and_around(*NIGHT, 52.0, 78.0, current_az_deg=0.0, current_alt_deg=0.0, count=count)
+    assert len(plan) == count and all(abs(q.travel_deg) <= 270 for q in plan)
+
+
+def test_a_side_that_cannot_be_reached_is_said():
+    with pytest.raises(p.PlanError, match="another direction"):
+        p.up_and_around(180.0, 50.0, 40.0, 78.0, current_az_deg=0.0, current_alt_deg=0.0, toward_deg=180.0)

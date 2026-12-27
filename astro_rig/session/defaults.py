@@ -12,6 +12,7 @@ from .worker import SessionError
 FORWARD, UP = "forward", "up"      # where the camera looks while the tube is level
 PHOTOS = (3, 4, 5, 7, 9)              # pointing.plan.COUNTS
 FACTORY = {"camera_points": FORWARD, "lowest_deg": None, "photos": 5, "setup": "", "focal_mm": None,
+           "stood": None,                         # how the last alignment found the mount standing: lean_deg, lean_az, camera_deg
            "lowest_by_lens": {}}                  # focal length -> lowest_deg, for the lenses not in use now
 
 
@@ -23,6 +24,10 @@ def _checked(values: dict) -> dict:
         raise SessionError("The camera points forward or up while the tube is level.")
     if type(v["photos"]) is not int or v["photos"] not in PHOTOS:
         raise SessionError("Alignment takes 3, 4, 5, 7 or 9 photos.")
+    stood = v["stood"]
+    if stood is not None and not (isinstance(stood, dict) and set(stood) == {"lean_deg", "lean_az", "camera_deg"}
+                                  and all(map(_number, stood.values()))):
+        raise SessionError("The saved defaults are not readable.")
     if not isinstance(lenses, dict):
         raise SessionError("The saved defaults are not readable.")
     if any(x is not None and not (_number(x) and LOW_MIN <= x <= LOW_MAX) for x in (low, *lenses.values())):
@@ -42,6 +47,7 @@ class Defaults:
     def __init__(self, file: Path | None = None):
         self._file, self._all, self._last, self.problem = file, {}, "", ""
         self.mount = self.camera = ""
+        self.toward: float | None = None         # mount azimuth of the open sky; not kept: its zero is new at every start
         if file is not None and file.exists():
             try:
                 saved = json.loads(file.read_text(encoding="utf-8"))
@@ -88,6 +94,14 @@ class Defaults:
             except SessionError as exc:
                 self.problem = str(exc)
 
+    def remember_stood(self, stood: dict | None) -> None:
+        """What to do better at the next set-up. Never worth an error."""
+        if self.mount and self.camera and stood:
+            try:
+                self._write(_checked({**self.values, "stood": stood}))
+            except SessionError as exc:
+                self.problem = str(exc)
+
     def _write(self, values: dict) -> None:
         key = self.key
         everything = {**self._all, key: values}
@@ -102,5 +116,5 @@ class Defaults:
         self._all, self._last, self.problem = everything, key, ""
 
     def view(self) -> dict:
-        return {**self.values, "hardware": self.key, "saved": self.key in self._all, "problem": self.problem,
+        return {**self.values, "hardware": self.key, "saved": self.key in self._all, "problem": self.problem, "toward": self.toward,
                 "ready": bool(self.mount and self.camera)}

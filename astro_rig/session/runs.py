@@ -358,7 +358,8 @@ POINT_S = 28.0             # about, until the first point was timed
 class Alignment(_SkyRun):
     def __init__(self, rig: Rig, photos: PhotoStore, solve: Solve | None, fit_model: FitModel | None,
                  label: Label | None, plan: Plan, clock: Clock, blocked: str, settle_s: float,
-                 check_dust: CheckDust | None = None, mark_dust: MarkDust | None = None):
+                 check_dust: CheckDust | None = None, mark_dust: MarkDust | None = None,
+                 aligned: Callable[[Fitted], None] = lambda _model: None):
         super().__init__(rig, photos, solve, label, clock, settle_s)
         self._fit, self._plan, self._blocked = fit_model, plan, blocked
         self._low = LOW_UNKNOWN
@@ -368,7 +369,7 @@ class Alignment(_SkyRun):
         self._since = 0.0                        # start of the current one
         self._cond = threading.Condition()
         self.model: Fitted | None = None
-        self._check_dust, self._mark_dust = check_dust, mark_dust
+        self._check_dust, self._mark_dust, self._aligned = check_dust, mark_dust, aligned
         self._dust: _Dust | None = None
         self._one_dust = threading.Lock()        # one dust check at a time: a new one waits for the old to stop
 
@@ -404,6 +405,9 @@ class Alignment(_SkyRun):
 
     def _guard(self) -> None:
         super()._guard()
+        model = self.model
+        if self.state == "done" and model:
+            self._aligned(model)
         if self._check_dust is None:
             return
         with self._end:

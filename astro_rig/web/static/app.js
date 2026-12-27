@@ -277,15 +277,17 @@ function render() {
   show("mount-line", up ? `Mount: ${doing(status)}` : "Mount: unknown, no connection");
   renderGuide(up);
   const battery = camera.battery_pct == null ? "unknown" : `${camera.battery_pct} %`;
+  const now = camera.settings;
   show("camera-line", camera.state === "ready"
-    ? `Camera: ${[camera.mode, camera.settings.focus?.toUpperCase(), `battery ${battery}`].filter(Boolean).join(", ")}`
+    ? `Camera: ${[camera.mode, now.focus?.toUpperCase(), now.shutter && WORDS.shutter(now.shutter), now.iso && `ISO ${WORDS.iso(now.iso)}`, `battery ${battery}`].filter(Boolean).join(", ")}`
     : `Camera: ${DEVICE[camera.state]}`);
   toggle("simulated", status.simulated);
   document.title = status.simulated ? "astro-rig (simulated)" : "astro-rig";
 
   renderDevice("mount", mount, up);
   renderDevice("camera", camera, up);
-  for (const [name, device] of Object.entries({ mount, camera })) $(`side-${name}`).classList.toggle("bad", device.state === "lost");
+  $("side-devices").classList.toggle("bad", [mount, camera].some(d => d.state === "lost"));
+  renderStatus(status, up);
   toggle("mount-level", mount.state === "ready" && !mount.level_ok);
   $("level-ok").disabled = !up;
   renderCalibration(status.calibration, mount, why("calibrate"), up);
@@ -307,6 +309,21 @@ function render() {
   renderQueue(status.queue, camera, why("queue"), up);
   renderPhotos(status.sequence, camera, why("shoot"), up);
   renderView();
+}
+
+// Always on the screen, in the part that nobody can hide.
+function renderStatus(s, up) {
+  const { alignment: a, following: f, sequence: p, stack } = s, solved = a.points.filter(x => x.state === "solved").length;
+  toggle("follow-line", up);
+  toggle("photo-line", up);
+  if (!up) { show("align-line", "Alignment: unknown, no connection"); return; }
+  show("align-line", "Alignment: " + (a.state === "running" ? `running, ${solved} of ${a.points.length} photos solved`
+    : a.state === "waiting" ? "waits for your answer"
+    : a.state === "done" ? `aligned with ${solved} of ${a.points.length} photos, they agree to ${(a.error_deg ?? 0).toFixed(2)}°`
+    : a.state === "failed" ? "not aligned, the last try failed" : "not aligned"));
+  show("follow-line", "Tracking: " + (f.state === "running" ? `on, ${f.name || "the sky"}` : f.state === "failed" ? "stopped by a fault" : "off"));
+  show("photo-line", "Photos: " + (p.state === "running" ? `${p.taken} of ${p.count} taken` : p.taken ? `${p.taken} taken` : "none yet")
+    + (["running", "finishing"].includes(stack.state) ? `, stacking (${stack.used} used)` : stack.state === "done" ? `, stack of ${stack.used} ready` : ""));
 }
 
 // ---- the guide: what happens now, how long still, and the one next step ------------------------------
@@ -489,7 +506,8 @@ const PRESS = {
 for (const [id, which] of [["guide-go", "go"], ["guide-other", "other"]]) $(id).onclick = () => {
   const b = online() && guided?.[which];
   if (!b || $(id).disabled || PRESS[b.id]() || performance.now() - changedAt < 1000) return;
-  if (b.tab) openTab(b.tab);
+  if (b.tab === "align") $("setup-area").open = true;
+  else if (b.tab) openTab(b.tab);
   $(b.id).click();
 };
 $("guide-missed-ok").onclick = () => {
@@ -587,10 +605,43 @@ function renderSettings(camera, why) {
     : `Lens: ${lens.lens || "name not in the photo"}${lens.focal_mm ? ` at ${lens.focal_mm} mm` : ""}${lens.fnumber ? `, f/${lens.fnumber}` : ""} (from the last photo)`);
 }
 
+// Typical and nearly worst error in degrees anywhere in the sky, before "Go there" corrects it with a photo: worked out
+// with errors of 0.05 degrees in each photo, all around and with the photos on one side.
+const EXPECTED = { 3: [[0.10, 0.16], [0.12, 0.21]], 4: [[0.07, 0.11], [0.10, 0.17]], 5: [[0.08, 0.13], [0.11, 0.18]], 7: [[0.07, 0.12], [0.09, 0.17]], 9: [[0.07, 0.11], [0.08, 0.14]] };
+const compass = az => ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"][Math.round(az / 45) % 8];
+let alignedBefore = null, towardError = "";
+
+function renderAdvice(a, kept, place, mount, up) {
+  const side = kept.toward != null, [typical, worst] = EXPECTED[kept.photos][side ? 1 : 0], best = side ? 4 : 5;
+  for (const o of $("default-photos").options) o.textContent = `${o.value} photos: about ${EXPECTED[o.value][side ? 1 : 0][0].toFixed(2)}° off${Number(o.value) === best ? " (recommended)" : ""}`;
+  show("align-advice", `Expected error with ${kept.photos} photos: about ${typical.toFixed(2)}°, seldom over ${worst.toFixed(2)}°. "Go there" then corrects it with a photo. `
+    + (kept.photos === 3 ? "All 3 photos must succeed. " : `${kept.photos - 3} of them may fail behind a house or tree. `)
+    + (kept.photos === best ? "" : `Recommended ${side ? "for one open side" : "all around"}: ${best} photos.`));
+  const way = kept.camera_points === "up" ? "the front of the tube faces the open sky; the camera then leans to that side" : "the camera faces the open sky";
+  show("toward-text", side ? `The first photo is straight up, the others stay around Az ${kept.toward.toFixed(0)}°, at most ${kept.photos === 3 ? 45 : 60}° to each side.`
+    : `The photos go all around. House or trees in the way? Turn the mount with the arrows until ${way}. Then press "Photos this way".`);
+  const no = !up ? NO_LINK : mount.state !== "ready" || !mount.level_ok ? "Connect the mount and confirm the level first." : "";
+  enable("toward-set", no);
+  $("toward-az").disabled = !!no;
+  if (document.activeElement !== $("toward-az")) $("toward-az").value = side ? Math.round(kept.toward) : "";
+  toggle("toward-clear", side);
+  $("toward-clear").disabled = !up;
+  show("toward-why", towardError);
+  const s = kept.stood, straight = kept.camera_points === "up" ? 90 : 0, off = s && s.camera_deg - straight;
+  show("stood-text", !s ? "" : `Last alignment: the mount leaned ${s.lean_deg.toFixed(1)}° to the ${compass(s.lean_az)}, and the camera pointed ${Math.abs(off).toFixed(0)}° `
+    + `away from ${straight ? "straight up" : "forward"}. Next time: ` + ([s.lean_deg > 1 && `raise the tripod a little on its ${compass(s.lean_az)} side`,
+      Math.abs(off) > 5 && `tilt the camera ${Math.abs(off).toFixed(0)}° ${straight ? (off < 0 ? "back, away from the front of the tube" : "toward the front of the tube") : (off < 0 ? "up" : "down")}`]
+      .filter(Boolean).join(", and ") || "nothing to change") + ".");
+  const lat = place.site?.lat_deg;
+  show("wedge-text", lat == null ? "" : `Keep the top of the tripod level: this program cannot start from a tilted wedge yet. For your site a wedge would be set to ${Math.abs(lat).toFixed(0)}°, facing ${lat < 0 ? "south" : "north"}.`);
+}
+
 function renderAlign(a, why, up) {
   const active = a.state === "running" || a.state === "waiting";
   const failed = a.state === "waiting" && a.points.find(p => p.state === "failed");
   const current = a.points.find(p => ["moving", "settling", "photo"].includes(p.state)) || a.points.find(p => p.state === "solving");
+  if (alignedBefore !== null && (a.state === "done") !== alignedBefore) $("setup-area").open = a.state !== "done";    // out of the way once it is done
+  alignedBefore = a.state === "done";
   show("align-text", [
     failed ? `Point ${failed.n} was not solved: ${failed.reason}`
       : a.state === "running" ? (current ? `Point ${current.n} of ${a.points.length}: ${STATES[current.state]}.` : a.points.length ? "Finishing." : "Choosing the points.")
@@ -613,6 +664,7 @@ function renderAlign(a, why, up) {
   show("align-settings", `${kept.saved ? "Your settings" : "Check once"}: camera ${kept.camera_points === "up" ? "straight up" : "forward"} when level, `
     + `${kept.photos} photos, lowest at ${a.lowest_deg}°${kept.lowest_deg == null ? ` (automatic${lens})` : lens}`);
   $("align-low").placeholder = a.lowest_deg;
+  renderAdvice(a, kept, status.place, status.mount, up);
   show("align-low-why", `Leave the lowest photo empty for automatic${kept.lowest_deg == null ? `, now ${a.lowest_deg}°${lens}` : ""}. In a city, or with trees and houses around, use a higher value. Minimum 30°, maximum 65°.`);
   enable("align-start", why);
   show("align-start", a.state === "done" ? "Align again" : "Start alignment");
@@ -626,14 +678,12 @@ function renderAlign(a, why, up) {
   shots($("points"), [...a.points.map(p => ({ id: p.photo, text: `${p.n} ${STATES[p.state]}` })), ...dust]);
 }
 
-const degrees = (v, plus, minus) => `${Math.abs(v).toFixed(2)}° ${v < 0 ? minus : plus}`;
-
 function renderPlace(place, up) {
   const { site } = place;
-  const exact = site ? `${degrees(site.lat_deg, "N", "S")}, ${degrees(site.lon_deg, "E", "W")}, ${site.height_m} m` : "";
-  show("site-text", site ? `${place.fixed ? "Simulated site" : "Site"}: ${place.near ? `near ${place.near}` : exact}`
+  const exact = site ? `${site.lat_deg.toFixed(5)}, ${site.lon_deg.toFixed(5)}` : "";
+  show("site-text", site ? `${place.fixed ? "Simulated site" : "Site"}: ${place.near ? `near ${place.near} (${exact})` : exact}`
     : place.problem || "Site: not entered yet.");
-  $("site-text").title = exact;
+  $("site-text").title = site ? `${site.height_m} m high` : "";
   toggle("site-change", !place.fixed && $("site-form").hidden);
   show("site-change", site ? "Change site" : "Enter site");
   const now = new Date(place.now);
@@ -1129,6 +1179,15 @@ const keep = async (name, value) => {
 $("default-photos").onchange = e => keep("photos", Number(e.target.value));
 $("align-low").onchange = e => keep("lowest_deg", e.target.value === "" ? null : Number(e.target.value));
 $("default-points").onchange = e => keep("camera_points", e.target.value);
+const toward = async az_deg => {
+  towardError = "";
+  try { await post("/api/align/toward", { az_deg }); } catch (e) { towardError = e.message; }
+  document.activeElement?.blur();
+  render();
+};
+$("toward-set").onclick = () => status?.mount.az_deg != null && toward(status.mount.az_deg);
+$("toward-az").onchange = e => toward(e.target.value === "" ? null : Number(e.target.value));
+$("toward-clear").onclick = () => toward(null);
 $("align-start").onclick = () => align("start");
 $("align-retry").onclick = () => align("retry");
 $("align-skip").onclick = () => align("skip");
@@ -1304,7 +1363,7 @@ $("setup-form").onsubmit = async event => {
 
 // ---- tab and night mode are remembered in this browser ------------------------------------------
 
-const TABS = ["align", "object", "queue", "photos"];
+const TABS = ["object", "queue", "photos"];
 function openTab(name) {
   for (const t of TABS) {
     $(`tab-${t}`).setAttribute("aria-selected", t === name);
@@ -1324,32 +1383,28 @@ TABS.forEach((t, i) => {
     $(`tab-${next}`).focus();
   };
 });
-openTab(TABS.includes(localStorage.getItem("tab")) ? localStorage.getItem("tab") : "align");
+openTab(TABS.includes(localStorage.getItem("tab")) ? localStorage.getItem("tab") : "object");
 
-// ---- the side bars: hidden they are a thin strip, and stay as they were left ----------------------
+// ---- the side bar: hidden it is a thin strip, and stays as it was left; the status is never in it ----
 
-const SIDES = { mount: "M", camera: "C" };
-const sideOn = name => !$(`side-${name}`).classList.contains("folded");
-function setSide(name, on) {
-  if (name === "mount" && !on) release();          // an arrow that goes out of sight is let go
-  $(`side-${name}`).classList.toggle("folded", !on);
-  document.querySelector("main").classList.toggle(`no-${name}`, !on);
-  toggle(`body-${name}`, on);
-  const b = $(`fold-${name}`);
-  b.textContent = (name === "mount") === on ? "\u00ab" : "\u00bb";
-  b.title = `${on ? "Hide" : "Show"} the ${name} controls (${SIDES[name]})`;
+const sideOn = () => !$("side-devices").classList.contains("folded");
+function setSide(on) {
+  if (!on) release();                              // an arrow that goes out of sight is let go
+  $("side-devices").classList.toggle("folded", !on);
+  document.querySelector("main").classList.toggle("no-side", !on);
+  toggle("body-devices", on);
+  const b = $("fold-devices");
+  b.textContent = on ? "\u00ab" : "\u00bb";
+  b.title = `${on ? "Hide" : "Show"} the mount and camera controls (M)`;
   b.setAttribute("aria-label", b.title);
   b.setAttribute("aria-expanded", on);
-  localStorage.setItem(`side-${name}`, on ? "1" : "0");
+  localStorage.setItem("side-devices", on ? "1" : "0");
 }
-for (const name in SIDES) {
-  $(`fold-${name}`).onclick = () => setSide(name, !sideOn(name));
-  setSide(name, localStorage.getItem(`side-${name}`) !== "0");
-}
+$("fold-devices").onclick = () => setSide(!sideOn());
+setSide(localStorage.getItem("side-devices") !== "0");
 addEventListener("keydown", event => {
   if (event.ctrlKey || event.altKey || event.metaKey || event.repeat || event.target.closest?.("input, select, textarea")) return;
-  const name = Object.keys(SIDES).find(n => SIDES[n] === event.key.toUpperCase());
-  if (name) setSide(name, !sideOn(name));
+  if (event.key.toLowerCase() === "m") setSide(!sideOn());
 });
 
 // Some browsers put a form back as it was; the speed must be slow after every load.

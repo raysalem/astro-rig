@@ -20,6 +20,7 @@ MAX_STEP_DEG = 170.0
 HEIGHTS = (0.2, 0.8, 0.35, 0.95, 0.55)
 MIN_BAND_DEG = 10.0
 COUNTS = (3, 4, 5, 7, 9)          # up_and_around: one up, the others 90 (two sides only), 120, 90, 60 or 45 degrees apart
+ONE_SIDE_DEG = 120.0             # up_and_around towards open sky: from the first side photo to the last (90 for two)
 AROUND = (0.0, 10.0, 3.0, 14.0)    # up_and_around: degrees above the lowest photo
 
 
@@ -117,11 +118,12 @@ def choose_points(sun_az_deg: float, sun_alt_deg: float, alt_floor_deg: float,
 
 def up_and_around(sun_az_deg: float, sun_alt_deg: float, low_deg: float, up_deg: float, *,
                   current_az_deg: float, current_alt_deg: float, current_travel_deg: float = 0.0,
-                  count: int = 5) -> list[PlanPoint]:
+                  count: int = 5, toward_deg: float | None = None) -> list[PlanPoint]:
     """First as far up as allowed, where there is the most sky, then count - 1 directions evenly around, at least
     low_deg up. Their heights differ, so the fit can tell its terms apart. The same Sun and cable rules as
-    choose_points, for a mount that does not know where north is. Raises PlanError."""
-    angles = (sun_az_deg, sun_alt_deg, low_deg, up_deg, current_az_deg, current_alt_deg, current_travel_deg)
+    choose_points, for a mount that does not know where north is. With toward_deg, a mount azimuth, the side photos
+    stay on that side, ONE_SIDE_DEG wide, for a place with a house or trees. Raises PlanError."""
+    angles = (sun_az_deg, sun_alt_deg, low_deg, up_deg, current_az_deg, current_alt_deg, current_travel_deg, toward_deg or 0.0)
     if count not in COUNTS:
         raise PlanError(f"the number of photos can be {COUNTS}")
     if not all(map(math.isfinite, angles)) or not low_deg < up_deg <= 90:
@@ -132,29 +134,38 @@ def up_and_around(sun_az_deg: float, sun_alt_deg: float, low_deg: float, up_deg:
     best = None
     sides = count - 1
     apart = 360 // sides if sides > 2 else 90          # two opposite sides and the top would lie on one line
-    for turn in range(0, apart if sides > 2 else 360, 5):
-        around = [(wrap360(current_az_deg + turn + apart * k), min(low_deg + more, max(low_deg, up_deg - 5.0)))
+    if toward_deg is None:
+        starts = [current_az_deg + turn for turn in range(0, apart if sides > 2 else 360, 5)]
+        ways = [(first, direction) for first in range(sides) for direction in (1, -1)]
+    else:
+        apart = ONE_SIDE_DEG / (sides - 1) if sides > 2 else 90
+        starts, ways = [toward_deg - apart * (sides - 1) / 2], [(0, 1), (sides - 1, -1)]     # from one end to the other
+    for start in starts:
+        around = [(wrap360(start + apart * k), min(low_deg + more, max(low_deg, up_deg - 5.0)))
                   for k, more in enumerate(AROUND[i % len(AROUND)] for i in range(sides))]
-        for first in range(sides):
-            for direction in (1, -1):
-                order = [up] + [around[(first + direction * i) % sides] for i in range(sides)]
-                if not all(sun_safe(az, alt, *sun, **rule) for az, alt in order):
-                    continue
-                route = _walk(order, direction, current_az_deg, current_travel_deg, wrap180(current_alt_deg),
-                              sun, 0.0, rule)
-                if route and (best is None or route[0] < best[0]):
-                    best = route
+        for first, direction in ways:
+            order = [up] + [around[(first + direction * i) % sides] for i in range(sides)]
+            if not all(sun_safe(az, alt, *sun, **rule) for az, alt in order):
+                continue
+            route = _walk(order, direction, current_az_deg, current_travel_deg, wrap180(current_alt_deg),
+                          sun, 0.0, rule, free=2)
+            if route and (best is None or route[0] < best[0]):
+                best = route
     if best:
         return best[1]
+    if toward_deg is not None:
+        raise PlanError("the photos on that side do not stay clear of the Sun within the cable travel: choose another "
+                        "direction, or all around")
     raise PlanError("no way up and around stays clear of the Sun within the cable travel")
 
 
-def _walk(order, direction, reading, travel, alt, sun, az_zero, rule):
-    """Slew time (as degrees of the slower axis) and the points, or None if a rule is broken."""
+def _walk(order, direction, reading, travel, alt, sun, az_zero, rule, free=1):
+    """Slew time (as degrees of the slower axis) and the points, or None if a rule is broken. The first `free` steps
+    may go either way round, the others only in `direction`."""
     cost, points = 0.0, []
     for i, (az, to_alt) in enumerate(order):
         here = wrap360(reading)
-        if i == 0:
+        if i < free:
             step = wrap180(az - here)
         else:
             step = direction * wrap360(direction * (az - here))

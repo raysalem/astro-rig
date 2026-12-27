@@ -35,7 +35,8 @@ def rig(tmp_path_factory):
     def solve(_jpeg, _shot, _cancel):
         c = pointing.altaz_to_radec(*TRUTH.mount_to_sky(*opened[0].port.angles()), SITE, place.clock())
         return Solved(True, ra_deg=c.ra_deg, dec_deg=c.dec_deg)
-    sky = Sky(place, camera_up=lambda: defaults.camera_up, photos=lambda: defaults.photos)
+    sky = Sky(place, camera_up=lambda: defaults.camera_up, photos=lambda: defaults.photos,
+              toward=lambda: defaults.toward)
     s = build_session(dataclasses.replace(base, **{**sky.parts(), "solve": solve, "label": None}, open_mount=open_mount,
                                           open_camera=lambda: SimCamera(sleep=lambda _s: None, scale=8), place=place,
                                           defaults=defaults, align_blocked="", settle_s=0.0, calibrate=False), tmp)
@@ -118,4 +119,26 @@ def test_three_photos_are_enough(rig):
             to = model.sky_to_mount(az, 45)
             assert pointing.separation_deg(*TRUTH.mount_to_sky(to.az_deg, to.alt_deg), az, 45) < 0.2
     finally:
+        s.save_defaults({"photos": 5})
+
+
+def test_the_photos_go_where_the_tube_was_turned_and_it_says_how_the_mount_stood(rig):
+    s = rig
+    wait_until(lambda: not s.reasons()["align"], 5)
+    s.save_defaults({"photos": 4})
+    s.set_toward(200.0)
+    try:
+        s.start_alignment(52)
+        wait_until(lambda: not s.alignment.running, 60)
+        assert s.alignment.state == "done", s.snapshot()["alignment"]
+        tube = TRUTH.mount_to_sky(200.0, -88.0)[0]                 # where the front of the tube looks
+        for q in s.alignment.points[1:]:
+            assert abs(pointing.wrap180(TRUTH.mount_to_sky(q.result.az_deg, q.result.alt_deg)[0] - tube)) < 66
+        stood = s.defaults.values["stood"]
+        assert stood["lean_deg"] == pytest.approx(TRUTH.tilt_deg, abs=0.2) and stood["camera_deg"] == pytest.approx(88, abs=0.3)
+        assert abs(pointing.wrap180(stood["lean_az"] - TRUTH.tilt_towards_deg)) < 20
+        s._level_ok and s.confirm_level()
+        assert s.defaults.toward is None                          # the numbers of the mount are new after a start
+    finally:
+        s.set_toward(None)
         s.save_defaults({"photos": 5})

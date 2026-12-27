@@ -35,6 +35,9 @@ After the first night with following (2026-12-26):
       failed second check does not keep the mount from following; "Stop following" away from "Take photos".
 - [x] Alignment settings kept per mount, camera and lens; a quick alignment with 3 photos.
 - [x] The arrow keys work on the part that was clicked last (bright frame): pictures, or the mount.
+- [x] One Setup area, one side bar for mount and camera, and a status that nothing can hide; expected error and a
+      recommendation for every number of photos; alignment photos on one open side; how the mount stood last time.
+- [ ] Start from a tilted wedge (tilt = latitude): the photo plan, the Sun check and "level" assume an upright mount.
 - [ ] "Start over": stops everything, turns the mount back to its start, camera straight up.
 - [ ] Turn the mount back before the program ends, or keep the cable turn over a restart.
 - [ ] The stack: a photo after a gap of several minutes (cloud) is not lined up, because the search starts at the last

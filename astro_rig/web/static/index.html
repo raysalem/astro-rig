@@ -16,10 +16,18 @@
   <div class="top">
     <span class="version" id="version">%VERSION%</span>
     <strong id="simulated" class="badge" hidden>Simulated<span class="wide">: no real mount or camera</span></strong>
-    <span id="mount-line">Mount: loading</span>
-    <span id="camera-line">Camera: loading</span>
     <button id="night">Night mode</button>
     <button id="stop" title="Stops the mount, alignment and photos (Esc)">STOP</button>
+  </div>
+  <div class="status" aria-label="Status">
+    <p><span id="mount-line">Mount: loading</span> <span class="angles">Az <span id="az">-</span> Alt <span id="alt">-</span></span></p>
+    <p><span id="camera-line">Camera: loading</span></p>
+    <p><span id="align-line">Alignment: loading</span></p>
+    <p><span id="follow-line"></span> <span id="mount-error-now"></span></p>
+    <p id="photo-line"></p>
+    <p class="problem" id="mount-error" hidden></p>
+    <p class="problem" id="camera-error" hidden></p>
+    <p id="sun"></p>
   </div>
   <div class="place">
     <span id="site-text"></span>
@@ -61,17 +69,62 @@
 </header>
 
 <main>
-  <aside id="side-mount" class="pane side" aria-labelledby="mount-title">
+  <aside id="side-devices" class="pane side" aria-labelledby="devices-title">
     <div class="side-head">
-      <h2 id="mount-title">Mount</h2>
-      <button id="fold-mount" class="fold" aria-controls="body-mount"></button>
+      <h2 id="devices-title">Mount and camera</h2>
+      <button id="fold-devices" class="fold" aria-controls="body-devices"></button>
     </div>
-    <div id="body-mount" class="side-body">
+    <div id="body-devices" class="side-body">
+      <h3>Mount</h3>
+      <div id="pad" class="pad" tabindex="0" role="group" aria-label="Move the mount: hold one arrow key, or two for a diagonal">
+        <button tabindex="-1" data-arrow="UpLeft" class="up-left" aria-label="Up and left" title="Up and left" disabled><svg viewBox="0 0 16 16"><path d="M4 10V4h6M4 4l8 8"/></svg></button>
+        <button tabindex="-1" data-arrow="ArrowUp" class="up" aria-label="Up" title="Up" disabled><svg viewBox="0 0 16 16"><path d="M3 10l5-5 5 5"/></svg></button>
+        <button tabindex="-1" data-arrow="UpRight" class="up-right" aria-label="Up and right" title="Up and right" disabled><svg viewBox="0 0 16 16"><path d="M6 4h6v6M12 4l-8 8"/></svg></button>
+        <button tabindex="-1" data-arrow="ArrowLeft" class="left" aria-label="Left" title="Left" disabled><svg viewBox="0 0 16 16"><path d="M10 3L5 8l5 5"/></svg></button>
+        <button tabindex="-1" data-arrow="ArrowRight" class="right" aria-label="Right" title="Right" disabled><svg viewBox="0 0 16 16"><path d="M6 3l5 5-5 5"/></svg></button>
+        <button tabindex="-1" data-arrow="DownLeft" class="down-left" aria-label="Down and left" title="Down and left" disabled><svg viewBox="0 0 16 16"><path d="M4 6v6h6M4 12l8-8"/></svg></button>
+        <button tabindex="-1" data-arrow="ArrowDown" class="down" aria-label="Down" title="Down" disabled><svg viewBox="0 0 16 16"><path d="M3 6l5 5 5-5"/></svg></button>
+        <button tabindex="-1" data-arrow="DownRight" class="down-right" aria-label="Down and right" title="Down and right" disabled><svg viewBox="0 0 16 16"><path d="M6 12h6V6M12 12L4 4"/></svg></button>
+      </div>
+      <p class="small" id="keys-now"></p>
+      <p class="why" id="jog-why"></p>
+      <p>If it keeps moving after you let go, switch the mount off.</p>
+      <fieldset class="speed">
+        <legend>Speed</legend>
+        <label><input type="radio" name="speed" value="slow" checked disabled> Slow</label>
+        <label><input type="radio" name="speed" value="medium" disabled> Medium</label>
+        <label><input type="radio" name="speed" value="fast" disabled> Fast</label>
+      </fieldset>
+      <h3>Camera</h3>
+      <div id="settings" class="settings">
+        <label>Setup <select id="setup" disabled></select></label>
+        <label>Shutter <select data-key="shutter" disabled></select></label>
+        <label>ISO <select data-key="iso" disabled></select></label>
+        <label>F-stop <select data-key="fnumber" disabled></select></label>
+        <label>White balance <select data-key="wb" disabled></select></label>
+        <label>Focus <select data-key="focus" disabled></select></label>
+        <label>File type <select data-key="format" disabled></select></label>
+        <label>JPEG quality <select data-key="quality" disabled></select></label>
+        <label>Image size <select data-key="size" disabled></select></label>
+      </div>
+      <p class="why" id="settings-why"></p>
+      <p id="lens"></p>
+      <button id="setup-save" hidden>Save setup</button>
+      <form id="setup-form" hidden>
+        <label>Setup name <input id="setup-name" maxlength="40" autocomplete="off"></label>
+        <button type="submit" id="setup-ok">Save</button>
+        <button type="button" id="setup-cancel">Cancel</button>
+      </form>
+    </div>
+  </aside>
+
+  <section class="work">
+  <details id="setup-area" class="pane" open>
+    <summary><h2>Setup</h2></summary>
       <div id="mount-off" class="off" hidden>
         <p id="mount-check"></p>
         <button id="mount-connect" disabled>Connect mount</button>
       </div>
-      <p class="problem" id="mount-error" hidden></p>
       <div id="mount-level" class="off" hidden>
         <p><strong>Tube level when the mount was switched on?</strong> The mount counts from there and cannot feel being turned by hand. If not: level it, switch it off and on, reconnect.</p>
         <button id="level-ok" disabled>Yes, it was level</button>
@@ -86,37 +139,46 @@
         <button id="calibrate-stop" hidden>Stop</button>
         <button id="camera-on" hidden disabled>The camera is attached</button>
       </div>
-      <p class="small" id="mount-error-now"></p>
-      <dl class="angles">
-        <div><dt>Az</dt><dd id="az">-</dd></div>
-        <div><dt>Alt</dt><dd id="alt">-</dd></div>
-      </dl>
-      <div id="pad" class="pad" tabindex="0" role="group" aria-label="Move the mount: hold one arrow key, or two for a diagonal">
-        <button tabindex="-1" data-arrow="UpLeft" class="up-left" aria-label="Up and left" title="Up and left" disabled><svg viewBox="0 0 16 16"><path d="M4 10V4h6M4 4l8 8"/></svg></button>
-        <button tabindex="-1" data-arrow="ArrowUp" class="up" aria-label="Up" title="Up" disabled><svg viewBox="0 0 16 16"><path d="M3 10l5-5 5 5"/></svg></button>
-        <button tabindex="-1" data-arrow="UpRight" class="up-right" aria-label="Up and right" title="Up and right" disabled><svg viewBox="0 0 16 16"><path d="M6 4h6v6M12 4l-8 8"/></svg></button>
-        <button tabindex="-1" data-arrow="ArrowLeft" class="left" aria-label="Left" title="Left" disabled><svg viewBox="0 0 16 16"><path d="M10 3L5 8l5 5"/></svg></button>
-        <button tabindex="-1" data-arrow="ArrowRight" class="right" aria-label="Right" title="Right" disabled><svg viewBox="0 0 16 16"><path d="M6 3l5 5-5 5"/></svg></button>
-        <button tabindex="-1" data-arrow="DownLeft" class="down-left" aria-label="Down and left" title="Down and left" disabled><svg viewBox="0 0 16 16"><path d="M4 6v6h6M4 12l8-8"/></svg></button>
-        <button tabindex="-1" data-arrow="ArrowDown" class="down" aria-label="Down" title="Down" disabled><svg viewBox="0 0 16 16"><path d="M3 6l5 5 5-5"/></svg></button>
-        <button tabindex="-1" data-arrow="DownRight" class="down-right" aria-label="Down and right" title="Down and right" disabled><svg viewBox="0 0 16 16"><path d="M6 12h6V6M12 12L4 4"/></svg></button>
+      <div id="camera-off" class="off" hidden>
+        <p id="camera-check"></p>
+        <button id="camera-connect" disabled>Connect camera</button>
       </div>
-      <p class="small" id="keys-now"></p>
-      <p class="why" id="jog-why"></p>
-      <p id="sun"></p>
-      <p>If it keeps moving after you let go, switch the mount off.</p>
-      <fieldset class="speed">
-        <legend>Speed</legend>
-        <label><input type="radio" name="speed" value="slow" checked disabled> Slow</label>
-        <label><input type="radio" name="speed" value="medium" disabled> Medium</label>
-        <label><input type="radio" name="speed" value="fast" disabled> Fast</label>
-      </fieldset>
-    </div>
-  </aside>
+      <h3>Alignment</h3>
+      <p id="align-text"></p>
+      <ol id="points" class="shots"></ol>
+      <p class="why" id="align-notes"></p>
+      <p class="why" id="align-dust"></p>
+      <div id="align-pattern">
+        <p id="align-settings"></p>
+        <div class="settings">
+          <label>With the tube level, the camera points <select id="default-points" disabled><option value="forward">forward</option><option value="up">straight up</option></select></label>
+          <label>Photos <select id="default-photos" disabled><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="7">7</option><option value="9">9</option></select></label>
+          <label>Lowest photo, degrees up <input id="align-low" type="number" min="30" max="65" step="1" disabled></label>
+        </div>
+        <p class="why" id="align-low-why"></p>
+        <p class="why" id="default-why"></p>
+        <p id="align-advice"></p>
+        <p id="toward-text"></p>
+        <div class="actions">
+          <button id="toward-set" disabled>Photos this way</button>
+          <label>or Az <input id="toward-az" type="number" min="0" max="360" step="1" disabled></label>
+          <button id="toward-clear" hidden disabled>All around</button>
+        </div>
+        <p class="why" id="toward-why"></p>
+        <p id="stood-text"></p>
+        <p class="why" id="wedge-text"></p>
+      </div>
+      <div class="actions">
+        <button id="align-start" disabled>Start alignment</button>
+        <button id="align-retry" hidden disabled>Retry point</button>
+        <button id="align-skip" hidden disabled>Skip point</button>
+        <button id="align-stop" hidden disabled>Stop alignment</button>
+        <span class="why" id="align-why"></span>
+      </div>
+      <p class="why">If you turn the mount by hand, align again: it cannot feel that.</p>
+  </details>
 
-  <section class="work">
     <div class="tabs" role="tablist" aria-label="Task">
-      <button role="tab" id="tab-align" aria-controls="panel-align">Align</button>
       <button role="tab" id="tab-object" aria-controls="panel-object">Object</button>
       <button role="tab" id="tab-queue" aria-controls="panel-queue">Queue</button>
       <button role="tab" id="tab-photos" aria-controls="panel-photos">Photos</button>
@@ -138,31 +200,6 @@
         <button id="back-live" hidden>Show live</button>
       </figcaption>
     </figure>
-
-    <div class="pane" role="tabpanel" id="panel-align" aria-labelledby="tab-align">
-      <p id="align-text"></p>
-      <ol id="points" class="shots"></ol>
-      <p class="why" id="align-notes"></p>
-      <p class="why" id="align-dust"></p>
-      <details id="align-pattern">
-        <summary id="align-settings"></summary>
-        <div class="settings">
-          <label>With the tube level, the camera points <select id="default-points" disabled><option value="forward">forward</option><option value="up">straight up</option></select></label>
-          <label>Photos <select id="default-photos" disabled><option value="3">3: quick, all 3 must succeed</option><option value="4">4, 120° apart</option><option value="5">5, 90° apart</option><option value="7">7, 60° apart</option><option value="9">9, 45° apart</option></select></label>
-          <label>Lowest photo, degrees up <input id="align-low" type="number" min="30" max="65" step="1" disabled></label>
-        </div>
-        <p class="why" id="align-low-why"></p>
-        <p class="why" id="default-why"></p>
-      </details>
-      <div class="actions">
-        <button id="align-start" disabled>Start alignment</button>
-        <button id="align-retry" hidden disabled>Retry point</button>
-        <button id="align-skip" hidden disabled>Skip point</button>
-        <button id="align-stop" hidden disabled>Stop alignment</button>
-        <span class="why" id="align-why"></span>
-      </div>
-      <p class="why">If you turn the mount by hand, align again: it cannot feel that.</p>
-    </div>
 
     <div class="pane" role="tabpanel" id="panel-object" aria-labelledby="tab-object" hidden>
       <label class="search">Search <input id="object-search" type="search" maxlength="100" autocomplete="off" placeholder="M42, Orion, Jupiter"></label>
@@ -239,38 +276,6 @@
     </div>
   </section>
 
-  <aside id="side-camera" class="pane side" aria-labelledby="camera-title">
-    <div class="side-head">
-      <h2 id="camera-title">Camera</h2>
-      <button id="fold-camera" class="fold" aria-controls="body-camera"></button>
-    </div>
-    <div id="body-camera" class="side-body">
-      <div id="camera-off" class="off" hidden>
-        <p id="camera-check"></p>
-        <button id="camera-connect" disabled>Connect camera</button>
-      </div>
-      <p class="problem" id="camera-error" hidden></p>
-      <div id="settings" class="settings">
-        <label>Setup <select id="setup" disabled></select></label>
-        <label>Shutter <select data-key="shutter" disabled></select></label>
-        <label>ISO <select data-key="iso" disabled></select></label>
-        <label>F-stop <select data-key="fnumber" disabled></select></label>
-        <label>White balance <select data-key="wb" disabled></select></label>
-        <label>Focus <select data-key="focus" disabled></select></label>
-        <label>File type <select data-key="format" disabled></select></label>
-        <label>JPEG quality <select data-key="quality" disabled></select></label>
-        <label>Image size <select data-key="size" disabled></select></label>
-      </div>
-      <p class="why" id="settings-why"></p>
-      <p id="lens"></p>
-      <button id="setup-save" hidden>Save setup</button>
-      <form id="setup-form" hidden>
-        <label>Setup name <input id="setup-name" maxlength="40" autocomplete="off"></label>
-        <button type="submit" id="setup-ok">Save</button>
-        <button type="button" id="setup-cancel">Cancel</button>
-      </form>
-    </div>
-  </aside>
 </main>
 </body>
 </html>

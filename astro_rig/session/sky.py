@@ -37,6 +37,13 @@ class FittedModel:
     error_deg: float
     notes: tuple[str, ...]
 
+    @property
+    def stood(self) -> dict:
+        """How the mount stands: the side its base leans to, and how high the camera looks when the mount says 0."""
+        north, east = self.model.rotation[0][2], self.model.rotation[1][2]
+        return {"lean_deg": self.model.tilt_deg, "lean_az": math.degrees(math.atan2(east, north)) % 360.0,
+                "camera_deg": self.model.alt_offset_deg}
+
 
 @dataclass(frozen=True)
 class Follow:
@@ -49,11 +56,13 @@ class Sky:
     """Everything the session asks about the sky. Raises ImportError if a package is missing."""
 
     def __init__(self, place: Place, own: OwnObjects | None = None, camera_up: Callable[[], bool] = lambda: False,
-                 photos: Callable[[], int] = lambda: 5):
+                 photos: Callable[[], int] = lambda: 5,
+                 toward: Callable[[], float | None] = lambda: None):
         from astro_rig import annotate, pointing
         from astro_rig.solving import Solver
         self._place, self._pointing, self._annotate, self._solver = place, pointing, annotate, Solver()
         self._own, self._camera_up, self._photos = own or OwnObjects(), camera_up, photos
+        self._toward = toward
 
     def parts(self) -> dict:
         """As keyword arguments for session.Parts."""
@@ -72,22 +81,25 @@ class Sky:
         return self._solver.solve(jpeg, shot, cancel=cancel, limit_s=limit_s)
 
     def plan(self, now: Position, low_deg: float) -> list[tuple[float, float]]:
-        sun = self._pointing.sun_position(self._site(), self._place.clock())
+        sun, toward = self._pointing.sun_position(self._site(), self._place.clock()), self._toward()
         if self._camera_up():            # the same places in the sky: the camera is 90 - mount altitude up, on the far side
             if sun.alt_deg >= SUN_DOWN_ALT_DEG:
                 raise SessionError(UP_TEXT)
             try:
                 found = self._pointing.up_and_around(*sun, low_deg, UP_HIGH, current_az_deg=now.az_deg,
                                                      current_alt_deg=90.0 - self._pointing.wrap180(now.alt_deg),
-                                                     current_travel_deg=now.travel_deg, count=self._photos())
+                                                     current_travel_deg=now.travel_deg, count=self._photos(),
+                                                     toward_deg=None if toward is None else toward + 180.0)
             except self._pointing.PlanError as exc:
                 raise SessionError(plain(exc, "alignment")) from exc
             return [(p.mount_az, 90.0 - p.mount_alt) for p in found]
         here = dict(current_az_deg=now.az_deg, current_alt_deg=now.alt_deg, current_travel_deg=now.travel_deg)
         try:
             try:
-                found = self._pointing.up_and_around(*sun, low_deg, ALIGN_UP, **here, count=self._photos())
+                found = self._pointing.up_and_around(*sun, low_deg, ALIGN_UP, **here, count=self._photos(), toward_deg=toward)
             except self._pointing.PlanError:
+                if toward is not None:
+                    raise                        # not somewhere else than the person asked for
                 found = self._pointing.choose_points(*sun, ALIGN_LOW, ALIGN_HIGH, **here)
         except self._pointing.PlanError as exc:
             raise SessionError(plain(exc, "alignment")) from exc

@@ -26,7 +26,7 @@ def test_they_are_kept_per_mount_and_camera(tmp_path):
 
 
 @pytest.mark.parametrize("wrong", [{"camera_points": "down"}, {"lowest_deg": 10}, {"lowest_deg": float("nan")},
-                                   {"lowest_deg": True}, {"focal_mm": -1}, {"photos": 6}, {"photos": 5.0}, {"lowest_by_lens": {"20": 5}}, {"lowest_by_lens": 3}, {"setup": 3}])
+                                   {"lowest_deg": True}, {"focal_mm": -1}, {"photos": 6}, {"photos": 5.0}, {"lowest_by_lens": {"20": 5}}, {"lowest_by_lens": 3}, {"stood": {"lean_deg": 1}}, {"stood": 5}, {"setup": 3}])
 def test_wrong_values_are_refused_and_change_nothing(tmp_path, wrong):
     d = Defaults(tmp_path / "d.json")
     d.found("M", "A")

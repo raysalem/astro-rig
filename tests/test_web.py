@@ -44,7 +44,7 @@ def status_where(ws, check, tries=60):
 POSTS = [("/api/stop", None), ("/api/connect", {"device": "mount"}), ("/api/camera/settings", {"changes": {"iso": "auto"}}),
          ("/api/mount/confirm-level", None),
          ("/api/setups/save", {"name": "x"}), ("/api/setups/apply", {"name": "x"}), ("/api/align/start", None),
-         ("/api/align/cancel", None), ("/api/photos/start", {"count": 1}), ("/api/photos/cancel", None),
+         ("/api/align/cancel", None), ("/api/align/toward", {"az_deg": 10}), ("/api/photos/start", {"count": 1}), ("/api/photos/cancel", None),
          ("/api/queue/add", {"name": "M1", "minutes": 1}), ("/api/queue/list", {"text": "M1", "minutes": 1}),
          ("/api/objects/own", {"text": ""}), *((f"/api/queue/row/{a}", {"id": 1}) for a in ("remove", "up", "down", "again")),
          *((f"/api/queue/{a}", None) for a in ("start", "skip", "stop", "clear")),
