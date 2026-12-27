@@ -549,6 +549,18 @@ def test_alignment_runs_at_size_s_and_restores_it(make):
     assert s.snapshot()["alignment"]["error_deg"] == 0.12
 
 
+def test_alignment_says_how_long_it_still_takes(make):
+    s = aligner(make)
+    real = s.alignment._observe
+    s.alignment._observe = lambda p: (time.sleep(0.1), real(p))[1]
+    s.start_alignment()
+    seen = []
+    wait_until(lambda: seen.append((s.alignment.view(), time.monotonic())) or not s.alignment.running)
+    assert s.alignment.state == "done" and seen[-1][0]["left_s"] is None
+    left = [v["left_s"] for v, _ in seen if v["left_s"] is not None]
+    assert 100 < left[0] <= 5 * 28 and left[-1] <= 1                 # a guess first, then what the points really took
+
+
 @pytest.mark.parametrize("own", ["raw+jpeg", "raw"])
 def test_alignment_takes_jpeg_only_and_puts_the_file_type_back(make, own):
     s = aligner(make)

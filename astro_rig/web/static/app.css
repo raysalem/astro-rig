@@ -138,11 +138,14 @@ textarea { width: 100%; max-width: 72ch; padding: var(--space-2) var(--space-3);
   main { grid-template-columns: minmax(0, 1fr); }
   .top { flex-wrap: wrap; position: relative; padding-right: 136px; }
   .version { width: 100%; }
-  .wide, #camera-line { display: none; }       /* the guide says when the camera needs something */
+  .wide { display: none; }
   #mount-line { width: 100%; }
-  #night { position: absolute; right: var(--space-4); bottom: var(--space-2); }
+  #camera-line { padding-right: 0; }
+  #night { position: absolute; right: var(--space-4); top: 60px; }
+  .top { min-height: 112px; }
   .guide ol { gap: var(--space-1) var(--space-3); }
-  .guide li:not(.now) { width: 20px; height: 1.5em; overflow: hidden; }
+  .guide li:not(.now) { font-size: 0; }         /* only the number or the tick */
+  .guide li::before { font-size: var(--text-sm); }
   .guide .now:not(li) { flex-wrap: wrap; }
   .guide p { flex: 1 1 100%; }
   #guide-time { flex: 1 1 100%; }

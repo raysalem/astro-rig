@@ -98,6 +98,7 @@ async function stop() {
   try {
     const { confirmed } = await post("/api/stop", null, AbortSignal.timeout(5000));
     stopFailed = confirmed === false ? before : null;
+    stopped = confirmed === true;
   } catch { stopFailed = before; }
   render();
 }
@@ -299,7 +300,7 @@ const STEPS = 6;
 let guided = null;                 // what the guide shows
 let changedAt = 0;                 // when its button got another meaning
 let endedLast = "queue";           // which of the two ended last
-let stopped = false;               // STOP was confirmed and nothing has started since
+let stopped = false;               // STOP was pressed here and confirmed, and nothing has started since
 const seenMissed = new Set();      // targets not done that the person has seen
 
 const isActive = s => s.calibration.state === "running" || ["running", "waiting"].includes(s.alignment.state)
@@ -309,13 +310,17 @@ function noteChanges(was, now) {
   if (!was) return;
   if (was.queue.state === "running" && now.queue.state !== "running") endedLast = "queue";
   else if (now.queue.state !== "running" && was.centring.state === "running" && now.centring.state !== "running") endedLast = "centring";
-  if (isActive(now)) stopped = false;
-  else if (now.stop.confirmed > was.stop.confirmed) stopped = true;
+  if (isActive(now) && !isActive(was)) stopped = false;
 }
+
+const unsure = s => s.stop.unconfirmed || stopFailed !== null;
+const standsStill = s => !s.mount.moving && !isActive(s) && !s.stop.running && !unsure(s);
 
 // The word after "Mount:". A fast move and following the sky must never look the same.
 function doing(s) {
   if (s.mount.state !== "ready") return DEVICE[s.mount.state];
+  if (unsure(s)) return "stop not confirmed";
+  if (s.stop.running) return "stopping";
   if (s.calibration.state === "running") return "calibrating";
   if (s.alignment.state === "running") return "aligning";
   if (s.centring.state === "running") return `going to ${s.centring.name}`;
@@ -329,7 +334,8 @@ const about = left => left == null ? "" : left <= 5 ? "nearly done" : left >= 90
 
 function guide(s) {
   const { mount, camera, calibration: c, alignment: a, centring: o, following: f, sequence: p, queue: q, place } = s;
-  const still = stopped && !mount.moving ? "Stopped. The mount stands still. " : "";
+  const still = stopped && standsStill(s) ? "Stopped. The mount stands still. " : "";
+  const follows = f.state === "running";
   const button = (text, id, tab) => ({ text, id, tab });
   const say = (step, text, more = {}) => ({ step, text, time: "", bar: null, go: null, other: null, ...more });
 
@@ -341,7 +347,7 @@ function guide(s) {
 
   if (mount.calibrate && c.state === "running") return say(3, `Calibrating: ${c.step}. The mount moves by itself. Stay near its switch.`,
     { time: [c.n ? `Check ${c.n} of ${c.of}` : "", about(c.left_s)].filter(Boolean).join(", "), bar: Math.max(0, c.n - 1) / c.of });
-  if (mount.calibrate && c.state !== "done") return say(3, still + (c.state === "failed" ? `Not calibrated. ${c.message} Check that nothing blocks or pulls on the mount, then try again. ` : "")
+  if (mount.calibrate && c.state !== "done") return say(3, still + (c.state === "failed" ? `Not calibrated. ${c.message} Check that nothing blocks or pulls on the mount, then try again. ` : c.message && c.message !== "Stopped." ? `${c.message} ` : "")
     + "Camera off the mount, space around it free? It will move by itself, at most 5° each way.",
     { time: "takes about 1 min", go: button(c.state === "failed" ? "Camera is off: calibrate again" : "Camera is off: calibrate", "calibrate") });
 
@@ -361,27 +367,27 @@ function guide(s) {
   if (o.state === "running") return say(6, `Going to ${o.name}. The mount moves by itself.`,
     { time: o.points.length ? `Photo ${o.points.at(-1).n} of at most 3: ${STATES[o.points.at(-1).state]}` : "" });
   if (p.state === "running") return say(6, `Taking photos${f.state === "running" ? ` of ${f.name || "the sky"} while the mount follows` : ""}.`,
-    { time: `${p.taken} of ${p.count} taken`, bar: p.taken / p.count, other: button("Stop photos", "photo-stop") });
+    { time: `${p.taken} of ${p.count} taken`, bar: p.count ? p.taken / p.count : null, other: button("Stop photos", "photo-stop") });
 
   if (camera.state === "connecting") return say(4, "Connecting the camera.");
-  if (camera.state !== "ready") return say(4, still + (camera.state === "lost" ? `The camera does not answer. ${CHECK.camera}`
+  if (camera.state !== "ready") return say(4, still + (follows ? `The mount still follows ${f.name || "the sky"}. ` : "") + (camera.state === "lost" ? `The camera does not answer. ${CHECK.camera}`
     : `${mount.calibrate && !mount.camera_on ? "Calibrated. Put the camera on without turning the mount, and plug in its cable. " : ""}${CHECK.camera}`),
-    { go: button("Connect camera", "camera-connect") });
+    { go: button("Connect camera", "camera-connect"), other: follows ? button("Stop following", "follow") : null });
   if (mount.calibrate && !mount.camera_on) return say(4, "Is the camera on the mount, tight, with its cables free to turn?", { go: button("The camera is attached", "camera-on") });
 
   if (a.state !== "done") {
     if (!place.site) return say(5, "Where are you? The sky depends on it.", { go: button("Enter site", "site-change", "align") });
-    if (!place.time_ok) return say(5, `${$("time-text").textContent} Is that right? If not, correct the computer's clock first.`, { go: button("The time is right", "time-ok", "align") });
+    if (!place.time_ok) return say(5, `It is ${new Date(place.now).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })} (${zone(new Date(place.now))}). Is that right? If not, correct the computer's clock first.`, { go: button("The time is right", "time-ok", "align") });
     return say(5, still + (a.state === "failed" ? `Not aligned. ${a.message} ` : a.state !== "cancelled" && a.message ? `${a.message} ` : "")
       + "Align to the stars. The mount moves by itself and takes photos in several directions.",
       { time: "takes about 2 to 3 min", go: button("Start alignment", "align-start", "align") });
   }
 
-  if (f.state === "running") return say(6, `The mount follows ${f.name || "the sky"}. Take photos, or stop following before the queue or another object.`,
+  if (follows) return say(6, `The mount follows ${f.name || "the sky"}. Take photos, or stop following before the queue or another object.`,
     { go: button("Take photos", "object-photos"), other: button("Stop following", "follow") });
   const waiting = q.targets.filter(t => t.state === "waiting"), left = waiting.reduce((sum, t) => sum + t.minutes * 60 - t.spent_s, 0);
   const news = endedLast === "centring" ? (o.state === "failed" ? `Did not reach ${o.name}: ${o.message} ` : "")
-    : q.state === "failed" ? `The queue stopped: ${q.message} ` : q.state === "done" ? `The queue has ended: ${q.message}. The mount stands still. ` : "";
+    : q.state === "failed" ? `The queue stopped: ${q.message} ` : q.state === "done" ? `The queue has ended: ${q.message}. ${standsStill(s) && !still ? "The mount stands still. " : ""}` : "";
   const trouble = f.state === "failed" && !news ? `Following stopped: ${f.message} ` : "";
   if (waiting.length) {
     const on = waiting[0].spent_s > 0;
@@ -401,7 +407,7 @@ function guideQueue(s, say, button) {
   const then = waiting.length ? ` Next: ${waiting[0].name}.` : " It is the last one.";
   const total = here + waiting.reduce((sum, t) => sum + t.minutes * 60 - t.spent_s, 0);
   const end = `all done after ${new Date(Date.now() + total * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
-  const more = { other: button("Skip target", "queue-skip"), bar: now.spent_s / (now.minutes * 60) };
+  const more = { other: { ...button("Skip target", "queue-skip"), of: now.id }, bar: now.spent_s / (now.minutes * 60) };
   if (now.state === "photos") return say(6, `Taking photos of ${now.name}${f.state === "running" ? " while the mount follows it" : ""}.${then}`,
     { ...more, time: `${clock(Math.max(0, Math.round(here)))} left here, ${end}` });
   const photo = o.state === "running" && o.points.at(-1);
@@ -412,7 +418,7 @@ function guideQueue(s, say, button) {
 function renderGuide(up) {
   toggle("guide", up);
   if (!up) { guided = null; return; }
-  const g = guide(status), key = x => JSON.stringify([x?.go?.id, x?.other?.id]);
+  const g = guide(status), key = x => JSON.stringify([x?.go?.id, x?.other?.id, x?.other?.of]);
   if (key(g) !== key(guided)) { changedAt = performance.now(); setTimeout(render, 1050); }
   guided = g;
   const settled = performance.now() - changedAt >= 1000;           // a double click must not press the next step too
@@ -431,6 +437,7 @@ function renderGuide(up) {
   }
   toggle("guide-bar", g.bar != null);
   $("guide-bar").value = g.bar ?? 0;
+  for (const t of status.queue.targets) if (t.state !== "failed") seenMissed.delete(t.id);        // tried again
   const missed = status.queue.targets.filter(t => t.state === "failed" && !seenMissed.has(t.id));
   toggle("guide-missed", missed.length > 0);
   show("guide-missed-text", missed.length ? `Not done: ${missed.map(t => `${t.name} (${t.reason.replace(/\.$/, "")})`).join(", ")}. "Again" in the queue tries once more.` : "");

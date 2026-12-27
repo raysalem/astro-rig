@@ -281,7 +281,7 @@ def test_stack_and_single_photos(page):
     wait_until(lambda: s.stacking.view()["state"] == "done", 20)
     wait_until(lambda: "58 of 60 photos used" in text("stack-text"))
     stack = s.stacking.view()
-    wait_until(lambda: src() == f"/api/photos/{stack['labelled']}.jpg")             # the final stack, with names
+    wait_until(lambda: src() == f"/api/photos/{stack['labelled']}.jpg", 10)         # the final stack, with names
     assert text("view-caption") == "Stack of 58 photos"
     wait_until(lambda: page.js("document.querySelectorAll('#photos li').length") == 60)       # more than the status has
     photos = s.sequence.listing()["photos"]
@@ -449,6 +449,7 @@ GUIDE = """(changes => { const was = status, merge = (a, b) => { const out = { .
       alignment: { state: "done", message: "", points: [], left_s: null }, centring: { state: "idle", name: "", message: "", points: [] },
       following: { state: "idle", name: "", message: "" }, sequence: { state: "idle", taken: 0, count: 0 },
       queue: { state: "idle", message: "", targets: [], waits_for_page: false }, place: { site: { lat_deg: 1, lon_deg: 1, height_m: 0 }, time_ok: true } };
+    base.stop = { unconfirmed: false, running: false };
     const s = merge(merge(was, base), changes), g = guide(s);
     return [g.step, doing(s), g.text, g.time, g.go?.id ?? "", g.other?.id ?? ""]; })"""
 
@@ -494,6 +495,15 @@ def targets(*rows):
     ({"following": {"state": "running", "name": "M1"}, "mount": {"moving": True}}, 6, "following M1", "The mount follows M1.", "", "object-photos", "follow"),
     ({"centring": {"state": "running", "name": "M1"}}, 6, "going to M1", "Going to M1.", "", "", ""),
     ({"sequence": {"state": "running", "taken": 2, "count": 5}}, 6, "ready, standing still", "Taking photos.", "2 of 5 taken", "", "photo-stop"),
+    ({"queue": {"state": "done", "message": "1 done"}, "mount": {"held": {"az": 1, "alt": 0}}}, 6, "moving by arrow",
+     "The queue has ended: 1 done. Add more", "", "queue-find", "list-open"),
+    ({"queue": {"state": "done", "message": "1 done"}, "stop": {"unconfirmed": True}}, 6, "stop not confirmed", "The queue has ended: 1 done. Add more",
+     "", "queue-find", "list-open"),
+    ({"stop": {"running": True}}, 6, "stopping", "Aligned.", "", "queue-find", "list-open"),
+    ({"camera": {"state": "lost"}, "following": {"state": "running", "name": "M1"}, "mount": {"moving": True}}, 4, "following M1",
+     "The mount still follows M1. The camera does not answer", "", "camera-connect", "follow"),
+    ({"calibration": {"state": "idle", "message": "The mount was not where it should be."}}, 3, "ready, standing still",
+     "The mount was not where it should be. Camera off", "takes about 1 min", "calibrate", ""),
     ({"mount": {"moving": True}}, 6, "moving", "Aligned.", "", "queue-find", "list-open"),
 ])
 def test_the_guide_says_what_happens_and_the_one_next_step(page, changes, step, mount, said, time_, go, other):
@@ -536,8 +546,34 @@ def test_a_target_that_was_not_done_stays_on_top_until_it_was_seen(page):
         assert page.js("document.querySelector('#guide-missed-text').textContent").startswith("Not done: M31 (It is too low).")
         page.js("document.querySelector('#guide-missed-ok').click()")
         assert hidden()
+        s.queue.again(s.queue.targets[0].id)                                       # and it fails once more
+        wait_until(lambda: page.js("status.queue.targets[0].state") == "waiting")
+        s.queue.targets[0].state = "failed"
+        wait_until(lambda: not hidden())
     finally:
         s.queue.remove(s.queue.targets[0].id)
+
+
+def test_what_the_guide_remembers(page):
+    got = page.js("""(() => { const was = [stopped, endedLast, stopFailed], idle = status;
+      const run = (key, state) => ({ ...idle, [key]: { ...idle[key], state, message: "why", name: "M1" } });
+      const base = { ...idle, mount: { ...idle.mount, moving: false, held: null }, stop: { unconfirmed: false, running: false } }, seen = [];
+      try {
+        stopFailed = null; stopped = true;
+        noteChanges(run("queue", "running"), run("queue", "running")); seen.push(stopped);       // still winding down after STOP
+        seen.push(guide(base).text.startsWith("Stopped."), guide({ ...base, mount: { ...base.mount, moving: true } }).text.startsWith("Stopped."),
+                  guide({ ...base, stop: { unconfirmed: true } }).text.startsWith("Stopped."));
+        noteChanges(idle, run("centring", "running")); seen.push(stopped);
+        noteChanges(run("centring", "running"), run("centring", "failed")); seen.push(endedLast);
+        noteChanges(run("queue", "running"), run("queue", "done")); seen.push(endedLast);
+        return seen;
+      } finally { [stopped, endedLast, stopFailed] = was; } })()""")
+    assert got == [True, True, False, False, False, "centring", "queue"]
+
+
+def test_stop_is_answered_in_the_guide(page):
+    page.js("document.querySelector('#stop').click()")
+    wait_until(lambda: "Stopped. The mount stands still." in page.js("document.querySelector('#guide-text').textContent"))
 
 
 def test_the_calibration_step(page):
