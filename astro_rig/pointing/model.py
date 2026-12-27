@@ -295,6 +295,9 @@ def fit(points: Sequence[Point], max_rms_deg: float = MAX_RMS_DEG) -> AlignmentM
                        "that the mount was not pushed, the site and clock are right and the optic "
                        "started level, then align again")
 
+    if abs(wrap180(math.degrees(sol.offset))) > 135.0:     # turned over by half a turn is the same as a mirrored azimuth
+        raise FitError("the mount's azimuth seems to count the other way round from the sky's")
+
     pred = _optic(az, alt, sol.offset, sol.cone) @ sol.R.T
     errors = tuple(float(e) for e in _angles_between(pred, sky))
     notes = [f"point {i + 1} left out: it is {errors[i]:.2f} degrees from where the others put it"
