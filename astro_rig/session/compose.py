@@ -6,6 +6,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from .defaults import Defaults
 from .place import Clock, Place, Site
 from .session import Parts, Session
 from .sky import Sky
@@ -47,24 +48,25 @@ def _real_parts(data_dir: Path) -> Parts:
         except ImportError as exc:
             raise SessionError(f"The camera part cannot be loaded: {exc}") from exc
         return SonyCamera()
-    place = Place(data_dir / "site.json")
-    sky = _SkyLater(place, data_dir / OWN_OBJECTS)
+    place, defaults = Place(data_dir / "site.json"), Defaults(data_dir / "defaults.json")
+    sky = _SkyLater(place, data_dir / OWN_OBJECTS, lambda: defaults.camera_up)
     return Parts(open_mount, open_camera, solve=sky.solve, label=sky.label, plan=sky.plan, sun_check=sky.sun_check,
-                 fit_model=sky.fit_model, objects=sky, follow=sky.follow, new_stack=_new_stack, place=place,
+                 fit_model=sky.fit_model, objects=sky, follow=sky.follow, new_stack=_new_stack, place=place, defaults=defaults,
                  check_dust=_check_dust, mark_dust=_mark_dust, setups=_setups(data_dir), sun_alt=_sun_alt, calibrate=True)
 
 
 class _SkyLater:
     """Sky, loaded when something first asks for it: loading takes long, and arrows must work without it."""
 
-    def __init__(self, place: Place, own: Path):
+    def __init__(self, place: Place, own: Path, camera_up):
         self._place, self._own, self._sky, self._once = place, own, None, threading.Lock()
+        self._camera_up = camera_up
 
     def _loaded(self) -> Sky:
         with self._once:
             if self._sky is None:
                 try:
-                    self._sky = Sky(self._place, OwnObjects(self._own))
+                    self._sky = Sky(self._place, OwnObjects(self._own), self._camera_up)
                 except ImportError as exc:
                     raise SessionError(f"Star solving cannot be loaded: {exc}") from exc
             return self._sky
@@ -134,17 +136,17 @@ def simulated_parts(data_dir: Path, **mount_options) -> Parts:
         sky = None if blocked else _simulated_sky(clock, lambda: opened[0].port.angles() if opened else (0.0, 0.0))
         return SimCamera(sky=sky, clock=clock)
 
-    place = Place(site=SIM_SITE, clock=clock)
+    place, defaults = Place(site=SIM_SITE, clock=clock), Defaults()
     blocked, solving = "", {}
     try:
         from astro_rig.solving import HIPPARCOS, missing
         if missing([HIPPARCOS]):
             blocked = NO_CATALOGUE
         else:
-            solving = {**Sky(place, OwnObjects(data_dir / OWN_OBJECTS)).parts(), "new_stack": _new_stack}
+            solving = {**Sky(place, OwnObjects(data_dir / OWN_OBJECTS), lambda: defaults.camera_up).parts(), "new_stack": _new_stack}
     except ImportError as exc:
         blocked = f"Star solving cannot be loaded: {exc}"
-    return Parts(open_mount, open_camera, **solving, sun_alt=_sun_alt, place=place, align_blocked=blocked, calibrate=True,
+    return Parts(open_mount, open_camera, **solving, sun_alt=_sun_alt, place=place, defaults=defaults, align_blocked=blocked, calibrate=True,
                  check_dust=_check_dust, mark_dust=_mark_dust, setups=_setups(data_dir), simulated=True)
 
 

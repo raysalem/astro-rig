@@ -47,7 +47,11 @@ def test_the_order_of_the_start_up(rig):
         s.confirm_camera()
     s.start_calibration()
     assert "calibrated" in s.reasons()["jog"] and s.camera.state == "off"
-    wait_until(lambda: not s.calibration.running, 60)
+    seen = []
+    wait_until(lambda: seen.append(s.snapshot()["calibration"]) or not s.calibration.running, 60)
+    left = [v["left_s"] for v in seen if v["state"] == "running"]
+    assert left[0] > 50 and left[-1] < 10 and all(b <= a for a, b in zip(left, left[1:]))      # only ever less
+    assert {v["n"] for v in seen if v["n"]} == set(range(1, 9)) and seen[-1]["left_s"] is None
     c = s.snapshot()["calibration"]
     assert c["state"] == "done", c
     assert len(c["checks"]) == 8 and all(k["ok"] and k["error_deg"] <= k["limit_deg"] for k in c["checks"])
@@ -121,13 +125,15 @@ def test_one_lost_reply_does_not_cost_the_start_up(rig, monkeypatch):
     assert not s._camera_on and s.calibration.state == "idle"
 
 
-def test_the_camera_has_to_be_off(rig):
+def test_by_day_the_camera_has_to_be_off(rig):
     s = rig
     s.confirm_level()
     s.connect("camera").result(10)
-    s.parts = dataclasses.replace(s.parts, simulated=False)
-    assert "Unplug" in s.reasons()["calibrate"]
-    with pytest.raises(SessionError, match="Unplug"):
+    s._look_at_sun.set()
+    s.parts = dataclasses.replace(s.parts, sun_alt=lambda *_: 10.0)
+    wait_until(lambda: s.sun == "up", 5)
+    assert "unplug" in s.reasons()["calibrate"]
+    with pytest.raises(SessionError, match="unplug"):
         s.start_calibration()
     s.camera.state = "off"
     s.calibration.state = "running"
@@ -136,17 +142,16 @@ def test_the_camera_has_to_be_off(rig):
     s.calibration.state = "idle"
 
 
-def test_a_simulated_camera_comes_off_by_itself(rig):
-    s = rig
+def test_by_night_the_camera_stays_on_and_the_sun_is_checked(rig, monkeypatch):
+    s, asked = rig, []
     s.confirm_level()
     s.connect("camera").result(10)
-    assert s.reasons()["calibrate"] == ""
-    s.start_calibration()
-    assert s.camera.state == "lost" and s.calibration.running
-    s.stop().result(5)
-    wait_until(lambda: not s.calibration.running, 5)
-    s.connect("camera").result(10)
-    assert s.camera.state == "ready"
+    wait_until(lambda: s.sun == "down", 10)
+    s.parts = dataclasses.replace(s.parts, sun_check=lambda *way: asked.append(way) or "")
+    c = calibrate(s)
+    assert c["state"] == "done" and s.camera.state == "ready" and s.snapshot()["mount"]["camera_on"]
+    assert len(asked) >= 8                                 # five times following and three GoTos
+    assert s.reasons()["align"] == ""                      # nothing else to confirm
 
 
 def test_a_late_start_is_no_error(rig, monkeypatch):

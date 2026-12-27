@@ -75,6 +75,13 @@ class Align(BaseModel):
     low_deg: float | None = None
 
 
+class DefaultValues(BaseModel):
+    """What is left out stays as it is."""
+    camera_points: Literal["forward", "up"] | None = None
+    lowest_deg: float | None = None              # null: what suits the lens
+    setup: str | None = Field(None, max_length=100)
+
+
 class Choice(BaseModel):
     n: int
     use: bool | None
@@ -195,6 +202,12 @@ def create_app(session: Session, version: str, port: int = PORT) -> FastAPI:
             session.stop("Alignment was stopped.")
         else:
             session.alignment.answer(action)
+        return {}
+
+    @app.post("/api/defaults")
+    async def defaults(body: DefaultValues):
+        given = {k: v for k, v in body.model_dump(exclude_unset=True).items() if v is not None or k == "lowest_deg"}
+        await asyncio.to_thread(session.save_defaults, given)
         return {}
 
     @app.post("/api/site")

@@ -50,7 +50,7 @@ POSTS = [("/api/stop", None), ("/api/connect", {"device": "mount"}), ("/api/came
          *((f"/api/queue/{a}", None) for a in ("start", "skip", "stop", "clear")),
          ("/api/site", {"lat_deg": 1, "lon_deg": 2}), ("/api/time/confirm", None), ("/api/object/start", {"name": "M1"}),
          ("/api/stack/choose", {"n": 1, "use": True}),
-         ("/api/mount/calibrate", None), ("/api/mount/confirm-camera", None), ("/api/follow/start", None),
+         ("/api/mount/calibrate", None), ("/api/defaults", {"camera_points": "up"}), ("/api/mount/confirm-camera", None), ("/api/follow/start", None),
          ("/api/follow/stop", None)]
 
 

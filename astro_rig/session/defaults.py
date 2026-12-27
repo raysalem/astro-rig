@@ -1,0 +1,91 @@
+"""What the user set once for this mount and camera, kept in the data folder and used again at the next start."""
+from __future__ import annotations
+
+import json
+import math
+import os
+from pathlib import Path
+
+from .runs import LOW_MAX, LOW_MIN
+from .worker import SessionError
+
+FORWARD, UP = "forward", "up"      # where the camera looks while the tube is level
+FACTORY = {"camera_points": FORWARD, "lowest_deg": None, "setup": "", "focal_mm": None}
+
+
+def _checked(values: dict) -> dict:
+    """Only what this program knows, each value of the right kind. Raises SessionError."""
+    v = {**FACTORY, **{k: x for k, x in values.items() if k in FACTORY}}
+    low, focal = v["lowest_deg"], v["focal_mm"]
+    if v["camera_points"] not in (FORWARD, UP):
+        raise SessionError("The camera points forward or up while the tube is level.")
+    if low is not None and not (_number(low) and LOW_MIN <= low <= LOW_MAX):
+        raise SessionError(f"The lowest photo can be {LOW_MIN:g} to {LOW_MAX:g} degrees up.")
+    if focal is not None and not (_number(focal) and focal > 0) or not isinstance(v["setup"], str):
+        raise SessionError("The saved defaults are not readable.")
+    return v
+
+
+def _number(x) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+class Defaults:
+    """`file` None: nothing is kept. Until both devices are connected the ones used last count."""
+
+    def __init__(self, file: Path | None = None):
+        self._file, self._all, self._last, self.problem = file, {}, "", ""
+        self.mount = self.camera = ""
+        if file is not None and file.exists():
+            try:
+                saved = json.loads(file.read_text(encoding="utf-8"))
+                self._all = {str(k): _checked(v) for k, v in saved["hardware"].items()}
+                self._last = str(saved["last"])
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, SessionError):
+                self._all, self._last = {}, ""
+                self.problem = "The saved defaults could not be read. Set them again."
+
+    @property
+    def key(self) -> str:
+        return f"{self.mount} + {self.camera}" if self.mount and self.camera else self._last
+
+    @property
+    def values(self) -> dict:
+        return self._all.get(self.key, FACTORY)
+
+    @property
+    def camera_up(self) -> bool:
+        return self.values["camera_points"] == UP
+
+    def found(self, mount: str = "", camera: str = "") -> None:
+        self.mount, self.camera = mount or self.mount, camera or self.camera
+
+    def save(self, changes: dict) -> None:
+        if not (self.mount and self.camera):
+            raise SessionError("Connect the mount and the camera first: the defaults are kept for these two.")
+        self._write(_checked({**self.values, **changes}))
+
+    def remember_focal(self, focal_mm: float | None) -> None:
+        """So that the next start knows the lens before the first photo. Never worth an error."""
+        if self.mount and self.camera and focal_mm and focal_mm != self.values["focal_mm"]:
+            try:
+                self._write(_checked({**self.values, "focal_mm": focal_mm}))
+            except SessionError as exc:
+                self.problem = str(exc)
+
+    def _write(self, values: dict) -> None:
+        key = self.key
+        everything = {**self._all, key: values}
+        if self._file is not None:
+            try:
+                self._file.parent.mkdir(parents=True, exist_ok=True)
+                fresh = self._file.with_suffix(".new")
+                fresh.write_text(json.dumps({"last": key, "hardware": everything}, indent=1), encoding="utf-8")
+                os.replace(fresh, self._file)
+            except OSError as exc:
+                raise SessionError(f"The defaults could not be saved: {exc.strerror}.") from None
+        self._all, self._last, self.problem = everything, key, ""
+
+    def view(self) -> dict:
+        return {**self.values, "hardware": self.key, "saved": self.key in self._all, "problem": self.problem,
+                "ready": bool(self.mount and self.camera)}

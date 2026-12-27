@@ -351,6 +351,9 @@ class _Dust:
     stop: threading.Event = field(default_factory=threading.Event)   # set when this alignment is forgotten
 
 
+POINT_S = 28.0             # about, until the first point was timed
+
+
 class Alignment(_SkyRun):
     def __init__(self, rig: Rig, photos: PhotoStore, solve: Solve | None, fit_model: FitModel | None,
                  label: Label | None, plan: Plan, clock: Clock, blocked: str, settle_s: float,
@@ -360,6 +363,8 @@ class Alignment(_SkyRun):
         self._low = LOW_UNKNOWN
         self._one_solve = threading.Lock()       # one at a time: solving is heavy work next to a moving mount
         self._choice: str | None = None
+        self._times: list[float] = []            # seconds of each finished try
+        self._since = 0.0                        # start of the current one
         self._cond = threading.Condition()
         self.model: Fitted | None = None
         self._check_dust, self._mark_dust = check_dust, mark_dust
@@ -439,16 +444,25 @@ class Alignment(_SkyRun):
         with self._cond:
             self._cond.notify_all()
 
+    def _left_s(self) -> int:
+        """About; from the points so far. Not while it waits for an answer."""
+        times, points = list(self._times), list(self.points)
+        each = sum(times) / len(times) if times else POINT_S
+        left = sum(p.state in ("waiting", "moving", "settling", "photo") for p in points)     # solving goes on beside
+        return round(max(0, left - 1) * each + (max(0.0, each - (time.monotonic() - self._since)) if left else 0))
+
     def view(self) -> dict:
         dust = self._dust
         return {"state": self.state, "message": self.message, "settings_error": self.settings_error,
                 "dust": dust and {"state": dust.state, "text": dust.text, "photo": dust.photo},
                 "points": [p.view() for p in list(self.points)],
                 "error_deg": self.model.error_deg if self.model else None,
+                "left_s": self._left_s() if self.state == "running" and self.points else None,
                 "notes": list(self.model.notes) if self.model else []}
 
     def _work(self, original):
         now = wait_for(self.rig.position(), self.cancel_event)
+        self._times, self._since = [], time.monotonic()
         self.points = [_Point(i, *target) for i, target in enumerate(self._plan(now, self._low), 1)]
         self._small_jpeg(original)
         solving: list[tuple[_Point, tuple[SolvedPoint, Future]]] = []
@@ -493,12 +507,15 @@ class Alignment(_SkyRun):
             return self._choice
 
     def _photo(self, p: _Point) -> tuple[SolvedPoint, Future] | None:
+        self._since = time.monotonic()
         try:
             return self._take(p)
         except Cancelled:
             raise
         except SessionError:
             return None                          # the point says why
+        finally:
+            self._times = [*self._times, time.monotonic() - self._since]
 
     def _finish(self, p: _Point, taken: tuple[SolvedPoint, Future]) -> None:
         """A photo that was not solved is left out; the point says why."""

@@ -1,4 +1,4 @@
-"""The mount proves itself after every connection, before the camera is on it.
+"""The mount proves itself after every connection. The camera may be on it while the Sun is down.
 
 Every move the program relies on is made once, small, and measured with the motors' own position counters. That finds a
 wrong direction or speed, a motor that is stuck or slips past a stop, and a bad connection. It cannot see play in the
@@ -21,6 +21,7 @@ FOLLOW_DEG_S = 60 / 3600          # four times the sky
 FOLLOW_S, SETTLE_S = 7.0, 4.0     # the error counts once the motors have caught up with the path
 GOTO_DEG = 5.0
 STOP_AFTER_S = 1.2                # into a GoTo of 2.8 s, at full speed
+STEPS_S = (8.0,) * 5 + (7.0,) * 3  # about, for the time left: five times following, GoTo, stop, GoTo back
 HIGH_DEG, FAR_DEG = 60.0, 200.0   # from here on the GoTo goes down, or back towards the start of the cable
 
 
@@ -46,18 +47,31 @@ def apart(a: Position, az: float, alt: float) -> float:
 class Calibration(_Run):
     def __init__(self, rig, photos):
         super().__init__(rig, photos)
+        self._bare = True
         self.checks: list[Check] = []
         self.step = ""
+        self._at = (0, 0.0)                      # number of the step, and when it began
 
-    def start(self) -> None:
-        self.checks, self.step = [], "Starting"
+    def start(self, bare: bool = True) -> None:
+        """bare: no camera is on the mount, so the Sun does not matter."""
+        self._bare = bare
+        self.checks, self.step, self._at = [], "Starting", (0, time.monotonic())
         self._launch()
 
     def _drop(self) -> None:
         self.checks = []
 
+    def _next(self, name: str) -> None:
+        self.step, self._at = name, (self._at[0] + 1, time.monotonic())
+
+    def _left_s(self) -> int:
+        n, since = self._at
+        now = max(0.0, STEPS_S[n - 1] - (time.monotonic() - since)) if n else 0.0
+        return round(now + sum(STEPS_S[n:]))
+
     def view(self) -> dict:
         return {"state": self.state, "message": self.message, "step": self.step if self.running else "",
+                "n": self._at[0], "of": len(STEPS_S), "left_s": self._left_s() if self.running else None,
                 "checks": [c.view() for c in list(self.checks)]}
 
     def _work(self, original):
@@ -79,7 +93,7 @@ class Calibration(_Run):
         return wait_for(self.rig.position(), self.cancel_event)
 
     def _follow(self, name: str, az_deg_s: float, alt_deg_s: float) -> None:
-        self.step = name
+        self._next(name)
         start, began, end, worst = self._here(), None, threading.Event(), 0.0
 
         def path(ahead_s: float) -> tuple[float, float]:
@@ -88,7 +102,7 @@ class Calibration(_Run):
                 began = time.monotonic()
             t = time.monotonic() - began + ahead_s
             return (start.az_deg + az_deg_s * t) % 360.0, start.alt_deg + alt_deg_s * t
-        fut, seen = self.rig.track(path, end, bare=True), 0
+        fut, seen = self.rig.track(path, end, bare=self._bare), 0
         try:
             while (began is None or time.monotonic() - began < FOLLOW_S) and not fut.done():
                 if self.cancel_event.wait(0.2):
@@ -109,15 +123,16 @@ class Calibration(_Run):
         self._stands(name)
 
     def _goto(self, name: str, az: float, alt: float) -> None:
-        self.step = name
-        wait_for(self.rig.goto(az, alt, self.cancel_event, bare=True), self.cancel_event)
+        self._next(name)
+        wait_for(self.rig.goto(az, alt, self.cancel_event, bare=self._bare), self.cancel_event)
         self._keep(Check(name, apart(self._here(), az, alt), GOTO_LIMIT_DEG))
         self._stands(name)
 
     def _stop_midway(self, home: Position) -> None:
         """The stop that matters most is the one at full speed."""
-        self.step, start, end = "Stopping a GoTo halfway", self._here(), threading.Event()
-        fut = self.rig.goto(home.az_deg, home.alt_deg, end, bare=True)
+        self._next("Stopping a GoTo halfway")
+        start, end = self._here(), threading.Event()
+        fut = self.rig.goto(home.az_deg, home.alt_deg, end, bare=self._bare)
         try:
             if self.cancel_event.wait(STOP_AFTER_S):
                 raise Cancelled("Stopped.")

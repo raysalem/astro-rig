@@ -114,7 +114,7 @@ def _solve(az, alt, sky, terms: tuple[str, ...]) -> _Solution:
     x = np.zeros(sum(free))
     if free[0]:                  # the altitude zero can be far off: start from the best coarse guess
         starts = []
-        for guess in np.radians(np.arange(-60, 61, 10)):
+        for guess in np.radians(np.arange(-120, 121, 10)):
             trial = x.copy()
             trial[0] = guess
             starts.append((np.sum(residual(trial)[0] ** 2), guess))
@@ -218,6 +218,10 @@ class AlignmentModel:
         """How far the mount's vertical axis is from vertical."""
         return float(_angles_between(np.array(self.rotation)[:, 2], np.array([0.0, 0.0, 1.0])))
 
+    @property
+    def looks_up(self) -> bool:
+        return self.alt_offset_deg > 45.0
+
     def mount_to_sky(self, mount_az: float, mount_alt: float) -> tuple[float, float]:
         m = _optic(np.radians([mount_az]), np.radians([wrap180(mount_alt)]),
                    math.radians(self.alt_offset_deg), math.radians(self.cone_deg))[0]
@@ -225,8 +229,10 @@ class AlignmentModel:
         return wrap360(math.degrees(math.atan2(e, n))), math.degrees(math.atan2(up, math.hypot(n, e)))
 
     def sky_to_mount(self, sky_az: float, sky_alt: float, near_az: float = 0.0) -> MountTarget:
-        """Mount angles that put the optic on a sky position (the not-flipped-over solution).
+        """Mount angles that put the optic on a sky position.
 
+        Of the two solutions the one within the mount's reach: with a camera that looks up while the mount says 0
+        that is the one past the mount's zenith, where a higher mount means a lower camera.
         Within ZENITH_DEG of the mount's own zenith any azimuth does, so `near_az` (give the
         current mount azimuth) is returned and nothing spins.
         """
@@ -235,6 +241,8 @@ class AlignmentModel:
         s = z / math.cos(cone)
         exact = abs(s) <= 1.0 + 1e-12
         total = math.asin(max(-1.0, min(1.0, s)))
+        if self.looks_up:
+            total = math.pi - total
         az_free = math.degrees(math.atan2(math.hypot(x, y), abs(z))) < ZENITH_DEG
         if az_free:
             az = near_az

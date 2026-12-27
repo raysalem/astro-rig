@@ -25,6 +25,8 @@ SKY_DEG_S = 15.041 / 3600
 CORNER_PX, SMEAR_PX = 5711, 4.0        # half the diagonal of 61 million pixels; about what the NPF rule allows
 LONGEST_S = 30.0
 LABEL_WIDTH = 640                      # about as wide as the page shows it: the names keep their size, so they can be read
+UP_TEXT = "With the camera pointing up the mount moves only while the Sun is down."
+UP_HIGH = 88.0                         # straight up, for a camera that looks up when the mount says 0
 SUN_TEXT = "Not moved: the way there may come too close to the Sun."
 
 
@@ -46,11 +48,11 @@ class Follow:
 class Sky:
     """Everything the session asks about the sky. Raises ImportError if a package is missing."""
 
-    def __init__(self, place: Place, own: OwnObjects | None = None):
+    def __init__(self, place: Place, own: OwnObjects | None = None, camera_up: Callable[[], bool] = lambda: False):
         from astro_rig import annotate, pointing
         from astro_rig.solving import Solver
         self._place, self._pointing, self._annotate, self._solver = place, pointing, annotate, Solver()
-        self._own = own or OwnObjects()
+        self._own, self._camera_up = own or OwnObjects(), camera_up
 
     def parts(self) -> dict:
         """As keyword arguments for session.Parts."""
@@ -70,6 +72,16 @@ class Sky:
 
     def plan(self, now: Position, low_deg: float) -> list[tuple[float, float]]:
         sun = self._pointing.sun_position(self._site(), self._place.clock())
+        if self._camera_up():            # the same places in the sky: the camera is 90 - mount altitude up, on the far side
+            if sun.alt_deg >= SUN_DOWN_ALT_DEG:
+                raise SessionError(UP_TEXT)
+            try:
+                found = self._pointing.up_and_around(*sun, low_deg, UP_HIGH, current_az_deg=now.az_deg,
+                                                     current_alt_deg=90.0 - self._pointing.wrap180(now.alt_deg),
+                                                     current_travel_deg=now.travel_deg)
+            except self._pointing.PlanError as exc:
+                raise SessionError(plain(exc, "alignment")) from exc
+            return [(p.mount_az, 90.0 - p.mount_alt) for p in found]
         here = dict(current_az_deg=now.az_deg, current_alt_deg=now.alt_deg, current_travel_deg=now.travel_deg)
         try:
             try:
@@ -102,6 +114,8 @@ class Sky:
         """ "" or why the slew is not allowed."""
         pointing = self._pointing
         sun = pointing.sun_position(self._site(), self._place.clock())
+        if self._camera_up() or fitted is not None and fitted.model.looks_up:
+            return "" if sun.alt_deg < SUN_DOWN_ALT_DEG else UP_TEXT
         if fitted is None:               # nobody knows which way the mount's zero points: any direction
             safe = pointing.slew_sun_safe(now.az_deg, now.alt_deg, to_az, to_alt, *sun, az_uncertainty_deg=180.0)
             return "" if safe else SUN_TEXT
@@ -175,6 +189,8 @@ class Sky:
         mount_alt = fitted.model.sky_to_mount(az, alt).alt_deg if fitted else alt
         if alt < OBJECT_LOW or mount_alt < MOUNT_LOW:
             return f"Too low now: {alt:.0f}° up."
+        if mount_alt > MOUNT_HIGH and fitted and fitted.model.looks_up:
+            return f"Too low now: {alt:.0f}° up, and the camera cannot look that low."
         if mount_alt > MOUNT_HIGH:
             return f"Too high now: {alt:.0f}° up, and the mount stops at {MOUNT_HIGH:.0f}°."
         if not self._pointing.sun_safe(az, alt, *sun):

@@ -14,6 +14,7 @@ from typing import Callable, Mapping
 from astro_rig.mount import MountError, MountStopped
 
 from .calibration import FOLLOW_LIMIT_DEG, GOTO_LIMIT_DEG, Calibration
+from .defaults import Defaults
 from .place import Place, Site
 from .ports import CameraPort, MountPort, Shot, StackPort
 from .queue import QueueStopped, TargetQueue, exposure_s
@@ -38,7 +39,8 @@ GOTO_RUNS = "GoTo running: press STOP to take over."
 FOLLOWS = "The mount is following the sky. Press STOP first."
 NO_WATCHDOG = "The safety watch of this program has ended. Restart the program."
 NOT_CALIBRATED = "Calibrate the mount first, with the camera off."
-CAMERA_THERE = "The camera is still connected. Unplug its USB cable and take it off the mount first."
+CAMERA_THERE = ("With the camera on, the mount is calibrated only while the Sun is down: enter the site and confirm the time. "
+                "Or unplug the camera's USB cable and take it off the mount.")
 SUN_AGAIN_S = 60.0          # following looks at the Sun this often
 POLL_AGAIN_S = 0.3          # a lost reply is asked for again before the mount counts as lost
 CAMERA_OFF = "Attach the camera, then confirm it on this page."
@@ -68,6 +70,7 @@ class Parts:
     follow: StartFollow | None = None
     sun_alt: Callable[[Site, datetime], float] | None = None     # the Sun's true altitude
     place: Place | None = None     # None: the site saved in the data folder and the PC clock
+    defaults: Defaults | None = None                             # None: kept in the data folder
     calibrate: bool = False        # the mount has to pass Calibration after every connection, before it aligns
     align_blocked: str = ""        # a reason to keep alignment and objects off although their parts are there
     setups: SetupFiles | None = None
@@ -134,6 +137,7 @@ class Session:
         self.camera = DeviceWorker("camera", self._opener(parts.open_camera, "camera"),
                                    self._camera_opened, self._poll_camera)
         self.place = parts.place or Place(data_dir / "site.json")
+        self.defaults = parts.defaults or Defaults(data_dir / "defaults.json")
         self.alignment = Alignment(self, self.photos, parts.solve, parts.fit_model, parts.label, parts.plan,
                                    self.place.clock, parts.align_blocked, parts.settle_s,
                                    parts.check_dust, parts.mark_dust)
@@ -536,16 +540,14 @@ class Session:
         self._level_ok = True
 
     def start_calibration(self) -> None:
-        """The user says the camera is off the mount."""
+        """With a connected camera it stays on the mount; without one the user says that it is off."""
         with self._lock:
             self._refuse("calibrate")
-            if self.parts.simulated and self.camera.state == "ready":        # nobody can pull its cable
-                self.camera.lose("The simulated camera was taken off for the calibration.")
             self._stop_reason = ""
-            self._camera_on = False
+            self._camera_on = self.camera.state == "ready"
             for run in (self.following, self.centring, self.alignment):
-                run.forget("The camera was taken off, so the mount needs a new alignment.")
-            self.calibration.start()
+                run.forget("The mount was calibrated again, so it needs a new alignment.")
+            self.calibration.start(bare=not self._camera_on)
 
     def confirm_camera(self) -> None:
         """The user says the camera is on the mount again and nothing was turned."""
@@ -556,6 +558,8 @@ class Session:
 
     def _mount_opened(self, port: MountPort) -> None:
         self._read_mount(port)
+        motors = getattr(port.status(), "firmware", None) or {}
+        self.defaults.found(mount="Simulated mount" if self.parts.simulated else f"Mount {motors.get('AZM', '')}".strip())
         self._new_zero()
         if self.stop_unconfirmed:
             self._stop_inline(port)
@@ -595,6 +599,14 @@ class Session:
         self._live = None
         self._live_error = ""
         self._read_camera(port)
+        self.defaults.found(camera=str(self._camera_view.get("model") or "Camera"))
+        setup = self.setups.known.get(self.defaults.values["setup"])
+        if setup and self.defaults.mount:
+            try:
+                port.apply(dict(setup))
+                self._read_camera(port)
+            except Exception as exc:             # the camera works without it
+                self.defaults.problem = f"The default camera setup could not be used: {exc or type(exc).__name__}"
         self._read_choices(port)
 
     def _read_camera(self, port: CameraPort) -> None:
@@ -643,6 +655,7 @@ class Session:
                     raise PartOfShot(plain(exc, "camera"), files) from None
                 raise
             self._lens = {"lens": shot.lens, "focal_mm": shot.focal_mm, "fnumber": shot.fnumber}
+            self.defaults.remember_focal(shot.focal_mm)
             return shot
 
         def done(_f: Future) -> None:
@@ -752,8 +765,20 @@ class Session:
     # -- runs -------------------------------------------------------------------------------------
 
     def _lowest(self) -> float:
-        """For the lens of the last photo."""
-        return lowest_for(self._lens and self._lens["focal_mm"])
+        """The user's default, or what suits the lens of the last photo."""
+        kept = self.defaults.values
+        return kept["lowest_deg"] or lowest_for(self._lens and self._lens["focal_mm"] or kept["focal_mm"])
+
+    def save_defaults(self, changes: dict) -> None:
+        """For the mount and the camera that are connected now."""
+        if self.alignment.running or self.centring.running or self.calibration.running or self.queue.running or self.following.running:
+            raise SessionError("Wait until the mount has finished, or press STOP.")
+        if changes.get("setup") and changes["setup"] not in self.setups.known:
+            raise SessionError("There is no saved camera setup with that name.")
+        was = self.defaults.camera_up
+        self.defaults.save(changes)              # writes a file, so not under the lock that STOP needs
+        if self.defaults.camera_up != was:
+            self.alignment.forget("The camera points another way now, so the mount needs a new alignment.")
 
     def start_alignment(self, low_deg: float | None = None) -> None:
         """low_deg: how high the lowest photo is; None = what suits the lens."""
@@ -865,6 +890,9 @@ class Session:
             return ""
         return NOT_CALIBRATED if self.calibration.state != "done" else "" if self._camera_on else CAMERA_OFF
 
+    def _sun_is_down(self) -> bool:
+        return self.sun == "down" and not self.place.missing()
+
     def _raw_only(self) -> str:
         return RAW_ONLY if self._settings.get("format") == "raw" else ""
 
@@ -892,7 +920,8 @@ class Session:
                 "settings": camera or busy,
                 "shoot": camera or busy or held or self._raw_only(),
                 "calibrate": mount or following or steering or busy or held
-                or (CAMERA_THERE if self.camera.state in (("connecting",) if self.parts.simulated else ("ready", "connecting")) else ""),
+                or ("The camera is connecting." if self.camera.state == "connecting" else
+                    CAMERA_THERE if self.camera.state == "ready" and not self._sun_is_down() else ""),
                 "align": never or mount or steps or moving,
                 "object": never or no_objects or aligned or moving,
                 "queue": target or self._raw_only() or ("" if self.queue.waiting else "Add a target first."),
@@ -921,7 +950,7 @@ class Session:
             return {"simulated": self.parts.simulated, "stop": stop, "mount": mount, "camera": camera,
                     "alignment": {**self.alignment.view(), "lowest_deg": self._lowest()}, "centring": self.centring.view(),
                     "following": self.following.view(), "calibration": self.calibration.view(),
-                    "place": self.place.view(), "sun": self.sun, "sequence": self.sequence.view(),
+                    "place": self.place.view(), "defaults": self.defaults.view(), "sun": self.sun, "sequence": self.sequence.view(),
                     "queue": self.queue.view(),
                     "stack": self.stacking.view(),
                     "setups": {"names": sorted(self.setups.known, key=str.lower), "problems": self.setups.problems,
