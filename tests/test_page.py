@@ -64,6 +64,7 @@ def page(tmp_path_factory):
 
 def press_arrow(page):
     """Wait until the arrow can be used and stands still (the panel fills in after loading), then press it."""
+    page.js("openTab('mount')")
     seen = [None]
 
     def still():
@@ -81,7 +82,7 @@ ENDS = {
     "window loses focus": lambda p: p.js("dispatchEvent(new Event('blur'))"),
     # the browser reports a lost pointer with the next pointer event
     "pointer lost": lambda p: (p.js(f"document.querySelector('{UP}').releasePointerCapture(pointer)"),
-                               p.mouse("mouseMoved", "h2")),
+                               p.mouse("mouseMoved", "#mount-line")),
     "pointer cancelled": lambda p: p.js(f"document.querySelector('{UP}').dispatchEvent("
                                         "new PointerEvent('pointercancel', { pointerId: pointer }))"),
     "Esc": lambda p: p.key("Escape", 27),
@@ -271,19 +272,58 @@ def test_the_side_bar_folds_and_the_status_stays(page):
 
     def width(name):
         return page.js(f"document.querySelector('{name}').getBoundingClientRect().width")
-    assert shown() and page.js("innerWidth") > 860
+    assert shown() and page.js("innerWidth") > 1000
     wide = width(".work")
     page.js("document.querySelector('#fold-devices').click()")
     assert not shown() and width("#side-devices") < 60 and width(".work") > wide + 200
     assert page.js("localStorage.getItem('side-devices')") == "0"
-    page.js("document.querySelector('#setup-area').open = false")
-    for name in ("mount-line", "camera-line", "align-line", "follow-line", "photo-line", "az", "alt", "site-text", "time-text"):
+    for name in ("mount-line", "camera-line", "align-line", "follow-line", "photo-line", "az", "alt", "stop", "now-line"):
         assert page.js(f"document.querySelector('#{name}').checkVisibility() && document.querySelector('#{name}').textContent.length > 0"), name
     page.js("document.querySelector('#object-search').dispatchEvent(new KeyboardEvent('keydown', { key: 'm', bubbles: true }))")
     assert not shown()                               # typing a name folds nothing
     page.js("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', bubbles: true }))")
     assert shown() and width("#side-devices") > 200
-    page.js("document.querySelector('#setup-area').open = true")
+
+
+def test_three_parts_that_never_cover_each_other(page):
+    box = """(n => { const r = document.querySelector(n).getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom].map(Math.round); })"""
+    at = lambda name: page.js(f"{box}('{name}')")
+    fits = "document.documentElement.scrollHeight <= innerHeight && document.documentElement.scrollWidth <= innerWidth"
+    try:
+        for tab in ("setup", "mount", "camera", "object", "queue"):
+            page.js(f"openTab('{tab}')")
+            head, side, photo, targets = at("header"), at("#side-devices"), at("main"), at("#side-targets")
+            assert head[3] <= side[1] and side[2] <= photo[0] and photo[2] <= targets[0] and page.js(fits), (tab, head, side, photo, targets)
+            assert page.js("[...document.querySelectorAll('.panel')].filter(p => !p.hidden).length") == 2
+        page.js("document.querySelector('#fold-targets').click(); document.querySelector('#fold-devices').click()")
+        full = at("main")
+        assert full[2] - full[0] > page.js("innerWidth") - 60 and at("header")[3] <= full[1] and at("#stop")[2] > 0 and page.js(fits)
+        assert page.js("document.querySelector('#stop').checkVisibility() && document.querySelector('#mount-line').checkVisibility()")
+    finally:
+        page.js("setSide('devices', true); setSide('targets', true); openTab('setup'); openTab('object')")
+
+
+def test_the_page_opens_a_tab_by_itself_but_never_takes_one_away(page):
+    shown = lambda name: page.js(f"!document.querySelector('#panel-{name}').hidden")
+    page.js("openTab('object'); openTab('camera'); offerTab('queue')")
+    assert shown("queue") and not shown("object") and shown("camera")
+    page.js("openTab('object'); document.querySelector('#object-search').focus(); offerTab('queue')")
+    assert shown("object")
+    page.js("document.activeElement.blur(); openTab('setup')")
+
+
+def test_changing_the_tab_lets_go_of_the_arrow(page):
+    m = page.session.fm
+    press_arrow(page)
+    try:
+        wait_until(lambda: m.moving)
+        page.js("document.querySelector('#tab-camera').click()")
+        wait_until(lambda: not m.moving, timeout=0.5)
+        assert not page.js("padHasKeys()")
+    finally:
+        page.js("openTab('mount')")
+        page.mouse("mouseReleased", UP)
+        page.js("openTab('setup')")
 
 
 def test_stop_stays_on_the_screen_of_a_phone(page):
@@ -337,7 +377,7 @@ def test_on_a_phone_both_warnings_are_seen(page):
 
 def test_everything_to_set_up_is_in_one_area_and_the_side_can_be_chosen(page):
     s = page.session
-    inside = page.js("[...document.querySelector('#setup-area').querySelectorAll('button')].map(b => b.id)")
+    inside = page.js("[...document.querySelector('#panel-setup').querySelectorAll('button')].map(b => b.id)")
     assert {"mount-connect", "level-ok", "calibrate", "camera-connect", "camera-on", "align-start", "toward-set"} <= set(inside)
 
     def text(name):
@@ -403,7 +443,7 @@ def test_stack_and_single_photos(page):
 
     def click(name):
         page.js(f"document.querySelector('#{name}').click()")
-    click("tab-photos")
+    click("tab-camera")
     wait_until(lambda: not page.js("document.querySelector('#photo-start').disabled"), 10)     # the page may be new
     page.js("document.querySelector('#photo-count').value = 60")
     click("photo-start")
@@ -454,7 +494,7 @@ def test_the_page_says_what_is_raw(page):
     assert page.js("[...document.querySelector('[data-key=quality]').options].map(o => o.textContent)") == [
         "Extra fine", "Fine", "Standard"]
     choose = "(v => {{ const e = document.querySelector('[data-key=format]'); e.value = v; e.onchange(); }})('{}')"
-    page.js("document.querySelector('#tab-photos').click()")
+    page.js("document.querySelector('#tab-camera').click()")
     page.js(choose.format("raw"))
     wait_until(lambda: "RAW only" in text("#photo-why"))
     assert page.js("document.querySelector('#photo-start').disabled")
@@ -470,6 +510,7 @@ def test_the_page_says_what_is_raw(page):
 
 
 def test_the_arrow_keys_belong_to_the_part_that_was_clicked_last(page):
+    page.js("openTab('mount')")
     s, m = page.session, page.session.fm
     s.start_photos(None, 3)
     wait_until(lambda: s.sequence.state == "done", 15)
@@ -576,7 +617,7 @@ def test_a_list_and_own_objects_are_pasted_on_the_page(page):
     click = lambda name: page.js(f"document.querySelector('#{name}').click()")
     put = lambda name, value: page.js(f"document.querySelector('#{name}').value = {json.dumps(value)}")
     try:
-        click("tab-object")
+        click("tab-queue")
         wait_until(lambda: page.js("!document.querySelector('#own-open').disabled"))
         click("own-open")
         wait_until(lambda: not hidden("own-form") and hidden("own-open"))
@@ -662,39 +703,39 @@ def targets(*rows):
      "Finding the stars in photo 2 of 2. The mount stands still.", "about 40 s left", "", ""),
     ({"alignment": {"state": "waiting", "points": [{"n": 1, "state": "failed", "reason": "Too few stars."}]}}, 5, "ready, standing still",
      "Point 1 of 1 was not solved: Too few stars.", "", "align-retry", "align-skip"),
-    ({}, 6, "ready, standing still", "Aligned. Choose what to photograph", "", "queue-find", "list-open"),
+    ({}, 6, "ready, standing still", "Aligned. Choose what to photograph in the List.", "", "", ""),
     ({"queue": {"targets": targets(("M1", "waiting", 0, ""), ("M2", "waiting", 0, ""))}}, 6, "ready, standing still", "Ready: 2 targets, first M1.",
-     "10 min of photos", "queue-start", "queue-find"),
+     "10 min of photos", "", ""),
     ({"queue": {"state": "cancelled", "targets": targets(("M1", "waiting", 60, ""))}}, 6, "ready, standing still", "Go on with 1 target, first M1.",
-     "4 min of photos", "queue-start", "queue-find"),
+     "4 min of photos", "", ""),
     ({"queue": {"state": "running", "targets": targets(("M1", "moving", 0, ""), ("M2", "waiting", 0, ""))},
       "centring": {"state": "running", "name": "M1", "points": [{"n": 2, "state": "solving"}]}}, 6, "going to M1",
-     "Going to M1. The mount moves by itself. Next: M2.", "Photo 2 of at most 3: solving, then 5 min of photos", "", "queue-skip"),
+     "Going to M1. The mount moves by itself. Next: M2.", "Photo 2 of at most 3: solving, then 5 min of photos", "", ""),
     ({"queue": {"state": "running", "targets": targets(("M1", "photos", 60, ""))}, "following": {"state": "running", "name": "M1"}, "mount": {"moving": True}},
-     6, "following M1", "Taking photos of M1 while the mount follows it. It is the last one.", "4:00 left here, all done after ", "", "queue-skip"),
+     6, "following M1", "Taking photos of M1 while the mount follows it. It is the last one.", "4:00 left here, all done after ", "", ""),
     ({"queue": {"state": "running", "waits_for_page": True}}, 6, "ready, standing still", "waits for a page", "", "", ""),
-    ({"queue": {"state": "done", "message": "1 done, 1 failed"}}, 6, "ready, standing still", "The queue has ended: 1 done, 1 failed.", "", "queue-find", "list-open"),
+    ({"queue": {"state": "done", "message": "1 done, 1 failed"}}, 6, "ready, standing still", "The queue has ended: 1 done, 1 failed.", "", "", ""),
     ({"queue": {"state": "failed", "message": "The disk is full.", "targets": targets(("M1", "waiting", 0, ""))}}, 6, "ready, standing still",
-     "The queue stopped: The disk is full. Ready: 1 target", "5 min of photos", "queue-start", "queue-find"),
-    ({"following": {"state": "running", "name": "M1"}, "mount": {"moving": True}}, 6, "following M1", "The mount follows M1.", "", "object-photos", "follow"),
+     "The queue stopped: The disk is full. Ready: 1 target", "5 min of photos", "", ""),
+    ({"following": {"state": "running", "name": "M1"}, "mount": {"moving": True}}, 6, "following M1", "The mount follows M1.", "", "", ""),
     ({"centring": {"state": "running", "name": "M1"}}, 6, "going to M1", "Going to M1.", "", "", ""),
     ({"centring": {"state": "running", "name": "M1", "points": [{"n": 1, "state": "solving"}]}}, 6, "going to M1",
      "looks for known stars", "Try 1 of at most 3", "", ""),
     ({"following": {"state": "cancelled", "name": "M1", "message": "Stopped."}}, 6, "ready, standing still",
-     "M1 is no longer followed: STOP", "", "queue-find", "list-open"),
+     "M1 is no longer followed: STOP", "", "", ""),
     ({"alignment": {"state": "idle"}, "defaults": {"camera_points": "up"}}, 5, "ready, standing still",
      "points straight up when the tube is level. Is that so?", "takes about 2 min", "align-start", ""),
-    ({"sequence": {"state": "running", "taken": 2, "count": 5}}, 6, "ready, standing still", "Taking photos.", "2 of 5 taken", "", "photo-stop"),
+    ({"sequence": {"state": "running", "taken": 2, "count": 5}}, 6, "ready, standing still", "Taking photos.", "2 of 5 taken", "", ""),
     ({"queue": {"state": "done", "message": "1 done"}, "mount": {"held": {"az": 1, "alt": 0}}}, 6, "moving by arrow",
-     "The queue has ended: 1 done. Add more", "", "queue-find", "list-open"),
+     "The queue has ended: 1 done. Add more", "", "", ""),
     ({"queue": {"state": "done", "message": "1 done"}, "stop": {"unconfirmed": True}}, 6, "stop not confirmed", "The queue has ended: 1 done. Add more",
-     "", "queue-find", "list-open"),
-    ({"stop": {"running": True}}, 6, "stopping", "Aligned.", "", "queue-find", "list-open"),
+     "", "", ""),
+    ({"stop": {"running": True}}, 6, "stopping", "Aligned.", "", "", ""),
     ({"camera": {"state": "lost"}, "following": {"state": "running", "name": "M1"}, "mount": {"moving": True}}, 1, "following M1",
      "The mount still follows M1. The camera does not answer", "", "camera-connect", "follow"),
     ({"calibration": {"state": "idle", "message": "The mount was not where it should be."}}, 3, "ready, standing still",
      "The mount was not where it should be. Is all of this so?", "takes about 3 min", "setup-start", ""),
-    ({"mount": {"moving": True}}, 6, "moving", "Aligned.", "", "queue-find", "list-open"),
+    ({"mount": {"moving": True}}, 6, "moving", "Aligned.", "", "", ""),
 ])
 def test_the_guide_says_what_happens_and_the_one_next_step(page, changes, step, mount, said, time_, go, other):
     got = page.js(f"{GUIDE}({json.dumps(changes)})")
@@ -710,6 +751,7 @@ def test_every_button_of_the_guide_exists_and_has_its_reason(page):
 
 def test_no_button_is_on_the_page_twice(page):
     """The guide's button is not shown a second time below, it still works, and it comes back when the guide moves on."""
+    page.js("openTab('setup')")
     got = page.js("""(() => { const was = status, seen = [], shown = id => document.getElementById(id).getClientRects().length > 0;
       const more = changes => { status = { ...was }; for (const k in changes) status[k] = { ...was[k], ...changes[k] }; render(); };
       try {
@@ -866,7 +908,7 @@ def test_nothing_can_be_done_or_breaks_before_the_first_status(page):
     free = page.js("""[...document.querySelectorAll('button, select, input')].filter(e => !e.disabled && e.offsetParent)
         .map(e => e.id)""")
     assert set(free) == {"object-search", "only-kind", "only-bright", "only-high", "only-way", "queue-minutes", "queue-shutter",      # to type in; nothing is sent
-                         "night", "stop", "fold-devices", "tab-object", "tab-queue", "tab-photos"}
+                         "night", "stop", "fold-devices", "fold-targets", "tab-object", "tab-queue", "tab-setup", "tab-mount", "tab-camera"}
     page.js("document.querySelector('#pad').focus()")
     page.key("ArrowUp", 38)
     page.key("ArrowUp", 38, "keyUp")
