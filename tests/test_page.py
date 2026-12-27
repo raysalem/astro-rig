@@ -276,6 +276,7 @@ def test_stack_and_single_photos(page):
     def click(name):
         page.js(f"document.querySelector('#{name}').click()")
     click("tab-photos")
+    wait_until(lambda: not page.js("document.querySelector('#photo-start').disabled"), 10)     # the page may be new
     page.js("document.querySelector('#photo-count').value = 60")
     click("photo-start")
     wait_until(lambda: s.stacking.view()["state"] == "done", 20)
@@ -557,7 +558,8 @@ def test_a_target_that_was_not_done_stays_on_top_until_it_was_seen(page):
 def test_what_the_guide_remembers(page):
     got = page.js("""(() => { const was = [stopped, endedLast, stopFailed], idle = status;
       const run = (key, state) => ({ ...idle, [key]: { ...idle[key], state, message: "why", name: "M1" } });
-      const base = { ...idle, mount: { ...idle.mount, moving: false, held: null }, stop: { unconfirmed: false, running: false } }, seen = [];
+      const base = { ...idle, mount: { ...idle.mount, moving: false, held: null }, stop: { unconfirmed: false, running: false },
+                     place: { ...idle.place, site: { lat_deg: 1, lon_deg: 1, height_m: 0 }, time_ok: true } }, seen = [];
       try {
         stopFailed = null; stopped = true;
         noteChanges(run("queue", "running"), run("queue", "running")); seen.push(stopped);       // still winding down after STOP
@@ -569,6 +571,37 @@ def test_what_the_guide_remembers(page):
         return seen;
       } finally { [stopped, endedLast, stopFailed] = was; } })()""")
     assert got == [True, True, False, False, False, "centring", "queue"]
+
+
+def test_the_result_is_shown_also_when_the_page_missed_the_run(page):
+    """A short run, or one that ended while there was no connection: the next status says done, with new photos."""
+    got = page.js("""(() => { const was = [status, pinned, awaiting], receive = socket.onmessage, idle = structuredClone(status), seen = [];
+      const run = (state, photo) => ({ ...idle.sequence, state, taken: photo ? 1 : 0, photos: photo ? [{ ...idle.sequence.photos[0], id: photo, n: 1, name: "x" }] : [] });
+      const point = photo => ({ n: 1, state: "solved", photo });
+      const tell = changes => { receive({ data: JSON.stringify({ ...idle, ...changes }) }); return pinned; };
+      try {
+        const none = { sequence: run("idle"), stack: { ...idle.stack, state: "idle", photo: null },
+                       centring: { ...idle.centring, state: "idle", points: [] }, alignment: { ...idle.alignment, state: "idle", points: [] } };
+        tell(none); pinned = null;
+        const done = { ...none, sequence: run("done", 9001) }, stack = { ...idle.stack, state: "done", photo: 9002 };
+        seen.push(tell({ ...done, stack }));                               // both at once
+        pinned = null; seen.push(tell({ ...done, stack }));                // the same again: the person looks at live view
+        tell(none); pinned = null;
+        seen.push(tell({ ...done, stack: { ...stack, state: "finishing" } }), tell({ ...done, stack }));
+        tell(none); pinned = null;
+        seen.push(tell({ ...none, centring: { ...none.centring, state: "done", points: [point(9003)] } }));
+        tell(none); pinned = null;
+        seen.push(tell({ ...none, alignment: { ...none.alignment, state: "done", points: [point(9004)] } }));
+        return seen;
+      } finally { [status, pinned, awaiting] = was; render(); } })()""")
+    assert got == ["stack", None, 9001, "stack", 9003, 9004]
+
+
+def test_without_a_connection_the_page_does_not_say_what_the_mount_does(page):
+    line = page.js("""(() => { const was = lastMessage; lastMessage = -1e9; render();
+      try { return [document.querySelector('#mount-line').textContent, document.querySelector('#guide').hidden]; }
+      finally { lastMessage = was; render(); } })()""")
+    assert line == ["Mount: unknown, no connection", True]
 
 
 def test_stop_is_answered_in_the_guide(page):

@@ -46,6 +46,13 @@ async function post(path, body, signal) {
 
 // ---- socket -------------------------------------------------------------------------------------
 
+// A run ended since the last status. It may have started since then too, or while there was no connection: new photos
+// tell that as well.
+const newest = run => (run.photos ?? run.points).findLast(p => (run.photos ? p.id : p.photo) != null);
+const photoOf = run => { const p = newest(run); return p ? p.id ?? p.photo : null; };
+const active = run => ["running", "waiting"].includes(run.state);
+const hasEnded = (was, now) => !!was && !active(now) && (active(was) || (photoOf(now) != null && photoOf(now) !== photoOf(was)));
+
 function connect() {
   takenOver = false;
   socket = new WebSocket(`ws://${location.host}/ws`, ["astro-rig", `token.${TOKEN}`]);
@@ -55,14 +62,12 @@ function connect() {
     const message = JSON.parse(event.data);
     if (message.type === "status") {
       const queued = message.queue.state === "running";      // the view follows the queue by itself
-      if (!queued && status?.sequence.state === "running" && message.sequence.state !== "running")
-        pinned = awaiting = message.sequence.photos.at(-1)?.id ?? null;       // stays until "Show live"
+      if (!queued && hasEnded(status?.sequence, message.sequence))
+        pinned = awaiting = photoOf(message.sequence);       // stays until "Show live"
       if (message.stack.state === "done" && message.stack.photo != null && awaiting != null && pinned === awaiting) pinned = STACK;
       if (message.stack.state === "done" || pinned !== awaiting) awaiting = null;
-      if (["running", "waiting"].includes(status?.alignment.state) && message.alignment.state === "done")
-        pinned = message.alignment.points.findLast(p => p.photo != null)?.photo ?? null;
-      if (!queued && status?.centring.state === "running" && message.centring.state !== "running")
-        pinned = message.centring.points.findLast(p => p.photo != null)?.photo ?? null;
+      if (hasEnded(status?.alignment, message.alignment) && message.alignment.state === "done") pinned = photoOf(message.alignment);
+      if (!queued && hasEnded(status?.centring, message.centring)) pinned = photoOf(message.centring);
       if (status?.alignment.state !== message.alignment.state) setTimeout(listObjects);   // what is in reach may change
       if (!status) setTimeout(listObjects);
       noteChanges(status, message);
@@ -309,7 +314,7 @@ const isActive = s => s.calibration.state === "running" || ["running", "waiting"
 function noteChanges(was, now) {
   if (!was) return;
   if (was.queue.state === "running" && now.queue.state !== "running") endedLast = "queue";
-  else if (now.queue.state !== "running" && was.centring.state === "running" && now.centring.state !== "running") endedLast = "centring";
+  else if (now.queue.state !== "running" && hasEnded(was.centring, now.centring)) endedLast = "centring";
   if (isActive(now) && !isActive(was)) stopped = false;
 }
 
