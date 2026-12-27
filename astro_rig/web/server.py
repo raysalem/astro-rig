@@ -57,6 +57,16 @@ class QueueTarget(BaseModel):
     shutter: str | None = Field(None, max_length=20)
 
 
+class QueueList(BaseModel):
+    text: str = Field(max_length=10_000)
+    minutes: float
+    shutter: str | None = Field(None, max_length=20)
+
+
+class OwnObjects(BaseModel):
+    text: str = Field(max_length=20_000)
+
+
 class QueueRow(BaseModel):
     id: int
 
@@ -129,6 +139,10 @@ def create_app(session: Session, version: str, port: int = PORT) -> FastAPI:
     async def objects(q: str = ""):
         """What the text finds; without one, what is well placed now."""
         return {"objects": await asyncio.to_thread(session.list_objects, q[:100])}
+
+    @app.get("/api/objects/own")
+    async def own_objects():
+        return {"text": await asyncio.to_thread(session.own_objects)}
 
     # -- acting -----------------------------------------------------------------------------------
 
@@ -216,6 +230,14 @@ def create_app(session: Session, version: str, port: int = PORT) -> FastAPI:
     async def add_target(body: QueueTarget):
         await asyncio.to_thread(session.add_target, body.name, body.minutes, body.shutter)
         return {}
+
+    @app.post("/api/queue/list")
+    async def add_targets(body: QueueList):
+        return {"added": await asyncio.to_thread(session.add_targets, body.text, body.minutes, body.shutter)}
+
+    @app.post("/api/objects/own")
+    async def set_own_objects(body: OwnObjects):
+        return {"objects": await asyncio.to_thread(session.set_own_objects, body.text)}
 
     @app.post("/api/queue/row/{action}")
     async def change_target(action: Literal["remove", "up", "down", "again"], body: QueueRow):

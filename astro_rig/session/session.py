@@ -22,6 +22,7 @@ from .runs import (Alignment, Centring, CheckDust, Fitted, FitModel, Following, 
 from .sequence import PhotoSequence
 from .stacking import SolveFile, Stacking
 from .storage import PhotoStore, SetupFiles, Setups
+from .targets import parse_list
 from .worker import Cancelled, DeviceWorker, NotThisTarget, PartOfShot, SessionError, plain
 
 log = logging.getLogger("astro_rig.session")
@@ -708,6 +709,18 @@ class Session:
             raise SessionError(self.reasons()["object"])
         return self.parts.objects.listing(text, self.alignment.model)
 
+    def own_objects(self) -> str:
+        if self.parts.objects is None:
+            raise SessionError(self.reasons()["object"])
+        return self.parts.objects.own()
+
+    def set_own_objects(self, text: str) -> int:
+        if self.parts.objects is None:
+            raise SessionError(self.reasons()["object"])
+        if self.queue.running or self.centring.running:      # the mount may be on its way to one of them
+            raise SessionError(QUEUE_RUNS if self.queue.running else GOTO_RUNS)
+        return self.parts.objects.set_own(text)
+
     def start_centring(self, name: str) -> None:
         self._refuse("object")
         now, fitted = self._mount_view, self.alignment.model
@@ -770,6 +783,14 @@ class Session:
         if not any(o["name"] == name for o in self.parts.objects.listing(name, None)):
             raise SessionError("That object is not in the list.")
         self.queue.add(name, minutes, shutter or None)
+
+    def add_targets(self, text: str, minutes: float, shutter: str | None) -> int:
+        """A pasted list; how many targets it added."""
+        if self.parts.objects is None:
+            raise SessionError(self.reasons()["object"])
+        wanted = parse_list(text, self.parts.objects.named, minutes)
+        self.queue.add_all(wanted, shutter or None)
+        return len(wanted)
 
     def start_queue(self) -> None:
         with self._lock:

@@ -92,6 +92,9 @@ class Objects(Protocol):
     def listing(self, text: str, fitted: Fitted | None) -> list[dict]: ...
     def aim(self, name: str, fitted: Fitted, now: Position, seen: SolvedPoint | None) -> tuple[float, float]: ...
     def off_centre(self, name: str, seen: SolvedPoint) -> float: ...
+    def named(self, text: str) -> str | None: ...          # its name in the list, from a name as a person writes it
+    def own(self) -> str: ...                              # the user's own objects, as targets.OwnObjects reads them
+    def set_own(self, text: str) -> int: ...               # how many there are now
 
 
 _naming = threading.Lock()                      # one at a time: it is heavy work next to a moving mount

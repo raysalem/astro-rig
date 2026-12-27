@@ -73,12 +73,17 @@ class TargetQueue(_Run):
     # -- the list; any thread ---------------------------------------------------------------------
 
     def add(self, name: str, minutes: float, shutter: str | None) -> None:
-        if not 0 < minutes <= MAX_MINUTES:       # also refuses "not a number"
-            raise SessionError(f"The time is more than 0 and at most {MAX_MINUTES:.0f} minutes.")
+        self.add_all([(name, minutes)], shutter)
+
+    def add_all(self, wanted: list[tuple[str, float]], shutter: str | None) -> None:
+        """(name, minutes) each. All of them or, when one is refused, none."""
+        for name, minutes in wanted:
+            if not 0 < minutes <= MAX_MINUTES:   # also refuses "not a number"
+                raise SessionError(f"{name}: the time is more than 0 and at most {MAX_MINUTES:.0f} minutes.")
         with self._editing():
-            if len(self.targets) >= MAX_TARGETS:
+            if len(self.targets) + len(wanted) > MAX_TARGETS:
                 raise SessionError(f"The queue holds at most {MAX_TARGETS} targets.")
-            self.targets.append(Target(self._new_id(), name, minutes, shutter))
+            self.targets += [Target(self._new_id(), name, minutes, shutter) for name, minutes in wanted]
 
     def remove(self, tid: int) -> None:
         with self._editing():

@@ -1,5 +1,6 @@
 """The page's own JavaScript in a real browser: everything that must let go of an arrow does."""
 import dataclasses
+import json
 import socket
 import threading
 import time
@@ -394,6 +395,51 @@ def test_the_queue_is_listed_reordered_and_shortened_on_the_page(page):
     press(0, "remove")
     wait_until(lambda: not what() and page.js("document.querySelector('#tab-queue').textContent") == "Queue")
     page.js("document.querySelector('#tab-align').click()")
+
+
+def test_a_list_and_own_objects_are_pasted_on_the_page(page):
+    from astro_rig.session.compose import SIM_SITE, SIM_START
+    from astro_rig.session.sky import Sky
+    s = page.session
+    parts, s.parts = s.parts, dataclasses.replace(s.parts, objects=Sky(Place(site=SIM_SITE, clock=lambda: SIM_START)))
+    text = lambda name: page.js(f"document.querySelector('#{name}').textContent")
+    hidden = lambda name: page.js(f"document.querySelector('#{name}').hidden")
+    click = lambda name: page.js(f"document.querySelector('#{name}').click()")
+    put = lambda name, value: page.js(f"document.querySelector('#{name}').value = {json.dumps(value)}")
+    try:
+        click("tab-object")
+        wait_until(lambda: page.js("!document.querySelector('#own-open').disabled"))
+        click("own-open")
+        wait_until(lambda: not hidden("own-form") and hidden("own-open"))
+        put("own-text", "My comet, 11h 22m")
+        click("own-save")
+        wait_until(lambda: text("own-why").startswith("Line 1: write"))
+        put("own-text", "My comet, 11h 22m, +13:11")
+        click("own-save")
+        wait_until(lambda: text("own-why") == "1 object saved. Search for it by name.")
+        assert hidden("own-form")
+        click("own-open")
+        wait_until(lambda: page.js("document.querySelector('#own-text').value") == "My comet, 11h 22m, +13:11")
+        click("own-close")
+
+        click("tab-queue")
+        click("list-open")
+        assert not hidden("list-form")
+        put("list-text", "My comet 20, M999")
+        click("list-add")
+        wait_until(lambda: text("list-why") == "Not found: M999. Nothing was added.")
+        assert page.js("document.querySelector('#list-text').value") and not s.queue.targets
+        put("list-text", "My comet 20\nM45 1 h\nVega")
+        click("list-add")
+        wait_until(lambda: text("list-why") == "3 targets added.")
+        wait_until(lambda: text("queue-text") == "1 h 30 min of photos to go.")
+        assert hidden("list-form") and page.js("document.querySelector('#list-text').value") == ""
+        assert [(t.name, t.minutes) for t in s.queue.targets] == [("My comet", 20), ("M45", 60), ("Vega", 10)]
+    finally:
+        s.parts = parts
+        for t in list(s.queue.targets):
+            s.queue.remove(t.id)
+        click("tab-align")
 
 
 def test_the_mount_is_connected_before_the_camera_when_it_has_to_calibrate(page):

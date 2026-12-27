@@ -106,6 +106,16 @@
         <button type="submit" id="queue-add" disabled>Add to queue</button>
         <span class="why" id="queue-add-why" role="status"></span>
       </form>
+      <button id="own-open" aria-controls="own-form" disabled>Your own objects</button>
+      <form id="own-form" class="paste" hidden>
+        <label for="own-text">For what the list does not have. One per line: name, right ascension, declination (J2000): <strong>My comet, 11h 22m 33s, +61° 11′ 15″</strong>. A comet moves: use tonight's coordinates.</label>
+        <textarea id="own-text" rows="5" maxlength="20000" spellcheck="false" autocomplete="off"></textarea>
+        <div class="actions">
+          <button type="submit" id="own-save" disabled>Save objects</button>
+          <button type="button" id="own-close">Close</button>
+        </div>
+      </form>
+      <p class="why" id="own-why" role="status"></p>
       <p id="object-text"></p>
       <p id="follow-text" role="status"></p>
       <ol id="tries" class="shots"></ol>
@@ -120,9 +130,21 @@
         <button id="queue-skip" hidden disabled>Skip target</button>
         <button id="queue-stop" hidden disabled>Stop queue</button>
         <button id="queue-find">Add targets</button>
+        <button id="list-open" aria-controls="list-form" disabled>Paste a list</button>
         <button id="queue-clear" hidden disabled>Clear ended</button>
         <span class="why" id="queue-why"></span>
       </div>
+      <form id="list-form" class="paste" hidden>
+        <label for="list-text">One target per line or between commas, each with its minutes: <strong>M45 60</strong>, <strong>Vega 3 min</strong>, <strong>M31 1.5 h</strong></label>
+        <textarea id="list-text" rows="6" maxlength="10000" spellcheck="false" autocomplete="off"></textarea>
+        <div class="actions">
+          <label>Minutes when none are given <input id="list-minutes" type="number" min="0.1" max="600" step="any" value="10" required></label>
+          <label>Exposure <select id="list-shutter"></select></label>
+          <button type="submit" id="list-add" disabled>Add list</button>
+          <button type="button" id="list-close">Close</button>
+        </div>
+      </form>
+      <p class="why" id="list-why" role="status"></p>
       <p class="why">Targets are shot from top to bottom. The time counts from the first photo; going there comes on top. A target that is too low or cannot be reached when its turn comes is passed over.</p>
     </div>
 

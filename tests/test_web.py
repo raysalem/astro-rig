@@ -45,7 +45,8 @@ POSTS = [("/api/stop", None), ("/api/connect", {"device": "mount"}), ("/api/came
          ("/api/mount/confirm-level", None),
          ("/api/setups/save", {"name": "x"}), ("/api/setups/apply", {"name": "x"}), ("/api/align/start", None),
          ("/api/align/cancel", None), ("/api/photos/start", {"count": 1}), ("/api/photos/cancel", None),
-         ("/api/queue/add", {"name": "M1", "minutes": 1}), *((f"/api/queue/row/{a}", {"id": 1}) for a in ("remove", "up", "down", "again")),
+         ("/api/queue/add", {"name": "M1", "minutes": 1}), ("/api/queue/list", {"text": "M1", "minutes": 1}),
+         ("/api/objects/own", {"text": ""}), *((f"/api/queue/row/{a}", {"id": 1}) for a in ("remove", "up", "down", "again")),
          *((f"/api/queue/{a}", None) for a in ("start", "skip", "stop", "clear")),
          ("/api/site", {"lat_deg": 1, "lon_deg": 2}), ("/api/time/confirm", None), ("/api/object/start", {"name": "M1"}),
          ("/api/stack/choose", {"n": 1, "use": True}),
@@ -66,7 +67,7 @@ def test_all_actions_are_in_the_token_test_and_none_is_a_get(rig):
     posts = {r.path for r in routes if "POST" in r.methods}
     assert {p.replace("row/{action}", "row/up").replace("{action}", "start") for p in posts} <= {p for p, _ in POSTS}
     assert {r.path for r in routes if "GET" in r.methods} == {"/", "/api/status", "/api/live.jpg", "/api/photos/{pid}.jpg",
-                                                                      "/api/objects", "/api/sequence"}
+                                                                      "/api/objects", "/api/objects/own", "/api/sequence"}
 
 
 @pytest.mark.parametrize("host", ["evil.example:8765", "127.0.0.1", "127.0.0.1:80", "localhost:8766", "0.0.0.0:8765", ""])

@@ -9,10 +9,12 @@ from pathlib import Path
 from .place import Clock, Place, Site
 from .session import Parts, Session
 from .sky import Sky
+from .targets import OwnObjects
 from .worker import SessionError
 
 NO_CATALOGUE = ("The star catalogue is not on this computer, so the simulated stars are random "
                 "and cannot be solved.")
+OWN_OBJECTS = "objects.txt"
 SIM_SITE = Site(40.0, 0.0)                                   # nobody's home
 SIM_START = datetime(2026, 3, 20, 22, tzinfo=timezone.utc)   # a dark evening; the clock runs on from here
 SIM_BODIES = {"moon": -10.0, "venus": -4.0, "jupiter": -2.2, "mars": 1.0, "saturn": 0.8, "mercury": 0.0}   # magnitude
@@ -46,7 +48,7 @@ def _real_parts(data_dir: Path) -> Parts:
             raise SessionError(f"The camera part cannot be loaded: {exc}") from exc
         return SonyCamera()
     place = Place(data_dir / "site.json")
-    sky = _SkyLater(place)
+    sky = _SkyLater(place, data_dir / OWN_OBJECTS)
     return Parts(open_mount, open_camera, solve=sky.solve, label=sky.label, plan=sky.plan, sun_check=sky.sun_check,
                  fit_model=sky.fit_model, objects=sky, follow=sky.follow, new_stack=_new_stack, place=place,
                  check_dust=_check_dust, mark_dust=_mark_dust, setups=_setups(data_dir), sun_alt=_sun_alt, calibrate=True)
@@ -55,14 +57,14 @@ def _real_parts(data_dir: Path) -> Parts:
 class _SkyLater:
     """Sky, loaded when something first asks for it: loading takes long, and arrows must work without it."""
 
-    def __init__(self, place: Place):
-        self._place, self._sky, self._once = place, None, threading.Lock()
+    def __init__(self, place: Place, own: Path):
+        self._place, self._own, self._sky, self._once = place, own, None, threading.Lock()
 
     def _loaded(self) -> Sky:
         with self._once:
             if self._sky is None:
                 try:
-                    self._sky = Sky(self._place)
+                    self._sky = Sky(self._place, OwnObjects(self._own))
                 except ImportError as exc:
                     raise SessionError(f"Star solving cannot be loaded: {exc}") from exc
             return self._sky
@@ -72,7 +74,7 @@ def _pass_on(name: str):
     return lambda self, *args, **kw: getattr(self._loaded(), name)(*args, **kw)
 
 
-for _name in ("solve", "label", "plan", "sun_check", "fit_model", "follow", "listing", "aim", "off_centre"):
+for _name in ("solve", "label", "plan", "sun_check", "fit_model", "follow", "listing", "aim", "off_centre", "named", "own", "set_own"):
     setattr(_SkyLater, _name, _pass_on(_name))
 
 
@@ -139,7 +141,7 @@ def simulated_parts(data_dir: Path, **mount_options) -> Parts:
         if missing([HIPPARCOS]):
             blocked = NO_CATALOGUE
         else:
-            solving = {**Sky(place).parts(), "new_stack": _new_stack}
+            solving = {**Sky(place, OwnObjects(data_dir / OWN_OBJECTS)).parts(), "new_stack": _new_stack}
     except ImportError as exc:
         blocked = f"Star solving cannot be loaded: {exc}"
     return Parts(open_mount, open_camera, **solving, sun_alt=_sun_alt, place=place, align_blocked=blocked, calibrate=True,

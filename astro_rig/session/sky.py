@@ -11,6 +11,7 @@ from typing import Callable, Sequence
 from .place import Place
 from .ports import Shot
 from .runs import Position, SolvedPoint
+from .targets import OwnObjects
 from .worker import SessionError, plain
 
 ALIGN_LOW, ALIGN_HIGH = 30.0, 75.0     # heights of the alignment photos: a wide lens must not look at the ground
@@ -44,10 +45,11 @@ class Follow:
 class Sky:
     """Everything the session asks about the sky. Raises ImportError if a package is missing."""
 
-    def __init__(self, place: Place):
+    def __init__(self, place: Place, own: OwnObjects | None = None):
         from astro_rig import annotate, pointing
         from astro_rig.solving import Solver
         self._place, self._pointing, self._annotate, self._solver = place, pointing, annotate, Solver()
+        self._own = own or OwnObjects()
 
     def parts(self) -> dict:
         """As keyword arguments for session.Parts."""
@@ -153,7 +155,7 @@ class Sky:
         pointing, site, now = self._pointing, self._site(), self._place.clock()
         if text.strip():
             soon, placed = now + timedelta(minutes=1), []
-            for o in pointing.search(text):
+            for o in pointing.search(text, extra=self._extra()):
                 here, later = (pointing.radec_to_altaz(*o.position(site, t), site, t) for t in (now, soon))
                 placed.append(pointing.Placed(o, *here, later.alt_deg > here.alt_deg))
         else:
@@ -175,8 +177,21 @@ class Sky:
             return "Too near the Sun."
         return ""
 
+    def _extra(self) -> list:
+        return [self._pointing.SkyObject(o.name, "", "your own", o.ra_deg, o.dec_deg, None, None) for o in self._own.known]
+
+    def named(self, text: str) -> str | None:
+        found = self._pointing.exact(text, self._extra())
+        return found and found.name
+
+    def own(self) -> str:
+        return self._own.text
+
+    def set_own(self, text: str) -> int:
+        return self._own.save(text, lambda name: self._pointing.exact(name) is not None)
+
     def _find(self, name: str):
-        for o in (*self._pointing.PLANET_OBJECTS, *self._pointing.CATALOGUE):
+        for o in (*self._pointing.PLANET_OBJECTS, *self._pointing.CATALOGUE, *self._extra()):
             if o.name == name:
                 return o
         raise SessionError("That object is not in the list.")

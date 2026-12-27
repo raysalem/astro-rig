@@ -24,6 +24,9 @@ class Objects:
     def off_centre(self, name, seen):
         return 0.02
 
+    def named(self, text):
+        return next((n for n in ("M1", "M42", "Vega", "Low") if n.lower() == text.lower()), None)
+
 
 class Model:
     error_deg, notes = 0.1, ()
@@ -75,6 +78,29 @@ def test_targets_are_shot_in_order_each_for_its_time(make, tmp_path):
     assert len(list((tmp_path / "photos").glob("*/M1/*.JPG"))) == second["taken"]
     assert {"shutter": "30"} in s.fc.log and s.fc.now["shutter"] == "2"          # put back
     assert s.queue.message == "2 done"
+
+
+def test_a_pasted_list_is_added_whole_or_not_at_all(make):
+    s = make(align=False)
+    assert s.add_targets("M1 5, vega 1 h\nM42", 10, "30") == 3
+    assert [(t.name, t.minutes, t.shutter) for t in s.queue.targets] == [("M1", 5, "30"), ("Vega", 60, "30"), ("M42", 10, "30")]
+    for text, minutes, why in (("M1, Moon", 5, "Not found: Moon"), ("M1 5, M42 601", 5, "M42: the time"), ("M1", 0, "M1: the time"),
+                               ("M1," * 48, 5, "at most 50")):
+        with pytest.raises(SessionError, match=why):
+            s.add_targets(text, minutes, None)
+        assert len(s.queue.targets) == 3
+
+
+def test_own_objects_stay_as_they_are_while_the_queue_runs(make):
+    s = make()
+    s.parts.objects.set_own = lambda text: 1
+    assert s.set_own_objects("a, 1, 2") == 1
+    s.add_target("M1", 5, None)
+    s.start_queue()
+    with pytest.raises(SessionError, match="queue is running"):
+        s.set_own_objects("a, 1, 2")
+    s.stop()
+    ended(s)
 
 
 def test_a_target_out_of_reach_is_passed_over_with_its_reason(make):

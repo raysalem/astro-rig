@@ -539,7 +539,7 @@ function renderPhotos(q, camera, why, up) {
 
 // ---- the queue ----------------------------------------------------------------------------------
 
-let queueError = "", addError = "", added = "";
+let queueError = "", addError = "", added = "", listSaid = "", ownSaid = "";
 const TARGET = { waiting: "waiting", moving: "going there", photos: "taking photos", done: "done", failed: "not done", skipped: "skipped" };
 const minutes = m => {
   const all = Math.round(m);
@@ -556,7 +556,7 @@ function renderQueue(q, camera, why, up) {
   const left = [...waiting, now].filter(Boolean).reduce((sum, t) => sum + t.minutes - t.spent_s / 60, 0);
   const total = left > 0 ? `${minutes(Math.max(left, 0.1))} of photos to go.` : "";
   show("queue-text", !all.length ? "The queue is empty. Choose an object, set the minutes and add it."
-    : active ? [q.waits_for_page ? "Waiting for a page before the mount moves." : now ? `${now.name}: ${status.following.state === "running" ? "following it, " : ""}${TARGET[now.state]}.` : "Next target.", total].join(" ")
+    : active ? [q.waits_for_page ? "Waiting for a page before the mount moves." : now ? `${now.name}: ${now.state === "photos" && status.following.state === "running" ? "following it, " : ""}${TARGET[now.state]}.` : "Next target.", total].join(" ")
     : [q.state === "done" ? `The queue has ended: ${q.message}.`
       : q.state === "cancelled" ? "The queue was stopped. Start goes on from there."
       : q.state === "failed" ? `The queue stopped: ${q.message}` : "", total].filter(Boolean).join(" "));
@@ -599,9 +599,16 @@ function renderQueue(q, camera, why, up) {
   $("queue-clear").disabled = !up;
   show("queue-why", [active || !all.length ? "" : why, queueError].filter(Boolean).join(" "));
 
-  const select = $("queue-shutter"), values = camera.choices.shutter || [], had = select.value;
-  fill(select, ["", ...values], v => v ? WORDS.shutter(v) : "As the camera is set");
-  select.value = values.includes(had) ? had : "";
+  for (const select of [$("queue-shutter"), $("list-shutter")]) {
+    const values = camera.choices.shutter || [], had = select.value;
+    fill(select, ["", ...values], v => v ? WORDS.shutter(v) : "As the camera is set");
+    select.value = values.includes(had) ? had : "";
+  }
+  for (const id of ["list-open", "list-add", "own-open", "own-save"]) enable(id, up ? "" : NO_LINK);
+  toggle("list-open", $("list-form").hidden);
+  toggle("own-open", $("own-form").hidden);
+  show("list-why", listSaid);
+  show("own-why", ownSaid);
   const no = !up ? NO_LINK : !objects.some(o => o.name === chosen) ? "Choose an object from the list." : "";
   enable("queue-add", no);
   show("queue-add-why", addError || added);
@@ -938,6 +945,44 @@ $("queue-form").onsubmit = async event => {
     await post("/api/queue/add", { name, minutes: time, shutter: $("queue-shutter").value || null });
     added = `${name} added for ${minutes(time)}.`;
   } catch (e) { addError = e.message; }
+  render();
+};
+$("list-open").onclick = () => { if (!online()) return; listSaid = ""; toggle("list-form", true); $("list-text").focus(); render(); };
+$("list-close").onclick = () => { listSaid = ""; toggle("list-form", false); if (status) render(); };
+$("list-form").onsubmit = async event => {
+  event.preventDefault();
+  if (!online()) return;
+  try {
+    const { added: n } = await post("/api/queue/list", { text: $("list-text").value, minutes: $("list-minutes").valueAsNumber,
+      shutter: $("list-shutter").value || null });
+    listSaid = `${n} ${n === 1 ? "target" : "targets"} added.`;
+    $("list-text").value = "";                         // else a second press adds them all again
+    toggle("list-form", false);
+  } catch (e) { listSaid = e.message; }
+  render();
+};
+$("own-open").onclick = async () => {
+  if (!online()) return;
+  ownSaid = "";
+  try {
+    const reply = await fetch("/api/objects/own"), data = await reply.json();
+    if (!reply.ok) throw new Error(data.error);
+    $("own-text").value = data.text;
+    toggle("own-form", true);
+    $("own-text").focus();
+  } catch (e) { ownSaid = e.message; }
+  render();
+};
+$("own-close").onclick = () => { ownSaid = ""; toggle("own-form", false); if (status) render(); };
+$("own-form").onsubmit = async event => {
+  event.preventDefault();
+  if (!online()) return;
+  try {
+    const { objects: n } = await post("/api/objects/own", { text: $("own-text").value });
+    ownSaid = n ? `${n} ${n === 1 ? "object" : "objects"} saved. Search for ${n === 1 ? "it" : "them"} by name.` : "Your own objects are empty now.";
+    toggle("own-form", false);
+    listObjects();
+  } catch (e) { ownSaid = e.message; }
   render();
 };
 for (const action of ["start", "skip", "stop", "clear"]) $(`queue-${action}`).onclick = () => queue(action);

@@ -1,6 +1,6 @@
 [project]
 name = "astro-rig"
-version = "0.11.2"
+version = "0.12.0"
 description = "Drive a GoTo mount and a camera: plate-solve alignment, sky check, GoTo, live stack."
 license = "MIT"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
