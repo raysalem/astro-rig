@@ -538,7 +538,7 @@ class Session:
         """The user says the camera is off the mount."""
         with self._lock:
             self._refuse("calibrate")
-            if self.parts.simulated:             # nobody can pull its cable
+            if self.parts.simulated and self.camera.state == "ready":        # nobody can pull its cable
                 self.camera.lose("The simulated camera was taken off for the calibration.")
             self._stop_reason = ""
             self._camera_on = False

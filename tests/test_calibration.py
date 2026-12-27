@@ -42,10 +42,11 @@ def test_the_order_of_the_start_up(rig):
         s.start_calibration()                              # not level yet
     s.confirm_level()
     assert s.reasons()["align"] == NOT_CALIBRATED and s.reasons()["calibrate"] == "" and s.reasons()["jog"] == ""
+    assert s.camera.state == "off"
     with pytest.raises(SessionError, match="Calibrate"):
         s.confirm_camera()
     s.start_calibration()
-    assert "calibrated" in s.reasons()["jog"]
+    assert "calibrated" in s.reasons()["jog"] and s.camera.state == "off"
     wait_until(lambda: not s.calibration.running, 60)
     c = s.snapshot()["calibration"]
     assert c["state"] == "done", c
