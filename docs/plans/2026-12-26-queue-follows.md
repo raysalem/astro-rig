@@ -19,6 +19,6 @@ flowchart LR
 | 2 | `TargetQueue._follow_sky`, `_check_following`, `_end_following`; gates and disk check in `Session` | `session/queue.py`, `session/session.py`, `session/runs.py` | done |
 | 3 | Page, README, DETAILS, TODO, version 0.11.0 | `web/static/`, docs | done |
 | 4 | Tests of the join, all tests, simulator run in the browser | `tests/test_queue_following.py` | done |
-| 5 | Review by somebody who did not write it | | open |
+| 5 | Review by somebody who did not write it | | attempt 1, 2026-12-26: changes needed (a following failure during a target's last photo was ignored). Fixed in 0.11.1 |
 
 The mount driver is not changed.

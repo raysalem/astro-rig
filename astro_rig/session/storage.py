@@ -15,7 +15,7 @@ from PIL import Image
 
 from .worker import SessionError, plain
 
-PHOTO_MB, PHOTO_RAW_MB = 45, 105      # the most one photo takes: an overexposed JPEG was 40 MB, a RAW is 61
+PHOTO_MB, PHOTO_RAW_MB = 50, 175      # the most one photo takes: JPEGs reach 50 MB, a RAW is 61 or, uncompressed, 123
 
 
 class SetupExists(SessionError):

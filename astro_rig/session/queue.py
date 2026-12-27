@@ -290,13 +290,13 @@ class TargetQueue(_Run):
                 if not (self._following.missing() or self._following.running):
                     self._sequence.cancel()                      # the stars would be trails
             self._check(t)
+            self._check_following()              # also when the last photo was good: the mount must be fit to go on
         finally:
             with self._edit:
                 t.spent_s += time.monotonic() - self._shooting_since
                 t.taken += self._sequence.taken
                 self._shooting_since, t.state = None, "moving"
         if self._sequence.state != "done":
-            self._check_following()
             raise QueueStopped(self._sequence.message)           # camera or disk: this target and the rest wait
 
     def _wait(self, run: _Run, t: Target) -> None:

@@ -504,13 +504,13 @@ def test_raw_only_is_refused_before_the_first_photo(make):
 def test_a_sequence_that_does_not_fit_on_the_disk_is_refused(make, monkeypatch):
     s = make()
     monkeypatch.setattr(shutil, "disk_usage", lambda path: SimpleNamespace(free=1.0e9))
-    with pytest.raises(SessionError, match="23 photos can take 1.0 GB and 1.0 GB is free"):
+    with pytest.raises(SessionError, match="23 photos can take 1.1 GB and 1.0 GB is free"):
         s.start_photos(None, 23)
     s.change_settings({"format": "raw+jpeg"}).result(1)
-    with pytest.raises(SessionError, match="10 photos with RAW can take 1.1 GB"):
-        s.start_photos(None, 10)
+    with pytest.raises(SessionError, match="6 photos with RAW can take 1.1 GB"):
+        s.start_photos(None, 6)
     assert s.sequence.state == "idle"
-    s.start_photos(None, 9)
+    s.start_photos(None, 5)
     wait_until(lambda: s.sequence.state == "done")
 
 

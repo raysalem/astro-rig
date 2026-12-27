@@ -175,6 +175,43 @@ def test_any_other_end_of_following_ends_the_queue_and_keeps_the_list(make, why)
     still(s)
 
 
+@pytest.mark.parametrize("why,after", [("the mount did not answer", ["waiting", "waiting"]),
+                                       ("stopped at the altitude ceiling 80 degrees", ["failed", "done"])])
+def test_following_that_ends_during_the_last_photo_counts_too(make, why, after):
+    s = make()
+    fill(s, 0.005)
+    opened, release, shoot = threading.Event(), threading.Event(), s.fc.shoot
+
+    def long_photo():
+        if s.sequence.running and not opened.is_set():
+            opened.set()
+            release.wait(10)
+        return shoot()
+    s.fc.shoot = long_photo
+    s.start_queue()
+    assert opened.wait(10)
+    time.sleep(0.4)                                               # the target's time is over now
+    s.fm.fault = why
+    wait_until(lambda: not s.following.running)
+    release.set()
+    ended(s)
+    assert [state for _, state in rows(s)] == after
+    assert gotos(s) == ([50.0] if after[0] == "waiting" else [50.0, 70.0])
+    still(s)
+
+
+@pytest.mark.parametrize("lose", [lambda s: setattr(s, "_camera_on", False), lambda s: setattr(s.calibration, "state", "idle")])
+def test_the_gates_hold_between_targets_too(make, lose):
+    s = make(calibrate=True)
+    fill(s, 0.02)
+    s.start_queue()
+    shooting(s)
+    lose(s)
+    ended(s)
+    assert s.queue.state == "failed" and gotos(s) == [50.0] and rows(s)[1] == ("Vega", "waiting")
+    still(s)
+
+
 def test_a_limit_with_a_stop_that_was_not_confirmed_ends_the_queue(make):
     s = make()
     fill(s, 5)

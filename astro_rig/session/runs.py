@@ -280,7 +280,7 @@ class _SkyRun(_Run):
             p.state = "solving"
             solved = wait_for(self._solve_aside(shot, cancel), cancel)
             if not solved.ok:
-                kind = NotThisTarget if solved.code in NOT_RECOGNISED else SessionError      # else the solver is broken
+                kind = NotThisTarget if solved.code in NOT_RECOGNISED - {"no_focal"} else SessionError    # else the solver or the lens data
                 raise kind(solved.reason or "The photo could not be solved.")
         except Cancelled:
             p.state, p.reason = "failed", "Stopped."
