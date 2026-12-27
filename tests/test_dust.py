@@ -168,9 +168,6 @@ def test_too_few_solved_photos_are_not_checked(make):
     called = []
     s = make(lambda jpegs, stop: called.append(1) or dust(), [solved(False, "cloud")] * 3)
     s.start_alignment()
-    for n in range(3):
-        wait_until(lambda: s.alignment.state == "waiting" and s.alignment.points[n].state == "failed")
-        s.alignment.answer("skip")
     wait_until(lambda: s.alignment.state == "failed")
     time.sleep(0.05)
     assert not called and seen(s) is None

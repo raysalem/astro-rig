@@ -381,7 +381,7 @@ function renderSettings(camera, why) {
 function renderAlign(a, why, up) {
   const active = a.state === "running" || a.state === "waiting";
   const failed = a.state === "waiting" && a.points.find(p => p.state === "failed");
-  const current = a.points.find(p => !["solved", "skipped", "waiting"].includes(p.state));
+  const current = a.points.find(p => ["moving", "settling", "photo"].includes(p.state)) || a.points.find(p => p.state === "solving");
   show("align-text", [
     failed ? `Point ${failed.n} was not solved: ${failed.reason}`
       : a.state === "running" ? (current ? `Point ${current.n} of ${a.points.length}: ${STATES[current.state]}.` : a.points.length ? "Finishing." : "Choosing the points.")
@@ -393,6 +393,9 @@ function renderAlign(a, why, up) {
     a.settings_error].filter(Boolean).join(" "));
   show("align-notes", a.notes.join(" "));
   toggle("align-start", !active);
+  toggle("align-pattern", !active);
+  $("align-low").placeholder = a.lowest_deg;
+  show("align-low-why", `Empty: ${a.lowest_deg}°, for this lens. Higher leaves out more house and trees.`);
   enable("align-start", why);
   $("align-start").classList.toggle("primary", !why);
   show("align-why", active ? alignError : why || alignError);
@@ -881,7 +884,8 @@ $("take-over").onclick = connect;
 async function align(action) {
   pinned = null;
   alignError = "";
-  try { await post(`/api/align/${action}`); } catch (e) { alignError = e.message; }
+  const low = $("align-low").value;
+  try { await post(`/api/align/${action}`, action === "start" && low ? { low_deg: Number(low) } : undefined); } catch (e) { alignError = e.message; }
   render();
 }
 $("align-start").onclick = () => align("start");

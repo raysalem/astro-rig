@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from concurrent.futures import Future
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Callable, Mapping, NamedTuple, Protocol, Sequence
 
@@ -28,7 +29,15 @@ ONLY_HERE = ("altitude floor", "altitude ceiling", "cable limit", "overhead")
 LOST_REPLY = ("did not answer", "connection to the mount", "unexpected reply")
 # Solved.code of a photo that will not solve next time either. After anything else, such as a timeout, it is tried again.
 NOT_RECOGNISED = {"cloud", "too_few_stars", "too_small", "no_focal", "no_match", "weak", "bad_photo"}
+LOW_MIN, LOW_MAX, LOW_UNKNOWN = 30.0, 65.0, 50.0       # degrees up: the lowest alignment photo
 ALIGN_SIZE = "S"          # 4752x3168 solves as well as 61 MP and downloads in 0.2 s
+
+
+def lowest_for(focal_mm: float | None) -> float:
+    """How high the lowest alignment photo should be: the frame of an upright camera starts 10 degrees up."""
+    if not focal_mm or focal_mm <= 0:
+        return LOW_UNKNOWN
+    return float(round(min(LOW_MAX, max(LOW_MIN, 10.0 + math.degrees(math.atan(18.0 / focal_mm))))))
 
 
 class Position(NamedTuple):
@@ -60,7 +69,7 @@ class SolvedPoint:
     alt_deg: float
     when: datetime            # when the shutter opened, with its time zone
     shot: Shot
-    solved: Solved
+    solved: Solved | None     # None: not solved yet
 
 
 class Fitted(Protocol):
@@ -75,7 +84,7 @@ CheckDust = Callable[[Sequence[bytes | Sequence[bytes]], threading.Event], DustF
                                                                 # wanted, asked before each photo
 MarkDust = Callable[[bytes, DustFound], bytes]                  # one of them with the spots circled
 Label = Callable[[SolvedPoint], bytes]                          # the photo with names drawn in
-Plan = Callable[[Position], Sequence[tuple[float, float]]]      # mount angles now -> where to take the photos
+Plan = Callable[[Position, float], Sequence[tuple[float, float]]]   # mount angles now, the lowest height -> where to take the photos
 
 
 class Follow(Protocol):
@@ -266,6 +275,10 @@ class _SkyRun(_Run):
 
     def _observe(self, p: _Point) -> SolvedPoint:
         """Go, settle, photo, solve. Raises SessionError; the point then says what went wrong."""
+        return self._solved(p, self._take(p))
+
+    def _take(self, p: _Point) -> tuple[SolvedPoint, Future]:
+        """Go, settle, photo, and start solving: the photo, not solved yet, and the answer to wait for."""
         cancel = self.cancel_event
         self._drop_photo(p)
         p.reason, p.photo, p.labelled, p.result = "", None, None, None
@@ -281,36 +294,48 @@ class _SkyRun(_Run):
             shot = wait_for(self.rig.shoot(), cancel)
             p.photo = self.photos.add(shot.jpeg)
             p.state = "solving"
-            solved = wait_for(self._solve_aside(shot, cancel), cancel)
+            return SolvedPoint(az, alt, when, shot, None), self._solve_aside(shot, cancel)
+        except Exception as exc:
+            raise self._went_wrong(p, exc) from exc
+
+    def _solved(self, p: _Point, taken: tuple[SolvedPoint, Future]) -> SolvedPoint:
+        photo, answer = taken
+        try:
+            solved = wait_for(answer, self.cancel_event)
             if not solved.ok:
                 kind = NotThisTarget if solved.code in NOT_RECOGNISED - {"no_focal"} else SessionError    # else the solver or the lens data
                 raise kind(solved.reason or "The photo could not be solved.")
-        except Cancelled:
-            p.state, p.reason = "failed", "Stopped."
-            raise
         except Exception as exc:
-            if not isinstance(exc, SessionError):
-                log.exception("%s point %d", type(self).__name__, p.n)
-            p.state, p.reason = "failed", str(exc) or type(exc).__name__
-            raise (NotThisTarget if isinstance(exc, NotThisTarget) else SessionError)(p.reason) from exc
-        p.result = SolvedPoint(az, alt, when, shot, solved)
+            raise self._went_wrong(p, exc) from exc
+        p.result = replace(photo, solved=solved)
         p.state = "solved"
         return p.result
+
+    def _went_wrong(self, p: _Point, exc: Exception) -> Exception:
+        """Note it at the point; what to raise."""
+        if isinstance(exc, Cancelled):
+            p.state, p.reason = "failed", "Stopped."
+            return exc
+        if not isinstance(exc, SessionError):
+            log.error("%s point %d", type(self).__name__, p.n, exc_info=exc)
+        p.state, p.reason = "failed", str(exc) or type(exc).__name__
+        return (NotThisTarget if isinstance(exc, NotThisTarget) else SessionError)(p.reason)
 
     def _name_things(self, p: _Point) -> None:
         result = p.result
         if self._label:
             p.labelled = name_later(self.photos, self._label, lambda: result)
 
-    def _solve_aside(self, shot: Shot, cancel: threading.Event) -> Future:
+    def _solve_aside(self, shot: Shot, cancel: threading.Event, solve: Solve | None = None) -> Future:
         """Solve on its own thread, so a slow solver never delays a cancel."""
         fut: Future = Future()
+        solve = solve or self._solve
 
         def work():
             if not fut.set_running_or_notify_cancel():
                 return
             try:
-                fut.set_result(self._solve(shot.jpeg, shot, cancel))
+                fut.set_result(solve(shot.jpeg, shot, cancel))
             except Exception as exc:
                 fut.set_exception(exc)
         threading.Thread(target=work, name="solve", daemon=True).start()
@@ -332,6 +357,8 @@ class Alignment(_SkyRun):
                  check_dust: CheckDust | None = None, mark_dust: MarkDust | None = None):
         super().__init__(rig, photos, solve, label, clock, settle_s)
         self._fit, self._plan, self._blocked = fit_model, plan, blocked
+        self._low = LOW_UNKNOWN
+        self._one_solve = threading.Lock()       # one at a time: solving is heavy work next to a moving mount
         self._choice: str | None = None
         self._cond = threading.Condition()
         self.model: Fitted | None = None
@@ -349,10 +376,10 @@ class Alignment(_SkyRun):
             return "The pointing model is not in this build yet."
         return ""
 
-    def start(self) -> None:
+    def start(self, low_deg: float = LOW_UNKNOWN) -> None:
         with self._end:
             self._drop()
-        self._choice = None
+        self._choice, self._low = None, low_deg
         self._launch()
 
     def _drop(self) -> None:
@@ -422,13 +449,26 @@ class Alignment(_SkyRun):
 
     def _work(self, original):
         now = wait_for(self.rig.position(), self.cancel_event)
-        self.points = [_Point(i, *target) for i, target in enumerate(self._plan(now), 1)]
+        self.points = [_Point(i, *target) for i, target in enumerate(self._plan(now, self._low), 1)]
         self._small_jpeg(original)
-        for point in self.points:
-            while not self._try(point):
-                if self._ask() == "skip":
-                    point.state = "skipped"
-                    break
+        solving: list[tuple[_Point, tuple[SolvedPoint, Future]]] = []
+        try:
+            for point in self.points:            # the mount moves on while the photos before are solved
+                while not (taken := self._photo(point)):
+                    if self._ask() == "skip":
+                        point.state = "skipped"
+                        break
+                if taken:
+                    solving.append((point, taken))
+                while solving and solving[0][1][1].done():
+                    self._finish(*solving.pop(0))
+            while solving:
+                self._finish(*solving[0])
+                solving.pop(0)
+        except Cancelled:
+            for point, _ in solving:
+                point.state, point.reason = "failed", "Stopped."
+            raise
         good = [p.result for p in self.points if p.result]
         if len(good) < MIN_SOLVED:
             return "failed", f"{len(good)} of {len(self.points)} points solved; {MIN_SOLVED} are needed."
@@ -452,15 +492,33 @@ class Alignment(_SkyRun):
                 raise Cancelled("Stopped.")
             return self._choice
 
-    def _try(self, p: _Point) -> bool:
+    def _photo(self, p: _Point) -> tuple[SolvedPoint, Future] | None:
         try:
-            self._observe(p)
+            return self._take(p)
         except Cancelled:
             raise
         except SessionError:
-            return False                         # the point says why
+            return None                          # the point says why
+
+    def _finish(self, p: _Point, taken: tuple[SolvedPoint, Future]) -> None:
+        """A photo that was not solved is left out; the point says why."""
+        try:
+            self._solved(p, taken)
+        except Cancelled:
+            raise
+        except SessionError:
+            return
         self._name_things(p)
-        return True
+
+    def _solve_aside(self, shot: Shot, cancel: threading.Event) -> Future:
+        solve = self._solve
+
+        def in_turn(jpeg, shot, cancel):
+            with self._one_solve:
+                if cancel.is_set():
+                    raise Cancelled("Stopped.")
+                return solve(jpeg, shot, cancel)
+        return super()._solve_aside(shot, cancel, in_turn)
 
 
 class Centring(_SkyRun):

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 from fake_ports import FakeCamera, FakeMount, make_session, solved, wait_until
 
+from astro_rig.session.runs import lowest_for
 from astro_rig.session.place import Place, Site
 from astro_rig.session.session import HOLD_TIMEOUT_S, sharp_stars_s
 from astro_rig.session import storage
@@ -561,18 +562,52 @@ def test_alignment_takes_jpeg_only_and_puts_the_file_type_back(make, own):
     assert all(p.shot.raw is None for p in s.fitted)
 
 
-def test_failed_solve_waits_then_retry_and_skip(make):
+def test_photos_that_do_not_solve_are_left_out_without_asking(make):
     bad = solved(False, "too few stars")
     s = aligner(make, [bad, solved(), bad])
     s.start_alignment()
-    wait_until(lambda: s.alignment.state == "waiting")
+    wait_until(lambda: s.alignment.state == "done")
     first = s.snapshot()["alignment"]["points"][0]
     assert (first["state"], first["reason"]) == ("failed", "too few stars") and first["photo"]
-    s.alignment.answer("retry")
-    wait_until(lambda: points(s)[1] == "failed" and s.alignment.state == "waiting")
-    s.alignment.answer("skip")
+    assert points(s) == ["failed", "solved", "failed", "solved", "solved"] and len(s.fitted) == 3
+
+
+def test_the_mount_moves_on_while_a_photo_is_solved(make):
+    s, go = aligner(make), threading.Event()
+    s.alignment._solve = lambda jpeg, shot, cancel: go.wait(5) and solved()
+    s.start_alignment()
+    wait_until(lambda: points(s) == ["solving"] * 5)     # all photos are taken, none is solved
+    assert s.fm.count("goto") == 5 and s.alignment.state == "running"
+    go.set()
     wait_until(lambda: s.alignment.state == "done")
-    assert points(s) == ["solved", "skipped", "solved", "solved", "solved"]
+    assert len(s.fitted) == 5
+
+
+def test_a_goto_that_fails_waits_then_retry_and_skip(make):
+    s = aligner(make)
+    s.fm.goto_error = "no answer"
+    s.start_alignment()
+    wait_until(lambda: s.alignment.state == "waiting")
+    s.alignment.answer("skip")
+    wait_until(lambda: points(s)[1] == "failed" and s.alignment.state == "waiting")
+    s.fm.goto_error = None
+    s.alignment.answer("retry")
+    wait_until(lambda: s.alignment.state == "done")
+    assert points(s) == ["skipped", "solved", "solved", "solved", "solved"]
+
+
+def test_the_lowest_photo_suits_the_lens_or_is_what_the_user_says(make):
+    lows = []
+    s = aligner(make, plan=lambda now, low: lows.append(low) or [(0, 60), (90, 60), (180, 60)])
+    assert s.snapshot()["alignment"]["lowest_deg"] == 50
+    for wanted in (None, 40.0, None):            # the lens is known after the first photo: 24 mm
+        s.start_alignment(wanted)
+        wait_until(lambda: s.alignment.state == "done")
+    assert lows == [50, 40, 47] and s.snapshot()["alignment"]["lowest_deg"] == 47
+    for wrong in (10, 70, float("nan")):
+        with pytest.raises(SessionError, match="30 to 65"):
+            s.start_alignment(wrong)
+    assert [lowest_for(f) for f in (None, 0, 14, 20, 50, 400)] == [50, 50, 62, 52, 30, 30]
     with pytest.raises(SessionError):
         s.alignment.answer("retry")
 
@@ -580,9 +615,6 @@ def test_failed_solve_waits_then_retry_and_skip(make):
 def test_too_few_solved_points_is_a_failure(make):
     s = aligner(make, [solved(False, "cloud")] * 5)
     s.start_alignment()
-    for n in range(5):
-        wait_until(lambda: points(s)[n:n + 1] == ["failed"] and s.alignment.state == "waiting")
-        s.alignment.answer("skip")
     wait_until(lambda: s.alignment.state == "failed")
     assert "3 are needed" in s.alignment.message and s.fc.now["size"] == "L"
 
@@ -599,11 +631,13 @@ def test_stop_cancels_a_running_alignment_and_restores_settings(make):
 
 
 def test_stop_while_waiting_for_the_user_and_while_solving(make):
-    s = aligner(make, [solved(False, "cloud")])
+    s = aligner(make)
+    s.fm.goto_error = "no answer"
     s.start_alignment()
     wait_until(lambda: s.alignment.state == "waiting")
     s.stop()
     wait_until(lambda: s.alignment.state == "cancelled")
+    s.fm.goto_error = None
     never = threading.Event()
     told = []                                     # the solver's own cancel event, so its program ends too
     s.alignment._solve = lambda jpeg, shot, cancel: told.append(cancel) or never.wait(3)
@@ -625,7 +659,8 @@ def test_failed_goto_is_followed_by_a_confirmed_stop(make):
 
 
 def test_settings_that_cannot_be_restored_are_reported(make):
-    s = aligner(make, [solved(False, "cloud")])
+    s = aligner(make)
+    s.fm.goto_error = "no answer"
     s.start_alignment()
     wait_until(lambda: s.alignment.state == "waiting")
     s.fc.refuse = "size"
@@ -803,7 +838,8 @@ def test_jump_during_a_goto_ends_the_connection_and_not_the_watchdog(make):
 
 
 def test_a_short_loss_cancels_an_alignment_that_waits(make):
-    s = aligner(make, [solved()] * 3 + [solved(False, "cloud")])
+    s = aligner(make)
+    s.fm.goto_error = "no answer"
     s.start_alignment()
     wait_until(lambda: s.alignment.state == "waiting")
     good, s.fm.status = s.fm.status, lambda: (_ for _ in ()).throw(OSError("gone"))

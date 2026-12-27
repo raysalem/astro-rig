@@ -233,7 +233,7 @@ def make_session(tmp_path, mount=None, camera=None, connect=True, level=True, **
         return mount
     parts.setdefault("setups", FakeSetups())
     parts.setdefault("settle_s", 0.0)
-    parts.setdefault("plan", lambda now: [(270, 35), (0, 35), (90, 35), (180, 35), (180, 60)])
+    parts.setdefault("plan", lambda now, low: [(270, 35), (0, 35), (90, 35), (180, 35), (180, 60)])
     parts.setdefault("place", Place(site=Site(40.0, 0.0)))
     parts.setdefault("sun_check", lambda *way: "")
     s = Session(Parts(open_mount, lambda: camera, simulated=True, **parts), tmp_path)

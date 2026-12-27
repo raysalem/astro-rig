@@ -14,7 +14,8 @@ from .runs import Position, SolvedPoint
 from .targets import OwnObjects
 from .worker import SessionError, plain
 
-ALIGN_LOW, ALIGN_HIGH = 30.0, 75.0     # heights of the alignment photos: a wide lens must not look at the ground
+ALIGN_LOW, ALIGN_HIGH = 30.0, 75.0     # heights of the alignment photos when the Sun forbids going up and around
+ALIGN_UP = 78.0                        # "straight up": the mount stops at 80
 OBJECT_LOW = 10.0                      # lower than this is trees, houses and haze
 MOUNT_LOW, MOUNT_HIGH = -5.0, 80.0     # the limits mount.Mount has by default
 CABLE_LIMIT_DEG = 270.0
@@ -67,11 +68,14 @@ class Sky:
     def solve(self, jpeg: bytes, shot: Shot, cancel: threading.Event, limit_s: float | None = None):
         return self._solver.solve(jpeg, shot, cancel=cancel, limit_s=limit_s)
 
-    def plan(self, now: Position) -> list[tuple[float, float]]:
+    def plan(self, now: Position, low_deg: float) -> list[tuple[float, float]]:
         sun = self._pointing.sun_position(self._site(), self._place.clock())
+        here = dict(current_az_deg=now.az_deg, current_alt_deg=now.alt_deg, current_travel_deg=now.travel_deg)
         try:
-            found = self._pointing.choose_points(*sun, ALIGN_LOW, ALIGN_HIGH, current_az_deg=now.az_deg,
-                                                 current_alt_deg=now.alt_deg, current_travel_deg=now.travel_deg)
+            try:
+                found = self._pointing.up_and_around(*sun, low_deg, ALIGN_UP, **here)
+            except self._pointing.PlanError:
+                found = self._pointing.choose_points(*sun, ALIGN_LOW, ALIGN_HIGH, **here)
         except self._pointing.PlanError as exc:
             raise SessionError(plain(exc, "alignment")) from exc
         return [(p.mount_az, p.mount_alt) for p in found]

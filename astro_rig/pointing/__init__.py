@@ -5,7 +5,7 @@ plan: where to take the alignment photos. objects: what to point at.
 """
 from .model import AlignmentModel, FitError, MountTarget, Point, fit
 from .objects import CATALOGUE, PLANET_OBJECTS, Placed, SkyObject, exact, search, well_placed
-from .plan import PlanError, PlanPoint, choose_points
+from .plan import PlanError, PlanPoint, choose_points, up_and_around
 from .sky import (ALT_UNCERTAINTY_DEG, SUN_EXCLUSION_DEG, AzAlt, RaDec, Site, Visibility, altaz_rates, altaz_to_radec,
                   body_altaz, body_radec, body_visibility, radec_to_altaz, separation_deg,
                   slew_sun_safe, sun_position, sun_safe, visibility, wrap180, wrap360)

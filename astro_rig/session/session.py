@@ -17,8 +17,8 @@ from .calibration import FOLLOW_LIMIT_DEG, GOTO_LIMIT_DEG, Calibration
 from .place import Place, Site
 from .ports import CameraPort, MountPort, Shot, StackPort
 from .queue import QueueStopped, TargetQueue, exposure_s
-from .runs import (Alignment, Centring, CheckDust, Fitted, FitModel, Following, Label, MarkDust, Objects, Path as MountPath,
-                   Plan, Position, Solve, StartFollow)
+from .runs import (LOW_MAX, LOW_MIN, Alignment, Centring, CheckDust, Fitted, FitModel, Following, Label, MarkDust, Objects,
+                   Path as MountPath, Plan, Position, Solve, StartFollow, lowest_for)
 from .sequence import PhotoSequence
 from .stacking import SolveFile, Stacking
 from .storage import PhotoStore, SetupFiles, Setups
@@ -751,11 +751,18 @@ class Session:
 
     # -- runs -------------------------------------------------------------------------------------
 
-    def start_alignment(self) -> None:
+    def _lowest(self) -> float:
+        """For the lens of the last photo."""
+        return lowest_for(self._lens and self._lens["focal_mm"])
+
+    def start_alignment(self, low_deg: float | None = None) -> None:
+        """low_deg: how high the lowest photo is; None = what suits the lens."""
+        if low_deg is not None and not LOW_MIN <= low_deg <= LOW_MAX:
+            raise SessionError(f"The lowest photo can be {LOW_MIN:g} to {LOW_MAX:g} degrees up.")
         with self._lock:
             self._refuse("align")
             self._stop_reason = ""
-            self.alignment.start()
+            self.alignment.start(self._lowest() if low_deg is None else low_deg)
 
     def start_photos(self, shutter: str | None, count: int) -> None:
         self._refuse("shoot")
@@ -912,7 +919,7 @@ class Session:
                       "live": {"on": self._live_on, "paused": self._shooting > 0,
                                "frame": live[0] if live else None, "error": self._live_error}}
             return {"simulated": self.parts.simulated, "stop": stop, "mount": mount, "camera": camera,
-                    "alignment": self.alignment.view(), "centring": self.centring.view(),
+                    "alignment": {**self.alignment.view(), "lowest_deg": self._lowest()}, "centring": self.centring.view(),
                     "following": self.following.view(), "calibration": self.calibration.view(),
                     "place": self.place.view(), "sun": self.sun, "sequence": self.sequence.view(),
                     "queue": self.queue.view(),

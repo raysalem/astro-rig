@@ -71,6 +71,10 @@ class QueueRow(BaseModel):
     id: int
 
 
+class Align(BaseModel):
+    low_deg: float | None = None
+
+
 class Choice(BaseModel):
     n: int
     use: bool | None
@@ -184,9 +188,9 @@ def create_app(session: Session, version: str, port: int = PORT) -> FastAPI:
         return {"settings": await asyncio.wrap_future(session.apply_setup(body.name))}
 
     @app.post("/api/align/{action}", status_code=202)
-    async def align(action: Literal["start", "retry", "skip", "cancel"]):
+    async def align(action: Literal["start", "retry", "skip", "cancel"], body: Align | None = None):
         if action == "start":
-            session.start_alignment()
+            session.start_alignment(body.low_deg if body else None)
         elif action == "cancel":
             session.stop("Alignment was stopped.")
         else:

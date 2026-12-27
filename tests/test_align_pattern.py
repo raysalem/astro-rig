@@ -1,0 +1,54 @@
+"""Straight up first, then four directions: safe for the Sun and the cable, and good enough for the model."""
+import random
+
+import pytest
+
+from astro_rig import pointing as p
+from astro_rig.pointing.model import Point
+
+NIGHT = (250.0, -40.0)
+
+
+@pytest.mark.parametrize("az, travel", [(0.0, 0.0), (96.0, -267.7), (96.0, 100.0), (260.0, 265.0)])
+@pytest.mark.parametrize("low", [30.0, 52.0, 65.0])
+def test_up_then_four_directions_within_the_cable_limit(az, travel, low):
+    plan = p.up_and_around(*NIGHT, low, 78.0, current_az_deg=az, current_alt_deg=0.0, current_travel_deg=travel)
+    assert (plan[0].mount_az, plan[0].mount_alt, plan[0].travel_deg) == (az, 78.0, travel)
+    around = plan[1:]
+    assert sorted(round((q.mount_az - around[0].mount_az) % 360) for q in around) == [0, 90, 180, 270]
+    assert min(q.mount_alt for q in around) == low and all(low <= q.mount_alt <= 75 for q in around)
+    was_az, was = az, travel
+    for q in plan:
+        assert abs(q.travel_deg) <= 270 and abs(q.travel_deg - was) < 180
+        assert p.wrap180(q.mount_az - was_az) == pytest.approx(q.travel_deg - was, abs=1e-9)
+        was_az, was = q.mount_az, q.travel_deg
+
+
+def test_with_the_sun_in_the_way_it_says_so():
+    with pytest.raises(p.PlanError):
+        p.up_and_around(180.0, 50.0, 40.0, 78.0, current_az_deg=0.0, current_alt_deg=0.0)
+
+
+@pytest.mark.parametrize("low", [30.0, 52.0, 65.0])
+def test_the_model_from_this_pattern_points_well(low):
+    """Five photos with errors of 0.05 degrees, a mount 2 degrees off level and a zero 3 degrees off."""
+    rng = random.Random(1)
+    truth = p.fit([Point(az, alt, *_true(az, alt)) for az in range(0, 360, 40) for alt in (10, 40, 70)])
+    plan = p.up_and_around(*NIGHT, low, 78.0, current_az_deg=0.0, current_alt_deg=0.0)
+    worst = []
+    for _ in range(20):
+        seen = [Point(q.mount_az, q.mount_alt, *(a + rng.gauss(0, 0.05) for a in truth.mount_to_sky(q.mount_az, q.mount_alt)))
+                for q in plan]
+        model = p.fit(seen)
+        worst.append(max(p.separation_deg(*model.mount_to_sky(az, alt), *truth.mount_to_sky(az, alt))
+                         for az in range(0, 360, 45) for alt in (30, 50, 70)))
+    print(low, sorted(worst)[10], max(worst), model.terms)
+    assert sorted(worst)[10] < 0.5
+
+
+def _true(az, alt):
+    import math
+    a, h, t = math.radians(az), math.radians(alt + 3.0), math.radians(2.0)
+    n, e, u = math.cos(h) * math.cos(a), math.cos(h) * math.sin(a), math.sin(h)
+    n, u = n * math.cos(t) - u * math.sin(t), n * math.sin(t) + u * math.cos(t)
+    return (math.degrees(math.atan2(e, n)) + 40) % 360, math.degrees(math.asin(u))

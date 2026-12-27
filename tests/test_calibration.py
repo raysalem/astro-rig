@@ -22,7 +22,7 @@ def rig(tmp_path, monkeypatch):
     monkeypatch.setattr(calibration, "SETTLE_S", 1.5)
     monkeypatch.setattr(driver, "TRACK_POLL_S", 0.3)
     monkeypatch.setattr(driver, "TRACK_PULL_S", 0.9)
-    parts = dataclasses.replace(simulated_parts(tmp_path, goto_deg_s=4.0), align_blocked="", plan=lambda _now: [],
+    parts = dataclasses.replace(simulated_parts(tmp_path, goto_deg_s=4.0), align_blocked="", plan=lambda _now, _low: [],
                                 solve=lambda *_a, **_k: None, fit_model=lambda _p: None, label=None)
     s = build_session(parts, tmp_path)
     s.connect("mount").result(10)
