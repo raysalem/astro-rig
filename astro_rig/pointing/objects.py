@@ -16,8 +16,10 @@ and solve, not for astrometry).
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Sequence
 
 from .sky import (PLANETS, SUN_EXCLUSION_DEG, Site, body_altaz, body_radec, radecs_to_altaz,
                   sun_position, sun_safe)
@@ -241,19 +243,22 @@ PLANET_OBJECTS: tuple[SkyObject, ...] = tuple(
     SkyObject(p.capitalize(), "", "moon" if p == "moon" else "planet", None, None, None, None)
     for p in PLANETS)
 
+# Their brightness changes; about what they usually have. Only to show and to sort out, never to decide.
+USUAL_MAGNITUDE = {"Moon": -11.0, "Mercury": 0.0, "Venus": -4.0, "Mars": 0.5, "Jupiter": -2.3, "Saturn": 0.7, "Uranus": 5.7, "Neptune": 7.8}
+
 
 def _norm(text: str) -> str:
     return "".join(c for c in text.lower() if c.isalnum())
 
 
-def search(text: str, limit: int = 20) -> list[SkyObject]:
+def search(text: str, limit: int = 20, extra: Sequence[SkyObject] = ()) -> list[SkyObject]:
     """By designation or common name, case and spaces ignored. Exact matches first, then names
-    that start with the text, then names that contain it."""
+    that start with the text, then names that contain it. `extra`: objects to look through besides the catalogue."""
     want = _norm(text)
     if not want:
         return []
     ranked = []
-    for i, obj in enumerate(PLANET_OBJECTS + CATALOGUE):
+    for i, obj in enumerate((*PLANET_OBJECTS, *CATALOGUE, *extra)):
         keys = [k for k in (_norm(obj.name), _norm(obj.common)) if k]
         if want in keys:
             rank = 0
@@ -265,6 +270,15 @@ def search(text: str, limit: int = 20) -> list[SkyObject]:
             continue
         ranked.append((rank, i, obj))
     return [obj for _, _, obj in sorted(ranked, key=lambda r: r[:2])[:limit]]
+
+
+def exact(text: str, extra: Sequence[SkyObject] = ()) -> SkyObject | None:
+    """The object with this designation or common name. Case, spaces and signs are ignored, but numbers stay apart:
+    "M 45" and "m-45" are M45, "M4 5" and "M4.5" are not."""
+    def key(name: str) -> tuple:
+        return _norm(name), re.findall(r"\d+", name)
+    want = key(text)
+    return next((o for o in (*PLANET_OBJECTS, *CATALOGUE, *extra) if want[0] and want in (key(o.name), key(o.common))), None)
 
 
 def well_placed(site: Site, when: datetime, *, min_alt_deg: float = 30.0,

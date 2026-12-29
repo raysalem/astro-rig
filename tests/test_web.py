@@ -44,8 +44,14 @@ def status_where(ws, check, tries=60):
 POSTS = [("/api/stop", None), ("/api/connect", {"device": "mount"}), ("/api/camera/settings", {"changes": {"iso": "auto"}}),
          ("/api/mount/confirm-level", None),
          ("/api/setups/save", {"name": "x"}), ("/api/setups/apply", {"name": "x"}), ("/api/align/start", None),
-         ("/api/align/cancel", None), ("/api/photos/start", {"count": 1}), ("/api/photos/cancel", None),
-         ("/api/site", {"lat_deg": 1, "lon_deg": 2}), ("/api/time/confirm", None), ("/api/object/start", {"name": "M1"})]
+         ("/api/align/cancel", None), ("/api/align/toward", {"az_deg": 10}), ("/api/photos/start", {"count": 1}), ("/api/photos/cancel", None),
+         ("/api/queue/add", {"name": "M1", "minutes": 1}), ("/api/queue/list", {"text": "M1", "minutes": 1}),
+         ("/api/objects/own", {"text": ""}), *((f"/api/queue/row/{a}", {"id": 1}) for a in ("remove", "up", "down", "again")),
+         *((f"/api/queue/{a}", None) for a in ("start", "skip", "stop", "clear")),
+         ("/api/site", {"lat_deg": 1, "lon_deg": 2}), ("/api/time/confirm", None), ("/api/object/start", {"name": "M1"}),
+         ("/api/stack/choose", {"n": 1, "use": True}),
+         ("/api/mount/calibrate", None), ("/api/setup/start", None), ("/api/align/south", None), ("/api/defaults", {"camera_points": "up"}), ("/api/mount/confirm-camera", None), ("/api/follow/start", None),
+         ("/api/follow/stop", None)]
 
 
 @pytest.mark.parametrize("path,body", POSTS)
@@ -59,9 +65,9 @@ def test_every_action_needs_the_token(rig, path, body):
 def test_all_actions_are_in_the_token_test_and_none_is_a_get(rig):
     routes = [r for r in rig.app.routes if getattr(r, "methods", None)]
     posts = {r.path for r in routes if "POST" in r.methods}
-    assert {p.replace("{action}", "start") for p in posts} <= {p for p, _ in POSTS}
+    assert {p.replace("row/{action}", "row/up").replace("{action}", "start") for p in posts} <= {p for p, _ in POSTS}
     assert {r.path for r in routes if "GET" in r.methods} == {"/", "/api/status", "/api/live.jpg", "/api/photos/{pid}.jpg",
-                                                                      "/api/objects"}
+                                                                      "/api/objects", "/api/objects/own", "/api/sequence"}
 
 
 @pytest.mark.parametrize("host", ["evil.example:8765", "127.0.0.1", "127.0.0.1:80", "localhost:8766", "0.0.0.0:8765", ""])
@@ -104,7 +110,9 @@ def test_no_cors_and_the_page_cannot_be_framed(rig):
 def test_page_has_version_token_and_the_kit_tokens(rig):
     page = rig.get("/").text
     assert rig.token in page and "astro-rig-test" in page and "%" not in page.split("<body>")[1].split("</header>")[0]
-    kit = Path(__file__).parent.parent / "dev-notes/kit/tokens.css"
+    kit = Path(__file__).parent.parent.parent / "dev-notes/kit/tokens.css"   # clone of the dev-notes repository beside this repo
+    if not kit.exists():
+        pytest.skip("dev-notes clone not beside this repo")
     assert rig.get("/static/tokens.css").content.split() == kit.read_bytes().split()
 
 

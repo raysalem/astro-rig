@@ -1,16 +1,15 @@
 """Solved photo -> named objects, labels and a labelled picture: a thin adapter over astro-id."""
 from __future__ import annotations
 
+import io
 import math
-import tempfile
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
-from pathlib import Path
 
 from astro_rig.solving import NAMING, DataFile, MissingData, missing, require
 
-from ._astro_id import Obj, Site, build_annotations, draw_overlay, identify, legend_text, measure_glow
+from ._astro_id import (Obj, Site, build_annotations, draw_objects, identify, legend_text, measure_glow, open_image,
+                        rgb_scaled)
 
 MOON_MIN_DEG = 0.25                # what stands for the Moon must be at least half its width; a star is far smaller
 
@@ -49,7 +48,7 @@ def annotate(solution, when: datetime, site: Site | None = None, *, jpeg: bytes 
         raise ValueError("the photo is not solved")
     require(NAMING)
     if jpeg is not None:
-        with _on_disk(jpeg) as photo:
+        with open_image(io.BytesIO(jpeg)) as photo:
             solution.glow = measure_glow(photo, solution.width, solution.psf_px)
     found = identify(solution, when, tolerance_min, site, "config" if clock_confirmed else "exif",
                      min_confidence=min_confidence)
@@ -86,16 +85,9 @@ def draw(jpeg: bytes, annotated: Annotated, *, width: int = 3000, scores: bool =
          legend: list[str] | None = None) -> bytes:
     """The photo with figures, circles and labels, as a JPEG at most ``width`` px wide."""
     lines = [annotated.payload["legend"]] if legend is None else list(legend)
-    with _on_disk(jpeg) as photo:
-        out = draw_overlay(photo, photo.with_name("labelled.jpg"), annotated.payload["image"]["width"],
-                           annotated.objects, lines, width=width, scores=scores)
-        return out.read_bytes()
-
-
-@contextmanager
-def _on_disk(jpeg: bytes):
-    """astro-id reads photos from disk only."""
-    with tempfile.TemporaryDirectory(prefix="astro-rig-") as td:
-        photo = Path(td) / "photo.jpg"
-        photo.write_bytes(jpeg)
-        yield photo
+    with open_image(io.BytesIO(jpeg)) as photo:
+        picture = rgb_scaled(photo, width)
+    draw_objects(picture, annotated.payload["image"]["width"], annotated.objects, lines, scores, True)
+    out = io.BytesIO()
+    picture.save(out, "JPEG", quality=88)
+    return out.getvalue()

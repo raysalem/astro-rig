@@ -47,7 +47,7 @@ def rig():
               if isinstance(hc, FakeGotoControl) else Endpoint(host="127.0.0.1", port=hc.port))
         log = io.StringIO()
         m = Mount(ep, log=log, **(options or {}))
-        m._top_deg_s = 100.0 if getattr(hc, "goto_deg_s", 0) > 5 else 5.0     # the fake's GoTos are quicker than real ones
+        m._top_deg_s = max(5.0, 1.5 * getattr(hc, "goto_deg_s", 0))     # the fake's GoTos are quicker than real ones
         made.append((m, hc))
         return m, hc, log
     yield make
@@ -127,7 +127,7 @@ def test_connect_finds_the_protocol(monkeypatch):
 def test_silent_hand_control_at_connection(quick):
     hc = FakeGotoControl()
     hc.mute = True
-    with pytest.raises(MountError, match="did not answer"):
+    with pytest.raises(MountError, match="motors do not"):                 # it still echoes
         Mount(Endpoint(serial=f"socket://127.0.0.1:{hc.port}", hand_control=True))
     hc.close()
 
@@ -284,6 +284,7 @@ def test_goto_refuses_outside_floor_and_ceiling(rig, alt):
 def test_goto_stops_when_the_altitude_leaves_the_limits(rig):
     """The mount does not go where it was told."""
     m, hc, _ = rig(alt=0.0, goto_deg_s=5.0)
+    m._top_deg_s = 20.0                    # faster than a real one, which would count as a jump
     t, box = in_thread(m.goto, 10, -4, NEVER)
     wait_for(lambda: hc.speed[Dev.ALT] < 0)
     with hc.lock:

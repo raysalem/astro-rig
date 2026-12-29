@@ -15,8 +15,20 @@ class SessionError(Exception):
     """A refusal or failure whose text can be shown to the user as it is."""
 
 
+class NotThisTarget(SessionError):
+    """The object cannot be had now, while the mount and the camera are fine: another one may work."""
+
+
 class Cancelled(SessionError):
     """The work was stopped before it finished."""
+
+
+class PartOfShot(SessionError):
+    """A photo came without one of its files, or with too many. `files`, (name, bytes) each, are to be saved."""
+
+    def __init__(self, text: str, files):
+        super().__init__(text)
+        self.files = files
 
 
 def plain(exc: BaseException, device: str) -> str:
@@ -130,6 +142,7 @@ class DeviceWorker:
                 job = self._queue.popleft() if self._queue else None
             if job:
                 self._do(*job)
+                job = None       # else the last result, a photo of 75 MB, lives until the next job
             else:
                 self._do_poll()
         for fut, _ in self._queue:

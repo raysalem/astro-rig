@@ -56,3 +56,11 @@ def test_hand_written_numbers_and_bad_values_on_save(tmp_path):
     with pytest.raises(SetupError, match="shutter"):
         SetupStore(tmp_path).save("x", {"shutter": "99"})
     assert not (tmp_path / "x.toml").exists()
+
+
+def test_setups_from_before_raw_still_load_and_new_ones_keep_the_file_type(tmp_path):
+    (tmp_path / "old.toml").write_text('focus = "mf"\niso = "1600"\nsize = "L"\n', encoding="utf-8")
+    store = SetupStore(tmp_path)
+    assert store.load("old") == {"focus": "mf", "iso": "1600", "size": "L"}
+    store.save("new", {**ALIGN, "quality": "Extra Fine", "format": "RAW+JPEG"})
+    assert store.load("new") == {**ALIGN, "quality": "extra fine", "format": "raw+jpeg"}

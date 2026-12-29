@@ -7,8 +7,8 @@ import pytest
 from PIL import Image
 
 import synthetic_sky as sky
-from astro_id import identify
-from astro_id import solve as engine
+from astro_id.core import identify
+from astro_id.core import solve as engine
 from astro_rig import annotate as A
 from astro_rig.solving import Solver
 from test_solving import SHOT, astap, catalogue, no_network  # noqa: F401 (fixtures)

@@ -1,12 +1,18 @@
+import shutil
 import threading
 import time
+import weakref
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fake_ports import FakeCamera, FakeMount, make_session, solved, wait_until
 
+from astro_rig.session.runs import lowest_for
 from astro_rig.session.place import Place, Site
 from astro_rig.session.session import HOLD_TIMEOUT_S, sharp_stars_s
+from astro_rig.session import storage
+from astro_rig.session.storage import photo_folder, save_parts, save_photo
 from astro_rig.session.worker import SessionError
 
 PAGE = object()
@@ -379,6 +385,136 @@ def test_cancel_keeps_the_photo_being_taken(make):
     assert s.sequence.taken == 1
 
 
+def files_in(folder):
+    return {p.name: p.read_bytes() for p in photo_folder(folder).iterdir()}
+
+
+def test_raw_and_jpeg_are_saved_under_one_name_and_never_over_a_file(tmp_path):
+    day = photo_folder(tmp_path)
+    assert save_photo(tmp_path, "a.JPG", b"j1", b"r1", "a.ARW") == (day / "a.JPG", day / "a.ARW", "")
+    assert save_photo(tmp_path, "a.JPG", b"j2", b"r2", "a.ARW") == (day / "a-1.JPG", day / "a-1.ARW", "")
+    (day / "b.arw").write_bytes(b"another photo")
+    assert save_photo(tmp_path, "B.JPG", b"j3").path == day / "B-1.JPG"       # else it would pass for that RAW's JPEG
+    assert files_in(tmp_path) == {"a.JPG": b"j1", "a.ARW": b"r1", "a-1.JPG": b"j2", "a-1.ARW": b"r2",
+                                  "b.arw": b"another photo", "B-1.JPG": b"j3"}
+
+
+@pytest.fixture
+def full_for(monkeypatch):
+    """Files with these endings cannot be written: half of one arrives, then the disk is full."""
+    bad = set()
+
+    def opened(path, mode="r", *a, **kw):
+        f = open(path, mode, *a, **kw)
+        if Path(path).suffix in bad and "x" in mode:
+            real = f.write
+
+            class Full:
+                def __enter__(self): return self
+                def __exit__(self, *_): f.close()
+                def write(self, data):
+                    real(data[:1])
+                    raise OSError("disk full")
+            return Full()
+        return f
+    monkeypatch.setattr(storage, "open", opened, raising=False)
+    return bad
+
+
+def test_one_file_that_cannot_be_written_does_not_lose_the_other(tmp_path, full_for):
+    full_for.add(".ARW")
+    saved = save_photo(tmp_path, "a.JPG", b"jpeg", b"raw", "a.ARW")
+    assert saved.raw is None and "disk full" in saved.problem and files_in(tmp_path) == {"a.JPG": b"jpeg"}
+    full_for.clear()
+    full_for.add(".JPG")
+    with pytest.raises(SessionError, match="JPEG could not be saved: disk full. The RAW is saved as b.ARW"):
+        save_photo(tmp_path, "b.JPG", b"jpeg", b"raw", "b.ARW")
+    with pytest.raises(OSError, match="disk full"):
+        save_photo(tmp_path, "c.JPG", b"jpeg")
+    assert files_in(tmp_path) == {"a.JPG": b"jpeg", "b.ARW": b"raw"}
+
+
+def test_parts_of_a_photo_are_saved_and_reported(tmp_path, full_for):
+    full_for.add(".ARW")
+    said = save_parts(tmp_path, [("a.ARW", b"r"), ("a.JPG", b"1"), ("a.JPG", b"2")])
+    assert said == "a.ARW could not be saved: disk full. a.JPG is saved. a-1.JPG is saved."
+    assert files_in(tmp_path) == {"a.JPG": b"1", "a-1.JPG": b"2"}
+
+
+def test_a_sequence_saves_raw_beside_the_jpeg(make, tmp_path):
+    s = make()
+    s.change_settings({"format": "raw+jpeg"}).result(1)
+    s.start_photos(None, 2)
+    wait_until(lambda: s.sequence.state == "done")
+    assert sorted(p.name for p in tmp_path.rglob("DSC*")) == ["DSC001-1.ARW", "DSC001-1.JPG", "DSC001.ARW", "DSC001.JPG"]
+    assert [p["raw"] for p in s.snapshot()["sequence"]["photos"]] == [True, True]
+
+
+def test_a_raw_that_cannot_be_saved_stops_the_sequence_and_keeps_the_jpeg(make, tmp_path, full_for):
+    full_for.add(".ARW")
+    s = make()
+    s.change_settings({"format": "raw+jpeg"}).result(1)
+    s.start_photos(None, 3)
+    wait_until(lambda: s.sequence.state == "failed")
+    assert s.sequence.message == "The RAW of photo 1 could not be saved: disk full. Its JPEG is saved."
+    assert s.sequence.taken == 1 and [p.name for p in tmp_path.rglob("DSC*")] == ["DSC001.JPG"]
+
+
+def test_a_raw_without_its_jpeg_is_saved_and_the_sequence_stops(make, tmp_path):
+    from astro_rig.camera import IncompleteShot
+    s = make()
+
+    def shoot():
+        raise IncompleteShot("the camera sent the RAW but not its JPEG", (("DSC7.ARW", b"raw"),))
+    s.fc.shoot = shoot
+    s.start_photos(None, 3)
+    wait_until(lambda: s.sequence.state == "failed")
+    assert s.sequence.message == ("Photo 1 of 3 failed: The camera sent the RAW but not its JPEG. DSC7.ARW is saved.")
+    assert [p.read_bytes() for p in tmp_path.rglob("DSC*")] == [b"raw"]
+
+
+def test_nothing_keeps_a_photo_with_its_raw_after_saving(make):
+    s = make()
+    s.change_settings({"format": "raw+jpeg"}).result(1)
+    real, shots = s.fc.shoot, []
+
+    class Shot(SimpleNamespace):             # a plain one takes no weak reference
+        pass
+
+    def shoot():
+        assert not any(ref() for ref in shots)   # the one before is gone
+        shot = Shot(**vars(real()))
+        shots.append(weakref.ref(shot))
+        return shot
+    s.fc.shoot = shoot
+    s.start_photos(None, 2)
+    wait_until(lambda: s.sequence.state == "done")
+    assert len(shots) == 2
+    wait_until(lambda: not any(ref() for ref in shots), 1)
+    assert s.snapshot()["camera"]["lens"]["focal_mm"] == 24.0
+
+
+def test_raw_only_is_refused_before_the_first_photo(make):
+    s = make()
+    s.change_settings({"format": "raw"}).result(1)
+    with pytest.raises(SessionError, match="RAW only"):
+        s.start_photos(None, 1)
+    assert "RAW \u002b JPEG or JPEG" in s.reasons()["shoot"] and s.reasons()["settings"] == ""
+
+
+def test_a_sequence_that_does_not_fit_on_the_disk_is_refused(make, monkeypatch):
+    s = make()
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: SimpleNamespace(free=1.0e9))
+    with pytest.raises(SessionError, match="23 photos can take 1.1 GB and 1.0 GB is free"):
+        s.start_photos(None, 23)
+    s.change_settings({"format": "raw+jpeg"}).result(1)
+    with pytest.raises(SessionError, match="6 photos with RAW can take 1.1 GB"):
+        s.start_photos(None, 6)
+    assert s.sequence.state == "idle"
+    s.start_photos(None, 5)
+    wait_until(lambda: s.sequence.state == "done")
+
+
 # -- alignment ------------------------------------------------------------------------------------------
 
 def aligner(make, answers=(), **kw):
@@ -414,18 +550,76 @@ def test_alignment_runs_at_size_s_and_restores_it(make):
     assert s.snapshot()["alignment"]["error_deg"] == 0.12
 
 
-def test_failed_solve_waits_then_retry_and_skip(make):
+def test_alignment_says_how_long_it_still_takes(make):
+    s = aligner(make)
+    real = s.alignment._take
+    s.alignment._take = lambda p: (time.sleep(0.1), real(p))[1]
+    s.start_alignment()
+    seen = []
+    wait_until(lambda: seen.append((s.alignment.view(), time.monotonic())) or not s.alignment.running)
+    assert s.alignment.state == "done" and seen[-1][0]["left_s"] is None
+    left = [v["left_s"] for v, _ in seen if v["left_s"] is not None]
+    assert 100 < left[0] <= 5 * 28 + 12 and left[-1] <= 1                 # a guess first, then what the points really took
+
+
+@pytest.mark.parametrize("own", ["raw+jpeg", "raw"])
+def test_alignment_takes_jpeg_only_and_puts_the_file_type_back(make, own):
+    s = aligner(make)
+    s.change_settings({"format": own}).result(1)
+    s.fc.log.clear()
+    s.start_alignment()
+    wait_until(lambda: s.alignment.state == "done")
+    sets = [x for x in s.fc.log if isinstance(x, dict)]
+    assert sets == [{"format": "jpeg"}, {"size": "S"}, {"format": own, "size": "L"}]
+    assert all(p.shot.raw is None for p in s.fitted)
+
+
+def test_photos_that_do_not_solve_are_left_out_without_asking(make):
     bad = solved(False, "too few stars")
     s = aligner(make, [bad, solved(), bad])
     s.start_alignment()
-    wait_until(lambda: s.alignment.state == "waiting")
+    wait_until(lambda: s.alignment.state == "done")
     first = s.snapshot()["alignment"]["points"][0]
     assert (first["state"], first["reason"]) == ("failed", "too few stars") and first["photo"]
-    s.alignment.answer("retry")
-    wait_until(lambda: points(s)[1] == "failed" and s.alignment.state == "waiting")
-    s.alignment.answer("skip")
+    assert points(s) == ["failed", "solved", "failed", "solved", "solved"] and len(s.fitted) == 3
+
+
+def test_the_mount_moves_on_while_a_photo_is_solved(make):
+    s, go = aligner(make), threading.Event()
+    s.alignment._solve = lambda jpeg, shot, cancel: go.wait(5) and solved()
+    s.start_alignment()
+    wait_until(lambda: points(s) == ["solving"] * 5)     # all photos are taken, none is solved
+    assert s.fm.count("goto") == 5 and s.alignment.state == "running"
+    go.set()
     wait_until(lambda: s.alignment.state == "done")
-    assert points(s) == ["solved", "skipped", "solved", "solved", "solved"]
+    assert len(s.fitted) == 5
+
+
+def test_a_goto_that_fails_waits_then_retry_and_skip(make):
+    s = aligner(make)
+    s.fm.goto_error = "no answer"
+    s.start_alignment()
+    wait_until(lambda: s.alignment.state == "waiting")
+    s.alignment.answer("skip")
+    wait_until(lambda: points(s)[1] == "failed" and s.alignment.state == "waiting")
+    s.fm.goto_error = None
+    s.alignment.answer("retry")
+    wait_until(lambda: s.alignment.state == "done")
+    assert points(s) == ["skipped", "solved", "solved", "solved", "solved"]
+
+
+def test_the_lowest_photo_suits_the_lens_or_is_what_the_user_says(make):
+    lows = []
+    s = aligner(make, plan=lambda now, low: lows.append(low) or [(0, 60), (90, 60), (180, 60)])
+    assert s.snapshot()["alignment"]["lowest_deg"] == 50
+    for wanted in (None, 40.0, None):            # the lens is known after the first photo: 24 mm
+        s.start_alignment(wanted)
+        wait_until(lambda: s.alignment.state == "done")
+    assert lows == [50, 40, 47] and s.snapshot()["alignment"]["lowest_deg"] == 47
+    for wrong in (10, 70, float("nan")):
+        with pytest.raises(SessionError, match="30 to 65"):
+            s.start_alignment(wrong)
+    assert [lowest_for(f) for f in (None, 0, 14, 20, 50, 400)] == [50, 50, 62, 52, 30, 30]
     with pytest.raises(SessionError):
         s.alignment.answer("retry")
 
@@ -433,9 +627,6 @@ def test_failed_solve_waits_then_retry_and_skip(make):
 def test_too_few_solved_points_is_a_failure(make):
     s = aligner(make, [solved(False, "cloud")] * 5)
     s.start_alignment()
-    for n in range(5):
-        wait_until(lambda: points(s)[n:n + 1] == ["failed"] and s.alignment.state == "waiting")
-        s.alignment.answer("skip")
     wait_until(lambda: s.alignment.state == "failed")
     assert "3 are needed" in s.alignment.message and s.fc.now["size"] == "L"
 
@@ -452,16 +643,18 @@ def test_stop_cancels_a_running_alignment_and_restores_settings(make):
 
 
 def test_stop_while_waiting_for_the_user_and_while_solving(make):
-    s = aligner(make, [solved(False, "cloud")])
+    s = aligner(make)
+    s.fm.goto_error = "no answer"
     s.start_alignment()
     wait_until(lambda: s.alignment.state == "waiting")
     s.stop()
     wait_until(lambda: s.alignment.state == "cancelled")
+    s.fm.goto_error = None
     never = threading.Event()
     told = []                                     # the solver's own cancel event, so its program ends too
     s.alignment._solve = lambda jpeg, shot, cancel: told.append(cancel) or never.wait(3)
     s.start_alignment()
-    wait_until(lambda: "solving" in points(s))
+    wait_until(lambda: told)
     s.stop()
     wait_until(lambda: s.alignment.state == "cancelled", timeout=1)
     assert told[0].is_set()
@@ -478,7 +671,8 @@ def test_failed_goto_is_followed_by_a_confirmed_stop(make):
 
 
 def test_settings_that_cannot_be_restored_are_reported(make):
-    s = aligner(make, [solved(False, "cloud")])
+    s = aligner(make)
+    s.fm.goto_error = "no answer"
     s.start_alignment()
     wait_until(lambda: s.alignment.state == "waiting")
     s.fc.refuse = "size"
@@ -578,6 +772,25 @@ def test_centring_corrects_until_it_is_close_enough(make):
     assert s.fc.now["size"] == "L"
 
 
+@pytest.mark.parametrize("off, state", [(0.3, "done"), (2.0, "failed")])
+def test_a_check_photo_that_fails_when_it_was_near_does_not_spoil_the_way_there(make, off, state):
+    s = pointed(make, off, answers=[solved(), solved(False, "cloud")])
+    s.start_centring("M1")
+    wait_until(lambda: not s.centring.running)
+    view = s.snapshot()["centring"]
+    assert view["state"] == state and not view["centred"]
+    assert ("could not be solved" if state == "done" else "cloud") in view["message"]
+
+
+def test_centring_takes_jpeg_only_and_puts_the_file_type_back(make):
+    s = pointed(make, 0.05)
+    s.change_settings({"format": "raw+jpeg"}).result(1)
+    s.start_centring("M1")
+    wait_until(lambda: not s.centring.running)
+    assert s.centring.state == "done" and s.centring.points[0].result.shot.raw is None
+    assert (s.fc.now["format"], s.fc.now["size"]) == ("raw+jpeg", "L")
+
+
 def test_centring_gives_up_after_three_photos_and_says_how_far_it_is(make):
     s = pointed(make, 0.4, 0.3, 0.2, 0.0)
     s.start_centring("M1")
@@ -647,7 +860,8 @@ def test_jump_during_a_goto_ends_the_connection_and_not_the_watchdog(make):
 
 
 def test_a_short_loss_cancels_an_alignment_that_waits(make):
-    s = aligner(make, [solved()] * 3 + [solved(False, "cloud")])
+    s = aligner(make)
+    s.fm.goto_error = "no answer"
     s.start_alignment()
     wait_until(lambda: s.alignment.state == "waiting")
     good, s.fm.status = s.fm.status, lambda: (_ for _ in ()).throw(OSError("gone"))

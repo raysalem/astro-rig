@@ -14,7 +14,7 @@ import pytest
 from astropy.wcs import WCS
 
 import synthetic_sky as sky
-from astro_id import solve as engine
+from astro_id.core import solve as engine
 from astro_id.imageio import read_exif
 from astro_id.timeutil import parse_offset
 from astro_rig import annotate as A

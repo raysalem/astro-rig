@@ -12,15 +12,7 @@
   <script src="/static/app.js" defer></script>
 </head>
 <body>
-<header>
-  <div class="top">
-    <span class="version" id="version">%VERSION%</span>
-    <strong id="simulated" class="badge" hidden>Simulated: no real mount or camera</strong>
-    <span id="mount-line">Mount: loading</span>
-    <span id="camera-line">Camera: loading</span>
-    <button id="night">Night mode</button>
-    <button id="stop" title="Stops the mount, alignment and photos (Esc)">STOP</button>
-  </div>
+  <div class="bars">
   <div id="stop-bar" class="bar danger" role="alert" hidden>
     <span><strong>Switch the mount off now.</strong> The stop was not confirmed.</span>
     <button id="stop-again">Stop again</button>
@@ -29,102 +21,127 @@
     <span id="link-text"></span>
     <button id="take-over" hidden>Use here</button>
   </div>
+  </div>
+
+<header>
+  <div class="top">
+    <button id="stop" title="Stops the mount, alignment and photos (Esc)">STOP</button>
+    <button id="fold-devices" class="fold" aria-controls="body-devices"></button>
+  </div>
+    <strong id="simulated" class="badge" hidden>Simulated<span class="wide">: no real mount or camera</span></strong>
+  <div class="status" aria-label="Status">
+    <p><span id="mount-line">Mount: loading</span> <span class="angles">Az <span id="az">-</span> Alt <span id="alt">-</span></span></p>
+    <p><span id="camera-line">Camera: loading</span></p>
+    <p><span id="align-line">Alignment: loading</span></p>
+    <p><span id="follow-line"></span> <span id="mount-error-now"></span></p>
+    <p id="photo-line"></p>
+    <p class="problem" id="mount-error" hidden></p>
+    <p class="problem" id="camera-error" hidden></p>
+    <p class="warning" id="sun-up" hidden>The Sun is up. Keep the lens capped.</p>
+    <p id="now-line" role="status"></p>
+  </div>
+    <div id="guide-missed" class="now" hidden>
+      <p id="guide-missed-text" class="problem" role="alert"></p>
+      <button id="guide-missed-ok">OK</button>
+    </div>
 </header>
 
-<main>
-  <section class="work">
-    <div class="tabs" role="tablist" aria-label="Task">
-      <button role="tab" id="tab-align" aria-controls="panel-align">Align</button>
-      <button role="tab" id="tab-object" aria-controls="panel-object">Object</button>
-      <button role="tab" id="tab-photos" aria-controls="panel-photos">Photos</button>
+<aside id="side-devices" class="side" aria-label="Control">
+  <div id="body-devices" class="side-body">
+    <div class="tabs" role="tablist" aria-label="Control">
+      <button role="tab" id="tab-setup" aria-controls="panel-setup">Setup</button>
+      <button role="tab" id="tab-mount" aria-controls="panel-mount">Mount</button>
+      <button role="tab" id="tab-camera" aria-controls="panel-camera">Camera</button>
     </div>
-
-    <figure class="viewer">
-      <div class="screen">
-        <img id="view" alt="" hidden>
-        <div id="view-empty" class="empty">
-          <p id="view-empty-text">Loading</p>
-          <button id="connect-all" class="primary" hidden disabled>Connect devices</button>
-        </div>
+    <div class="panel" role="tabpanel" id="panel-setup" aria-labelledby="tab-setup" hidden>
+  <section id="guide" class="guide" aria-label="What to do now" hidden>
+    <ol id="guide-steps"><li>Connect</li><li>Site</li><li>Check</li><li>Measure</li><li>Align</li><li>Observe</li></ol>
+    <div class="now">
+      <p id="guide-text" role="status"></p>
+      <span id="guide-time"></span>
+      <button id="guide-other" hidden disabled></button>
+      <button id="guide-go" class="primary" hidden disabled></button>
+    </div>
+    <progress id="guide-bar" max="1" aria-label="Progress" hidden></progress>
+  </section>
+      <div id="mount-off" class="off" hidden>
+        <p id="mount-check"></p>
+        <button id="mount-connect" disabled>Connect mount</button>
+        <button id="connect-both" hidden disabled>Connect mount and camera</button>
+        <button id="setup-start" hidden disabled>Set it up</button>
       </div>
-      <figcaption><span id="view-caption"></span><button id="back-live" hidden>Show live</button></figcaption>
-    </figure>
-
-    <div class="pane" role="tabpanel" id="panel-align" aria-labelledby="tab-align">
+      <div id="mount-level" class="off" hidden>
+        <p><strong id="level-ask">Tube level when the mount was switched on?</strong> The mount counts from there and cannot feel being turned by hand. If not: set it, switch it off and on, reconnect.</p>
+        <button id="level-ok" disabled>Yes, it was level</button>
+      </div>
+      <div id="calibration" class="off" hidden>
+        <p id="calibration-text" role="status"></p>
+        <details id="calibration-more" hidden>
+          <summary id="calibration-sum"></summary>
+          <ul id="calibration-checks"></ul>
+        </details>
+        <button id="calibrate" disabled>The camera is off: calibrate</button>
+        <button id="camera-on" hidden disabled>The camera is attached</button>
+      </div>
+      <div id="camera-off" class="off" hidden>
+        <p id="camera-check"></p>
+        <button id="camera-connect" disabled>Connect camera</button>
+      </div>
+      <h3>Alignment</h3>
       <p id="align-text"></p>
       <ol id="points" class="shots"></ol>
       <p class="why" id="align-notes"></p>
+      <p class="why" id="align-dust"></p>
+      <div id="align-pattern">
+        <div class="actions" id="south-row" hidden><button id="south-set" disabled></button><span id="south-text"></span></div>
+        <details id="align-more">
+        <summary id="align-settings"></summary>
+        <div class="settings">
+          <label>The mount stands <select id="default-stands" disabled><option value="level">level, no wedge</option><option value="wedge">on the wedge</option></select></label>
+          <label>With the tube level, the camera points <select id="default-points" disabled><option value="forward">forward</option><option value="up">straight up</option></select></label>
+          <label>Photos <select id="default-photos" disabled><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="7">7</option><option value="9">9</option></select></label>
+          <label>Lowest photo, degrees up <input id="align-low" type="number" min="30" max="65" step="1" disabled></label>
+        </div>
+        <p class="why" id="align-low-why"></p>
+        <p class="why" id="default-why"></p>
+        <p id="align-advice"></p>
+        <p id="stood-text"></p>
+        <p id="wedge-text"></p>
+        </details>
+        <p id="toward-text"></p>
+        <div class="actions">
+          <button id="toward-set" disabled>Photos this way</button>
+          <label>or Az <input id="toward-az" type="number" min="0" max="360" step="1" disabled></label>
+          <button id="toward-clear" hidden disabled>All around</button>
+        </div>
+        <p class="why" id="toward-why"></p>
+      </div>
       <div class="actions">
         <button id="align-start" disabled>Start alignment</button>
-        <button id="align-retry" class="primary" hidden disabled>Retry point</button>
+        <button id="align-retry" hidden disabled>Retry point</button>
         <button id="align-skip" hidden disabled>Skip point</button>
         <button id="align-stop" hidden disabled>Stop alignment</button>
         <span class="why" id="align-why"></span>
       </div>
       <p class="why">If you turn the mount by hand, align again: it cannot feel that.</p>
-      <div class="actions">
-        <span id="site-text"></span>
-        <button id="site-change" disabled>Change site</button>
-      </div>
-      <form id="site-form" class="actions" hidden>
-        <label>Latitude (north +) <input id="site-lat" type="number" min="-90" max="90" step="any" required></label>
-        <label>Longitude (east +, west -) <input id="site-lon" type="number" min="-180" max="180" step="any" required></label>
-        <label>Height in m <input id="site-height" type="number" min="-500" max="9000" step="any" value="0" required></label>
-        <button type="submit">Save site</button>
-        <button type="button" id="site-cancel">Cancel</button>
-      </form>
-      <div class="actions">
-        <span id="time-text"></span>
-        <button id="time-ok" disabled>The time is right</button>
-      </div>
-      <p class="problem" id="site-error" hidden></p>
+      <h3>Site and time</h3>
+  <div class="place">
+    <span id="site-text"></span>
+    <button id="site-change" disabled>Change site</button>
+    <span id="time-text"></span>
+    <button id="time-ok" disabled>The time is right</button>
+    <form id="site-form" class="actions" hidden>
+      <button type="button" id="site-here" title="Your browser asks first. It may look the place up on the internet.">Use this computer's location</button>
+      <label>Latitude (north +) <input id="site-lat" type="number" min="-90" max="90" step="any" required></label>
+      <label>Longitude (east +, west -) <input id="site-lon" type="number" min="-180" max="180" step="any" required></label>
+      <label>Height in m <input id="site-height" type="number" min="-500" max="9000" step="any" value="0" required></label>
+      <button type="submit">Save site</button>
+      <button type="button" id="site-cancel">Cancel</button>
+    </form>
+    <p class="problem" id="site-error" hidden></p>
+  </div>
     </div>
-
-    <div class="pane" role="tabpanel" id="panel-object" aria-labelledby="tab-object" hidden>
-      <label class="search">Search <input id="object-search" type="search" maxlength="100" autocomplete="off" placeholder="M42, Orion, Jupiter"></label>
-      <p class="why" id="object-title"></p>
-      <ol id="objects" class="objects"></ol>
-      <div class="actions">
-        <button id="object-go" disabled>Go there</button>
-        <button id="object-stop" hidden>Stop</button>
-        <button id="object-photos" hidden disabled>Take photos</button>
-        <span class="why" id="object-why"></span>
-      </div>
-      <p id="object-text"></p>
-      <ol id="tries" class="shots"></ol>
-      <p class="why" id="trails"></p>
-    </div>
-
-    <div class="pane" role="tabpanel" id="panel-photos" aria-labelledby="tab-photos" hidden>
-      <div class="actions">
-        <label>Exposure <select id="photo-shutter" disabled></select></label>
-        <label>Photos <input id="photo-count" type="number" min="1" max="999" value="1" disabled></label>
-        <button id="photo-start" disabled>Take photos</button>
-        <button id="photo-stop" hidden disabled>Stop photos</button>
-        <span class="why" id="photo-why"></span>
-      </div>
-      <p id="photo-text"></p>
-      <p class="why" id="photo-trails"></p>
-      <ol id="photos" class="shots"></ol>
-    </div>
-  </section>
-
-  <aside>
-    <section class="pane" aria-labelledby="mount-title">
-      <h2 id="mount-title">Mount</h2>
-      <div id="mount-off" class="off" hidden>
-        <p id="mount-check"></p>
-        <button id="mount-connect" disabled>Connect mount</button>
-      </div>
-      <p class="problem" id="mount-error" hidden></p>
-      <div id="mount-level" class="off" hidden>
-        <p><strong>Tube level when the mount was switched on?</strong> The mount counts from there and cannot feel being turned by hand. If not: level it, switch it off and on, reconnect.</p>
-        <button id="level-ok" disabled>Yes, it was level</button>
-      </div>
-      <dl class="angles">
-        <div><dt>Az</dt><dd id="az">-</dd></div>
-        <div><dt>Alt</dt><dd id="alt">-</dd></div>
-      </dl>
+    <div class="panel" role="tabpanel" id="panel-mount" aria-labelledby="tab-mount" hidden>
       <div id="pad" class="pad" tabindex="0" role="group" aria-label="Move the mount: hold one arrow key, or two for a diagonal">
         <button tabindex="-1" data-arrow="UpLeft" class="up-left" aria-label="Up and left" title="Up and left" disabled><svg viewBox="0 0 16 16"><path d="M4 10V4h6M4 4l8 8"/></svg></button>
         <button tabindex="-1" data-arrow="ArrowUp" class="up" aria-label="Up" title="Up" disabled><svg viewBox="0 0 16 16"><path d="M3 10l5-5 5 5"/></svg></button>
@@ -135,24 +152,32 @@
         <button tabindex="-1" data-arrow="ArrowDown" class="down" aria-label="Down" title="Down" disabled><svg viewBox="0 0 16 16"><path d="M3 6l5 5 5-5"/></svg></button>
         <button tabindex="-1" data-arrow="DownRight" class="down-right" aria-label="Down and right" title="Down and right" disabled><svg viewBox="0 0 16 16"><path d="M6 12h6V6M12 12L4 4"/></svg></button>
       </div>
+      <p class="small" id="keys-now"></p>
       <p class="why" id="jog-why"></p>
-      <p id="sun"></p>
-      <p class="small">If it keeps moving after you let go, switch the mount off.</p>
+      <p>If it keeps moving after you let go, switch the mount off.</p>
       <fieldset class="speed">
         <legend>Speed</legend>
         <label><input type="radio" name="speed" value="slow" checked disabled> Slow</label>
         <label><input type="radio" name="speed" value="medium" disabled> Medium</label>
         <label><input type="radio" name="speed" value="fast" disabled> Fast</label>
       </fieldset>
-    </section>
-
-    <section class="pane" aria-labelledby="camera-title">
-      <h2 id="camera-title">Camera</h2>
-      <div id="camera-off" class="off" hidden>
-        <p id="camera-check"></p>
-        <button id="camera-connect" disabled>Connect camera</button>
+      <button id="follow" disabled>Follow the sky</button>
+      <p id="follow-text" role="status"></p>
+      <p class="why" id="trails"></p>
+      <p id="sun"></p>
+    </div>
+    <div class="panel" role="tabpanel" id="panel-camera" aria-labelledby="tab-camera" hidden>
+      <div class="actions">
+        <label>Exposure <select id="photo-shutter" disabled></select></label>
+        <label>Photos <input id="photo-count" type="number" min="1" max="999" value="1" disabled></label>
+        <button id="photo-start" disabled>Take photos</button>
+        <button id="photo-stop" hidden disabled>Stop photos</button>
+        <span class="why" id="photo-why"></span>
       </div>
-      <p class="problem" id="camera-error" hidden></p>
+      <p id="photo-text"></p>
+      <p class="why" id="photo-trails"></p>
+      <p id="stack-text"></p>
+      <h3>Camera settings</h3>
       <div id="settings" class="settings">
         <label>Setup <select id="setup" disabled></select></label>
         <label>Shutter <select data-key="shutter" disabled></select></label>
@@ -160,6 +185,8 @@
         <label>F-stop <select data-key="fnumber" disabled></select></label>
         <label>White balance <select data-key="wb" disabled></select></label>
         <label>Focus <select data-key="focus" disabled></select></label>
+        <label>File type <select data-key="format" disabled></select></label>
+        <label>JPEG quality <select data-key="quality" disabled></select></label>
         <label>Image size <select data-key="size" disabled></select></label>
       </div>
       <p class="why" id="settings-why"></p>
@@ -170,8 +197,109 @@
         <button type="submit" id="setup-ok">Save</button>
         <button type="button" id="setup-cancel">Cancel</button>
       </form>
-    </section>
-  </aside>
+    </div>
+    <div class="foot">
+      <button id="night">Night mode</button>
+      <span class="version" id="version">%VERSION%</span>
+    </div>
+  </div>
+</aside>
+
+<main class="work">
+    <figure id="viewer" class="viewer" tabindex="-1">
+      <div class="screen">
+        <img id="view" alt="" title="Click to enlarge" hidden>
+        <div id="view-empty" class="empty">
+          <p id="view-empty-text">Loading</p>
+        </div>
+      </div>
+      <figcaption>
+        <span><span id="view-caption"></span> <span id="view-why" class="problem"></span></span>
+        <button id="view-previous" title="Previous picture (left arrow or P)" hidden disabled>Previous</button>
+        <button id="view-next" title="Next picture (right arrow or N)" hidden disabled>Next</button>
+        <button id="view-use" hidden disabled>Leave out</button>
+        <button id="names" hidden disabled>Hide names</button>
+        <button id="back-live" hidden>Show live</button>
+      </figcaption>
+    </figure>
+    <div class="strip">
+      <ol id="stack" class="shots"></ol>
+      <ol id="photos" class="shots"></ol>
+    </div>
 </main>
+
+<aside id="side-targets" class="side" aria-label="Targets">
+  <button id="fold-targets" class="fold" aria-controls="body-targets"></button>
+  <div id="body-targets" class="side-body">
+    <div class="tabs" role="tablist" aria-label="Targets">
+      <button role="tab" id="tab-object" aria-controls="panel-object">List</button>
+      <button role="tab" id="tab-queue" aria-controls="panel-queue">Queue</button>
+    </div>
+    <div class="panel" role="tabpanel" id="panel-object" aria-labelledby="tab-object" hidden>
+      <label class="search">Search <input id="object-search" type="search" maxlength="100" autocomplete="off" placeholder="M42, Jupiter, open cluster"></label>
+      <p class="why" id="object-title"></p>
+      <div class="table">
+        <div class="columns" role="group" aria-label="Show only">
+          <span></span><span>Name</span>
+          <label>Type <select id="only-kind"><option value="">all</option></select></label>
+          <label>Brightness <select id="only-bright"><option value="">all</option><option value="2">very bright (up to 2)</option><option value="4">bright (up to 4)</option><option value="6">medium (up to 6)</option><option value="8">faint (up to 8)</option></select></label>
+          <label>Height <select id="only-high"><option value="">all</option><option value="30">over 30°</option><option value="45">over 45°</option><option value="60">over 60°</option></select></label>
+          <label>Moving <select id="only-way"><option value="">all</option><option value="rising">rising</option><option value="sinking">sinking</option></select></label>
+        </div>
+        <ol id="objects" class="objects"></ol>
+      </div>
+      <p class="why" id="bright-why">Brightness: the smaller the number, the brighter.</p>
+      <div class="actions">
+        <button id="object-go" disabled>Go there</button>
+        <button id="object-stop" hidden>Stop</button>
+        <button id="object-photos" hidden disabled>Set up photos</button>
+        <span class="why" id="object-why"></span>
+      </div>
+      <form id="queue-form" class="actions">
+        <label>Minutes <input id="queue-minutes" type="number" min="0.1" max="600" step="any" value="10" required></label>
+        <label>Exposure <select id="queue-shutter"></select></label>
+        <button type="submit" id="queue-add" disabled>Add to queue</button>
+        <span class="why" id="queue-add-why" role="status"></span>
+      </form>
+      <p id="object-text"></p>
+      <ol id="tries" class="shots"></ol>
+    </div>
+    <div class="panel" role="tabpanel" id="panel-queue" aria-labelledby="tab-queue" hidden>
+      <p id="queue-text"></p>
+      <ol id="queue" class="queue"></ol>
+      <div class="actions">
+        <button id="queue-start" disabled>Start queue</button>
+        <button id="queue-skip" hidden disabled>Skip target</button>
+        <button id="queue-stop" hidden disabled>Stop queue</button>
+        <button id="queue-find">Add targets</button>
+        <button id="list-open" aria-controls="list-form" disabled>Paste a list</button>
+        <button id="queue-clear" hidden disabled>Clear ended</button>
+        <span class="why" id="queue-why"></span>
+      </div>
+      <form id="list-form" class="paste" hidden>
+        <label for="list-text">One target per line or between commas, each with its minutes: <strong>M45 60</strong>, <strong>Vega 3 min</strong>, <strong>M31 1.5 h</strong></label>
+        <textarea id="list-text" rows="6" maxlength="10000" spellcheck="false" autocomplete="off"></textarea>
+        <div class="actions">
+          <label>Minutes when none are given <input id="list-minutes" type="number" min="0.1" max="600" step="any" value="10" required></label>
+          <label>Exposure <select id="list-shutter"></select></label>
+          <button type="submit" id="list-add" disabled>Add list</button>
+          <button type="button" id="list-close">Close</button>
+        </div>
+      </form>
+      <p class="why" id="list-why" role="status"></p>
+      <button id="own-open" aria-controls="own-form" disabled>Your own objects</button>
+      <form id="own-form" class="paste" hidden>
+        <label for="own-text">For what the list does not have. One per line: name, right ascension, declination (J2000): <strong>My comet, 11h 22m 33s, +61° 11′ 15″</strong>. A comet moves: use tonight's coordinates.</label>
+        <textarea id="own-text" rows="5" maxlength="20000" spellcheck="false" autocomplete="off"></textarea>
+        <div class="actions">
+          <button type="submit" id="own-save" disabled>Save objects</button>
+          <button type="button" id="own-close">Close</button>
+        </div>
+      </form>
+      <p class="why" id="own-why" role="status"></p>
+      <p class="why" id="queue-rules">Targets are shot from top to bottom. The time counts from the first photo; going there comes on top. A target that is too low or cannot be reached when its turn comes is passed over.</p>
+    </div>
+  </div>
+</aside>
 </body>
 </html>

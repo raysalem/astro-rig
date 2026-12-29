@@ -5,7 +5,7 @@ import numpy as np
 from astropy.wcs import WCS
 from PIL import Image
 
-from astro_id import data, solve
+from astro_id.core import data, solve
 
 BELT = {26727: (85.190, -1.943, 1.7), 26311: (84.053, -1.202, 1.7), 25930: (83.002, -0.299, 2.2)}   # Orion's Belt
 W, H, FOCAL = 3000, 2000, 24.0
@@ -32,12 +32,14 @@ def use_catalogue(monkeypatch, folder, naming=True, stars=9000):
         head = "Name;Type;RA;Dec;MajAx;MinAx;PosAng;B-Mag;V-Mag;SurfBr;M;Common names\n"
         (folder / "NGC.csv").write_text(head + "NGC1976;Cl+N;05:35:16.48;-05:23:22.8;90;60;;4.0;4.0;;042;Great Orion Nebula\n")
         (folder / "addendum.csv").write_text(head)
+    monkeypatch.setattr(data, "_MIN_BYTES", {})      # these files are far smaller than the real ones
+    monkeypatch.setattr(data, "HIP_MIN_STARS", 0)
     monkeypatch.setenv("ASTRO_ID_DATA", str(folder))
     forget()
 
 
 def forget():
-    for fn in (data.hipparcos, data.star_names, data.constellation_lines, data.deep_sky):
+    for fn in (data.hipparcos, data.star_names, data.constellation_lines, data.deep_sky, data.ephemeris):
         fn.cache_clear()
 
 

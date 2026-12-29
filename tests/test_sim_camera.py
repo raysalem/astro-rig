@@ -72,3 +72,15 @@ def test_failures_on_request():
     cam.close()
     with pytest.raises(CameraError, match="closed"):
         cam.settings()
+
+
+def test_the_simulator_has_jpeg_only_and_its_quality_counts():
+    cam, _ = quick()
+    assert cam.choices()["format"] == ["jpeg"] and cam.shoot().raw is None
+    with pytest.raises(CameraError, match="format: the camera does not offer"):
+        cam.apply({"format": "raw+jpeg"})
+    sizes = []
+    for quality in ("extra fine", "fine", "standard"):
+        cam.apply({"quality": quality})
+        sizes.append(len(cam.shoot().jpeg))
+    assert sizes == sorted(sizes, reverse=True)

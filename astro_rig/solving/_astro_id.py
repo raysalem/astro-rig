@@ -1,20 +1,20 @@
 """Every astro-id import of this package, and what the app changes in astro-id at run time.
 
-astro-id (vendor/astro-id, never edited here) may download catalogues and may upload a photo to astrometry.net. At the
-telescope neither may happen, so the three functions that can reach the network are replaced in this process when this
-module is imported; no option or environment variable brings them back.
+Only ``astro_id.core`` is used for solving: it has no network code and asks a "fetcher" for a missing catalogue file. The
+application parts of astro-id (vendor/astro-id, never edited here) set one that downloads; here it is one that refuses.
+Importing such a part (``astro_id.catalogs``) would undo that, so ``tests/test_layers.py`` checks that none is loaded.
 """
 from __future__ import annotations
 
-import functools
 from dataclasses import dataclass
 from pathlib import Path
 
-from astro_id import data
-from astro_id import solve as engine
+from astro_id.core import data
+from astro_id.core import image as pixels
+from astro_id.core import solve as engine
 from astro_id.imageio import ExifInfo, read_exif
 
-__all__ = ["ExifInfo", "data", "engine", "read_exif"]
+__all__ = ["ExifInfo", "data", "engine", "pixels", "read_exif"]
 
 
 @dataclass(frozen=True)
@@ -28,7 +28,7 @@ class DataFile:
 HIPPARCOS = DataFile("hip_main.dat", "checking every solve, and the positions of named stars", data.HIP_URLS[1], "53 MB")
 NAMING = (
     HIPPARCOS,
-    DataFile("de421.bsp", "Sun, Moon and planets", "https://ssd.jpl.nasa.gov/ftp/eph/planets/bsp/de421.bsp", "17 MB"),
+    DataFile("de421.bsp", "Sun, Moon and planets", data.EPHEMERIS_URL, "17 MB"),
     DataFile("IAU-CSN.txt", "star names", data.IAU_NAMES_URL, "under 1 MB"),
     DataFile("constellationship.fab", "constellation figures", data.CONSTELLATION_LINES_URL, "9 KB"),
     DataFile("NGC.csv", "deep-sky objects", data.OPENNGC_URLS["NGC.csv"], "4 MB"),
@@ -59,35 +59,9 @@ def require(files) -> None:
         raise MissingData(gone, data.cache_dir())
 
 
-def _no_download(urls, dest: Path, timeout: int = 0) -> Path:
-    if dest.exists() and dest.stat().st_size > 0:
-        return dest
+def _no_download(_urls, dest: Path) -> Path:
+    """astro-id asks for a file that is absent or damaged."""
     raise MissingData([f for f in NAMING if f.name == dest.name] or [DataFile(dest.name, "", "", "")], dest.parent)
 
 
-def _no_upload(*_args, **_kw):
-    raise RuntimeError("astro-rig never uploads a photo")
-
-
-_load_ephemeris = data.ephemeris
-
-
-@functools.wraps(_load_ephemeris)
-def _local_ephemeris():
-    require([f for f in NAMING if f.name == "de421.bsp"])   # Skyfield's loader would download it
-    return _load_ephemeris()
-
-
-def lives_in(module, *names: str) -> None:
-    """The swaps below work only in the module whose code looks the names up. If astro-id moves that code and keeps
-    this module as an alias, they would do nothing and the network guard would be gone without a sign: refuse."""
-    for name in names:
-        if getattr(module, name).__globals__ is not vars(module):
-            raise ImportError(f"{module.__name__}.{name} moved inside astro-id: update {__name__}")
-
-
-lives_in(engine, "solve_image", "solve_with_astap", "solve_coarse_fine", "_verify")
-lives_in(data, "parse_iau_csn", "_download", "cache_dir")
-data._download = _no_download
-data.ephemeris = _local_ephemeris
-engine.solve_with_astrometry_net = _no_upload
+data.set_fetcher(_no_download)

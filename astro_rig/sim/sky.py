@@ -50,7 +50,7 @@ class SimSky:
     north, east and up as unit vectors in the star list's own frame."""
 
     def __init__(self, ra_deg, dec_deg, mag, horizon: Callable[[], np.ndarray],
-                 angles: Callable[[], tuple[float, float]], truth: Misalignment = Misalignment()):
+                 angles: Callable[[], tuple[float, float]], truth: Callable[[], Misalignment] = Misalignment):
         ra, dec = np.radians(np.asarray(ra_deg, float)), np.radians(np.asarray(dec_deg, float))
         self._stars = np.stack([np.cos(dec) * np.cos(ra), np.cos(dec) * np.sin(ra), np.sin(dec)], axis=-1)
         self._mag = np.asarray(mag, float)
@@ -62,9 +62,10 @@ class SimSky:
         """`light`: 1 for 2 s at ISO 1600 and f/2.8. The top of the picture is up on the mount."""
         w, h = size
         az, alt = self._angles()
+        truth = self.truth()
         u, _, vt = np.linalg.svd(self._horizon())
         frame = u @ vt             # aberration bends the axes by up to 20"; the picture needs exact right angles
-        centre, above = frame @ self.truth.look(az, alt), frame @ self.truth.look(az, alt + 1.0)
+        centre, above = frame @ truth.look(az, alt), frame @ truth.look(az, alt + 1.0)
         top = above - (above @ centre) * centre
         top /= np.linalg.norm(top)
         right = np.cross(centre, top)
