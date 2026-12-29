@@ -44,7 +44,7 @@ After every reconnection or power cut all this starts again. Without a camera, o
 Planned: a map of clear and blocked sky, use from a phone, more mounts and cameras.
 
 ## Learn more
-[How it works](docs/DETAILS.md) · [Plans](docs/plans/) · [TODO](docs/TODO.md) · [Issues](docs/ISSUES.md)
+[How it works](docs/DETAILS.md) · [Cameras](docs/CAMERAS.md) · [Exposure and mount accuracy](docs/EXPOSURE.md) · [Plans](docs/plans/) · [TODO](docs/TODO.md) · [Issues](docs/ISSUES.md)
 
 ## License
 MIT, see [LICENSE](LICENSE). Credits: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

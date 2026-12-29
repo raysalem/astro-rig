@@ -27,7 +27,7 @@ Code parts and what each may import: `docs/plans/2026-12-21-gui.md`, held by `te
 
 ## Minimum requirements (generic pass)
 - Mount: GoTo; alt/az (or RA/Dec) readable and settable from a PC (Celestron AUX/WiFi, ASCOM Alpaca, INDI).
-- Camera: remote shutter + image download (Sony SDK, gphoto2, ASCOM, INDI).
+- Camera: remote shutter + image download (Sony SDK, gphoto2, ASCOM, INDI). In full, with brands and a checklist: [CAMERAS](CAMERAS.md). Exposure limits: [EXPOSURE](EXPOSURE.md).
 - Optic: field >= 0.5 deg to solve in < 10 s; >= 40 deg for the sky check.
 - PC: Windows, Linux or macOS with ASTAP and a star database.
 

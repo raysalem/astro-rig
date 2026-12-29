@@ -30,7 +30,7 @@ A Python server owns the devices through adapters (mount, camera, solver, stacke
 | Package | `astro_rig/` | server, adapters, pointing model, sky check |
 | Spikes | `spikes/` | throwaway hardware probes (Phase 0); never imported by the package |
 | Tests | `tests/` | pytest; hardware tests marked `hw` and skipped without devices |
-| Docs | `docs/` | DETAILS (architecture, decisions, gotchas), ISSUES, plans/ |
+| Docs | `docs/` | DETAILS (architecture, decisions, gotchas), CAMERAS (support, minimum requirements), EXPOSURE (mount accuracy, exposure, quality), ISSUES, plans/ |
 
 ## Commands
 Run from the repo root. Python 3.12, uv.
