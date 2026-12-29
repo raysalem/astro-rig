@@ -63,3 +63,11 @@ the camera's noise reduction is noticed, three photos are always far enough apar
 - [ ] The error after a GoTo is weighted by the mount's own altitude, which is wrong for a camera that points up.
 - [ ] Stars in the middle are a little longer than explained: compare 4 and 15 seconds with the directions of both axes.
 - [ ] Night colours by themselves after sunset; a help for focusing on a star.
+
+A simple second camera for testing (Canon EOS Rebel T3i / 600D, owner's wish, 2026-12-28):
+
+- [ ] Canon over USB behind the same `CameraPort`: connect, battery, M mode, shutter, ISO, f-stop, RAW + JPEG, one shot
+      with both files, live view. Choose the camera by what is plugged in. Reference: libgphoto2.
+- [ ] Sensor size and pixel size from the camera, not fixed to the A7R IV (`PIXEL_UM`, `lowest_for`).
+- [ ] Focal length and f-stop typed in and kept for a lens that does not report them.
+- [ ] Try the stack and the solver on real CR2 files of this camera.
